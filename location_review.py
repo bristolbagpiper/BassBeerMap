@@ -420,8 +420,6 @@ def legacy_notification_fingerprint(report):
         active['google_comparison'] = dict(
             issues=sorted(set(report.get('google_issues', []))),
             findings=sorted(report.get('google_findings', []), key=lambda finding: json.dumps(finding, sort_keys=True)))
-    if report.get('trading_notice_reviews'):
-        active['trading_notice_reviews'] = report['trading_notice_reviews']
     return hashlib.sha256(json.dumps(active, sort_keys=True).encode()).hexdigest()
 
 
@@ -481,23 +479,6 @@ def notification_items(report):
         if google:
             item['context'] += f" {google['detail']} Google address: {google['address']}. Business: {google['maps_url']} Directory location: {google['pin_url']}"
         items['venue:' + identifier] = item
-    for review in report.get('trading_notice_reviews', []):
-        identifier = str(review.get('venue_id', ''))
-        if not identifier:
-            continue
-        items['notice:' + identifier] = {
-            'pub_name': review.get('pub_name', ''),
-            'place_name': review.get('place_name', ''),
-            'postcode': '',
-            'review_category': 'trading_notice',
-            'question': f"Can you confirm whether the public trading notice for {review.get('pub_name', 'this venue')} is still accurate?",
-            'context': f"The notice review date was {review.get('review_by', 'not recorded')}; update or withdraw it after checking current trading evidence.",
-        }
-        if review.get('text'):
-            context = 'The public notice said “' + review['text'] + '”'
-            if review.get('source_url'):
-                context += ' ' + review['source_url']
-            items['notice:' + identifier]['context'] = context
     for key, review in report.get('pdf_duplicate_reviews', {}).items():
         # Only disagreeing fields define the question. Reprints, reordered rows
         # and updates to fields shared by all the observations keep the receipt.
@@ -596,23 +577,6 @@ def format_notification(items):
     return '\n'.join(lines)
 
 
-def with_trading_notice_reviews(report, notices, bundle, today=None):
-    """Request owner review when a dated public notice reaches its review date."""
-    today = today or datetime.now(timezone.utc).date()
-    rows = {row['venue_id']: row for row in bundle['rows']}
-    reviews = []
-    hidden = set(notices.get('manual_hides', []))
-    for notice in notices.get('notices', []):
-        if notice['venue_id'] in hidden:
-            continue
-        row = rows.get(notice['venue_id'])
-        if row and notice.get('review_by') and date.fromisoformat(notice['review_by']) < today:
-            reviews.append({**{field: row[field] for field in ('venue_id', 'pub_name', 'place_name')},
-                            'review_by': notice['review_by'],
-                            **{key: notice[key] for key in ('text', 'source_url') if notice.get(key)}})
-    return dict(report, trading_notice_reviews=sorted(reviews, key=lambda review: review['venue_id']))
-
-
 def format_report(report, include_google_source_details=False):
     records = report.get('records', {})
     actions = [(identifier, record) for identifier, record in records.items()
@@ -676,12 +640,6 @@ def format_report(report, include_google_source_details=False):
         lines += ['## PDF duplicate decisions', '']
         for key, review in sorted(report['pdf_duplicate_reviews'].items()):
             lines += [format_pdf_duplicate_review(dict(review, venue_key=key)), '']
-    if report.get('trading_notice_reviews'):
-        lines += ['## Public trading notices due for review', '']
-        for review in report['trading_notice_reviews']:
-            lines.append(f"- {review['pub_name']} — {review['place_name']} ({review['venue_id']}); review due {review['review_by']}.")
-        lines += ['Check current trading evidence, then update or withdraw the dated notice.',
-                  'Notices: https://github.com/bristolbagpiper/BassBeerMap/blob/main/trading-notices.json', '']
     def render_record(identifier, record):
         lines.extend([f"{record['pub_name']} — {record['place_name']} ({record['postcode']})",
                       f"ID: {identifier} | First seen: {record['first_seen']} | Last checked: {record.get('last_checked') or 'not checked'}",

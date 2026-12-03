@@ -244,25 +244,19 @@ jobs:
               await github.rest.issues.update({...context.repo, issue_number: issue.number, state: 'closed', state_reason: 'completed'});
             }
 
-      - name: Inspect trading notices and PDF disputes for owner review
-        id: notice_review
+      - name: Inspect PDF disputes for owner review
+        id: pdf_review
         if: steps.import_plan.outputs.check_google == 'true' || (inputs.allow_reindex && steps.source_fingerprint.outputs.unchanged == 'true')
         run: |
           python - <<'PY'
           import os
           from directory_release import read_json
-          from location_review import with_trading_notice_reviews
-
-          report = with_trading_notice_reviews({}, read_json('trading-notices.json'),
-                                               read_json('directory-release.json'))
-          due = report['trading_notice_reviews']
           queue = read_json('location-review.json')
           conflicts = queue.get('pdf_duplicate_reviews', {})
           postcodes = queue.get('pdf_postcode_reviews', {})
           identities = queue.get('pdf_identity_reviews', {})
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-              output.write(f'due={str(bool(due or conflicts or postcodes or identities)).lower()}\n')
-          print(f'Trading notices due for owner review: {len(due)}')
+              output.write(f'pending={str(bool(conflicts or postcodes or identities)).lower()}\n')
           print(f'Unresolved PDF duplicate conflicts: {len(conflicts)}')
           print(f'Unresolved PDF postcode disputes: {len(postcodes)}')
           print(f'Unresolved PDF identity disputes: {len(identities)}')
@@ -271,7 +265,7 @@ jobs:
       - name: Dispatch owner review after same-source check
         if: >-
           steps.source_fingerprint.outputs.unchanged == 'true' &&
-          (steps.notice_review.outputs.due == 'true' ||
+          (steps.pdf_review.outputs.pending == 'true' ||
            (steps.publication.outputs.state == 'published' && steps.publication.outputs.review_changed == 'true'))
         uses: actions/github-script@v7
         with:

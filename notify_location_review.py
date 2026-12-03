@@ -24,6 +24,7 @@ STATE_MARKER = re.compile(r'<!-- bassbeermap-notification-state:v([12]):([A-Za-z
 UNCERTAIN_RESOLUTIONS = {'none', 'confirm_sent', 'confirm_not_sent'}
 MAX_ISSUE_BODY_CHARS = 64000
 PDF_REVIEW_PREFIXES = (PDF_DUPLICATE_PREFIX, PDF_IDENTITY_PREFIX, PDF_POSTCODE_PREFIX)
+RETIRED_NOTICE_PREFIX = 'notice:'
 
 
 def item_fingerprint(item):
@@ -95,9 +96,13 @@ def decode_state(body):
     return normalize_state(value)
 
 
+def active_reservations(state):
+    return {key: value for key, value in state['pending'].items() if not key.startswith(RETIRED_NOTICE_PREFIX)}
+
+
 def issue_body(report_text, state):
     state = normalize_state(state)
-    pending = state.get('pending', {})
+    pending = active_reservations(state)
     report = report_text.rstrip()
     if pending:
         uncertain = sum(value.get('status') == 'uncertain' for value in pending.values())
@@ -181,10 +186,9 @@ def _read_state(state_path, state_store):
 def _persist(state, report, state_path, state_store):
     state = normalize_state(state)
     if state_store:
-        due_notices = report.get('trading_notice_reviews', [])
         current = notification_items(report)
         state_store.save(format_report(report), state,
-                         bool(current or due_notices or state.get('pending')))
+                         bool(current or active_reservations(state)))
     else:
         if not state_path:
             raise RuntimeError('Notification state path is required for local state storage.')
@@ -196,13 +200,14 @@ def _resolve_pending(state, current, resolution):
         raise ValueError(f'Unknown notification resolution: {resolution}')
     if resolution == 'none':
         return 0
-    pending = state.get('pending', {})
+    pending = active_reservations(state)
     resolved = len(pending)
     if resolution == 'confirm_sent':
         for key, reservation in pending.items():
             if key.startswith(('pdf:', 'upload:', *PDF_REVIEW_PREFIXES)) or (key in current and reservation.get('item_hash') == item_fingerprint(current[key])):
                 state['items'][key] = reservation['item_hash']
-    state['pending'] = {}
+    for key in pending:
+        del state['pending'][key]
     return resolved
 
 
@@ -268,10 +273,10 @@ def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
                               smtp_factory, environ, items, current, resolution)
 
     state['items'] = {key: item for key, item in state['items'].items()
-                      if key in current or key.startswith(('pdf:', 'upload:', *PDF_REVIEW_PREFIXES))}
+                      if key in current or key.startswith(('pdf:', 'upload:', RETIRED_NOTICE_PREFIX, *PDF_REVIEW_PREFIXES))}
 
     resolved = _resolve_pending(state, current, resolution)
-    if publication is None and not state.get('items') and not state.get('pending') and state.get('legacy_ack'):
+    if publication is None and not state.get('items') and not active_reservations(state) and state.get('legacy_ack'):
         legacy_hash = state['legacy_ack'].get('email_fingerprint')
         if legacy_hash and legacy_hash == legacy_notification_fingerprint(report):
             state['items'] = {key: item_fingerprint(item) for key, item in questions.items()}
@@ -281,7 +286,7 @@ def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
                if state['items'].get(key) != item_fingerprint(item) and key not in state['pending']}
     if not changed:
         _persist(state, report, state_path, state_store)
-        if state.get('pending'):
+        if active_reservations(state):
             set_workflow_result('uncertain')
             print('Held notification reservation remains unresolved; no email was attempted.')
         elif resolved:
@@ -300,7 +305,7 @@ def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
     for key in sorted(pdf_reviews.keys() & changed.keys()):
         message = _pdf_review_message(key, pdf_reviews[key], smtp_env)
         _deliver(message, {key: changed[key]}, state, report, state_path, state_store, smtp_factory, smtp_env, environ)
-    if state.get('pending'):
+    if active_reservations(state):
         set_workflow_result('uncertain')
         print('SMTP accepted new questions; older held reservations still need manual resolution.')
     else:
@@ -334,7 +339,7 @@ def _notify_upload(outcome, state, report, state_path, state_store, smtp_factory
     _resolve_pending(state, current, resolution)
     if (outcome_recorded(state, event_id, success)
             or (not success and outcome_recorded(state, event_id, True))):
-        set_workflow_result('uncertain' if state['pending'] else 'quiet')
+        set_workflow_result('uncertain' if active_reservations(state) else 'quiet')
         return False
 
     changed = {outcome_key: event_id}
@@ -343,7 +348,7 @@ def _notify_upload(outcome, state, report, state_path, state_store, smtp_factory
         revision = outcome.get('pdf_revision')
         legacy_key = 'pdf:' + revision if revision else None
         if legacy_key in state['items'] or legacy_key in state['pending']:
-            set_workflow_result('uncertain' if state['pending'] else 'quiet')
+            set_workflow_result('uncertain' if active_reservations(state) else 'quiet')
             return False
         if legacy_key:
             changed[legacy_key] = revision
@@ -360,7 +365,7 @@ def _notify_upload(outcome, state, report, state_path, state_store, smtp_factory
     message['Subject'] = subject
     message.set_content(body)
     _deliver(message, changed, state, report, state_path, state_store, smtp_factory, smtp_env, environ)
-    set_workflow_result('uncertain' if state['pending'] else 'accepted')
+    set_workflow_result('uncertain' if active_reservations(state) else 'accepted')
     print('SMTP accepted the PDF outcome; inbox delivery is unconfirmed.')
     return True
 

@@ -1,0 +1,99 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { ReviewRun, utcDay } from './trading_notice_review.mjs';
+
+const PUBLIC_BUNDLE = 'https://bassbeermap.com/directory-release.json';
+
+function githubApi(repository, token, fetcher) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? '') || !token) throw new Error('GitHub repository and workflow token are required.');
+  const base = `https://api.github.com/repos/${repository}`;
+  async function request(path, method = 'GET', body) {
+    const response = await fetcher(base + path, {
+      method,
+      headers: {
+        Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json', 'X-GitHub-Api-Version': '2022-11-28',
+        'Cache-Control': 'no-cache',
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'error', signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) throw new Error(`GitHub ${method} ${path} returned HTTP ${response.status}.`);
+    return response.json();
+  }
+  async function collect(path) {
+    const all = [];
+    for (let page = 1; ; page++) {
+      const items = await request(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+      if (!Array.isArray(items)) throw new Error('GitHub returned an invalid collection.');
+      all.push(...items);
+      if (items.length < 100) return all;
+    }
+  }
+  return {
+    async assertMain(commit) {
+      const { sha } = await request('/commits/main');
+      if (sha !== commit) throw new Error('Production main advanced. Rerun against the current notice manifest.');
+    },
+    issues: () => collect('/issues?state=all&sort=created&direction=asc'),
+    get: issue => request(`/issues/${issue}`),
+    create: fields => request('/issues', 'POST', fields),
+    update: (issue, fields) => request(`/issues/${issue}`, 'PATCH', fields),
+    comments: issue => collect(`/issues/${issue}/comments`),
+    comment: (issue, body) => request(`/issues/${issue}/comments`, 'POST', { body }),
+  };
+}
+
+function sendUsingSmtp(message) {
+  const result = spawnSync('python', ['send_trading_notice_email.py'], {
+    input: JSON.stringify(message), encoding: 'utf8', timeout: 105000,
+  });
+  if (result.error?.code === 'ENOENT') return 'failed_pre_send';
+  if (result.status !== 0) return 'uncertain';
+  return result.stdout.trim();
+}
+
+async function runWorkflow({ env, event, manifestBytes, bundleBytes, commit,
+  now = Date.now(), fetcher = fetch, smtp = sendUsingSmtp }) {
+  if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('An exact production commit is required.');
+  const github = githubApi(env.GITHUB_REPOSITORY, env.GH_TOKEN, fetcher);
+  let publicReadback;
+  async function checkPublicBundle() {
+    try {
+      const response = await fetcher(PUBLIC_BUNDLE, {
+        headers: { 'Cache-Control': 'no-cache' }, redirect: 'error', signal: AbortSignal.timeout(20000),
+      });
+      return response.ok && Buffer.from(await response.arrayBuffer()).equals(bundleBytes);
+    } catch {
+      return false;
+    }
+  }
+  const run = new ReviewRun({ github, source: JSON.parse(manifestBytes), bundle: JSON.parse(bundleBytes),
+    today: utcDay(now), commit, send: smtp, publicBundleMatches: () => publicReadback ??= checkPublicBundle() });
+  const owner = event.repository?.owner;
+  if (env.GITHUB_EVENT_NAME === 'issue_comment') return { reply: await run.reply({ event, owner }) };
+  if (!['schedule', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME) || env.GITHUB_REF !== 'refs/heads/main') {
+    throw new Error('Scan requires the main-branch schedule or dispatch.');
+  }
+  const action = event.inputs?.delivery_resolution;
+  let resolution;
+  if (action && action !== 'none') {
+    const issue = Number(event.inputs.issue_number);
+    if (!owner?.id || owner.login !== env.GITHUB_ACTOR || owner.id !== event.sender?.id ||
+        !Number.isSafeInteger(issue) || issue <= 0) throw new Error('Delivery resolution requires the repository owner and a case issue number.');
+    resolution = { action, issue };
+  }
+  return run.scan({ resolution });
+}
+
+if (typeof process !== 'undefined' && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const env = process.env;
+  const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH));
+  const result = await runWorkflow({ env, event, manifestBytes: readFileSync('trading-notices.json'),
+    bundleBytes: readFileSync('directory-release.json'), commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() });
+  console.log(JSON.stringify(result));
+  if (result.deliveryFailures?.length) process.exitCode = 1;
+}
+
+export { runWorkflow };

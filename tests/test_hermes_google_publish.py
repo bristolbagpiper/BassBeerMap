@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from build_place_review_queue import build_queue
-from directory_release import read_json, write_json
+from directory_release import build_bundle, build_ledger, read_json
 from hermes_google_publish import (
     BLOCKED_ISSUE,
     FAILED_ISSUE,
@@ -18,6 +18,7 @@ from hermes_google_publish import (
 from hermes_file_lock import acquire_file_lock, release_file_lock
 from hermes_google_review import build_status
 from hermes_google_runner import validate_inputs
+from test_directory_release import registry_for, row
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,27 +33,22 @@ def write_exact_json(path, value):
     path.write_bytes((json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
 
-def release_digest(bundle):
-    payload = {key: value for key, value in bundle.items() if key != 'release_id'}
-    raw = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode('utf-8')
-    return hashlib.sha256(raw).hexdigest()
-
-
 class HermesGooglePublishTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.bundle = read_json(ROOT / 'directory-release.json')
         cls.registry = read_json(ROOT / 'venue-registry.json')
-        cls.item = build_queue(cls.bundle, cls.registry, {})[0]
 
-    def make_case(self, state='complete'):
+    def make_case(self, state='complete', *, source=None):
+        bundle, registry = source if source is not None else (self.bundle, self.registry)
+        item = build_queue(bundle, registry, {})[0]
         temporary = tempfile.TemporaryDirectory()
         root = Path(temporary.name)
         state_dir = root / 'state'
         source_data = state_dir / 'data'
         source_data.mkdir(parents=True)
-        write_exact_json(source_data / 'directory-release.json', self.bundle)
-        write_exact_json(source_data / 'venue-registry.json', self.registry)
+        write_exact_json(source_data / 'directory-release.json', bundle)
+        write_exact_json(source_data / 'venue-registry.json', registry)
         write_exact_json(source_data / 'observations.json', {'schema_version': 1, 'observations': []})
 
         started = '2026-11-12T11:58:00Z'
@@ -62,10 +58,10 @@ class HermesGooglePublishTests(unittest.TestCase):
         observation = {
             'schema_version': 1,
             'provider': 'hermes-browser',
-            'venue_id': self.item['venue_id'],
-            'identity_signature': self.item['identity_signature'],
-            'point_signature': self.item['point_signature'],
-            'binding_signature': self.item['binding_signature'],
+            'venue_id': item['venue_id'],
+            'identity_signature': item['identity_signature'],
+            'point_signature': item['point_signature'],
+            'binding_signature': item['binding_signature'],
             'category': 'trading_conflict',
             'attempted_at': attempted_at,
             'checked_at': checked_at,
@@ -92,7 +88,7 @@ class HermesGooglePublishTests(unittest.TestCase):
             'finished_at': finished,
             'state': state,
             'source_commit': SOURCE_COMMIT,
-            'release_id': self.bundle['release_id'],
+            'release_id': bundle['release_id'],
             'observations_written': 1,
             'batch': batch,
             'observations_sha256': hashlib.sha256(observation_raw).hexdigest(),
@@ -136,24 +132,41 @@ class HermesGooglePublishTests(unittest.TestCase):
             self.assertNotIn(forbidden, rendered)
 
     def test_different_current_point_rebuilds_away_stale_finding(self):
-        temporary, state_dir, source_data, _ = self.make_case()
-        self.addCleanup(temporary.cleanup)
-        current_data = Path(temporary.name) / 'current'
-        current_data.mkdir()
-        changed_bundle = copy.deepcopy(self.bundle)
-        changed_registry = copy.deepcopy(self.registry)
-        identifier = self.item['venue_id']
-        changed_bundle['locations'][identifier]['lat'] += 0.001
-        changed_registry['venues'][identifier]['verified_pin']['lat'] += 0.001
-        changed_bundle['release_id'] = release_digest(changed_bundle)
-        validate_inputs(changed_bundle, changed_registry)
-        write_exact_json(current_data / 'directory-release.json', changed_bundle)
-        write_exact_json(current_data / 'venue-registry.json', changed_registry)
-        candidate = prepare_candidate(state_dir, current_data, CURRENT_COMMIT, now=NOW)
-        self.assertNotEqual(candidate['source_release_id'], candidate['validated_release_id'])
-        self.assertEqual(candidate['findings'], [])
-        self.assertEqual(candidate['counts']['current'], 0)
-        self.assertIn('incomplete', candidate['issues'][0].lower())
+        rows = [row('Point Review Inn')]
+        verified_registry = registry_for(rows)
+        identifier = rows[0]['venue_id']
+        verified_registry['venues'][identifier]['verified_pin']['evidence'][0]['checked_at'] = NOW.date().isoformat()
+        postcodes = {'BS1 1AA': {'lat': 51.46, 'lng': -2.58}}
+        for precision in ('venue', 'postcode'):
+            with self.subTest(precision=precision):
+                registry = copy.deepcopy(verified_registry)
+                if precision == 'postcode':
+                    registry['venues'][identifier]['verified_pin'] = None
+                bundle = build_bundle(rows, {}, postcodes, build_ledger(rows, registry))
+                self.assertEqual(bundle['locations'][identifier]['precision'], precision)
+                temporary, state_dir, source_data, _ = self.make_case(source=(bundle, registry))
+                self.addCleanup(temporary.cleanup)
+                original = prepare_candidate(state_dir, source_data, CURRENT_COMMIT, now=NOW)
+                self.assertEqual([finding['venue_id'] for finding in original['findings']], [identifier])
+
+                current_data = Path(temporary.name) / 'current'
+                current_data.mkdir()
+                lat = bundle['locations'][identifier]['lat'] + 0.0001
+                current_postcodes = copy.deepcopy(postcodes)
+                if precision == 'venue':
+                    registry['venues'][identifier]['verified_pin']['lat'] = lat
+                else:
+                    current_postcodes['BS1 1AA']['lat'] = lat
+                changed_bundle = build_bundle(rows, {}, current_postcodes, build_ledger(rows, registry))
+                self.assertEqual(changed_bundle['locations'][identifier]['precision'], precision)
+                validate_inputs(changed_bundle, registry)
+                write_exact_json(current_data / 'directory-release.json', changed_bundle)
+                write_exact_json(current_data / 'venue-registry.json', registry)
+                candidate = prepare_candidate(state_dir, current_data, CURRENT_COMMIT, now=NOW)
+                self.assertNotEqual(candidate['source_release_id'], candidate['validated_release_id'])
+                self.assertEqual(candidate['findings'], [])
+                self.assertEqual(candidate['counts']['current'], 0)
+                self.assertIn('incomplete', candidate['issues'][0].lower())
 
     def test_blocked_run_is_diagnostic_only_on_the_handoff(self):
         temporary, state_dir, current_data, _ = self.make_case(state='blocked')

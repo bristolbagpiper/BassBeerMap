@@ -116,17 +116,29 @@ class DuplicateImportTests(unittest.TestCase):
         observations = approval['observations']
         self.assertEqual([(r['pg'], r['last'], r['dispense']) for r in observations],
                          [('Guest', '2026 Q2', 'H'), ('Perm', '2026 Q4', 'H')])
-        baseline = read_rows(repo / 'pubs.csv')
-        registry = read_json(repo / 'venue-registry.json')
-        source = [r for r in baseline if not (r['pub_name'] == 'Vine Inn' and r['postcode'] == 'ST5 6LX')]
-        rows, updated, report = reconcile(source + list(reversed(observations)), registry, decisions, baseline)
-        self.assertFalse(report['errors'])
-        self.assertEqual([r for r in rows if venue_key(r) == key], [dict(observations[1], venue_id=approval['venue_id'])])
-        self.assertEqual(updated['venues'][approval['venue_id']]['verified_pin'],
-                         registry['venues'][approval['venue_id']]['verified_pin'])
-        self.assertEqual(report['pdf_duplicates'][key]['observations'], observations)
-        self.assertFalse(pending_pdf_duplicates(updated))
-        self.assertEqual(len(rows), len(baseline) - 1)
+        published = dict(observations[0])
+        companion = dict(published, place_name='Silverdale', pg='Perm', last='2026 Q1')
+        unrelated = row('Unrelated Inn')
+        baseline = [published, companion, unrelated]
+        registry = registry_for(baseline)
+        identifier = approval['venue_id']
+        self.assertEqual(published['venue_id'], identifier)
+        pin = registry['venues'][identifier]['verified_pin']
+        source = [unrelated, *reversed(observations)]
+        expected = [dict(observations[1], venue_id=identifier), unrelated]
+
+        for scenario in ('initial', 'already resolved'):
+            with self.subTest(baseline=scenario):
+                rows, updated, report = reconcile(source, registry, decisions, baseline)
+                self.assertFalse(report['errors'])
+                self.assertCountEqual(rows, expected)
+                self.assertEqual(updated['venues'][identifier]['verified_pin'], pin)
+                self.assertEqual(report['pdf_duplicates'][key], {
+                    'observations': observations, 'disposition': 'approved',
+                    'approval': approval, 'venue_id': identifier,
+                })
+                self.assertFalse(pending_pdf_duplicates(updated))
+                baseline, registry = rows, updated
 
 
 class DuplicateMailTests(unittest.TestCase):

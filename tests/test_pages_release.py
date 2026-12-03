@@ -154,15 +154,15 @@ class PagesReleaseTests(unittest.TestCase):
 
     def test_only_changed_import_and_approved_correction_call_shared_handoff(self):
         workflows = Path(__file__).resolve().parents[1] / '.github' / 'workflows'
-        for name, publication in (('update-csv-from-pdf.yml', 'steps.publication.outputs.state == \'published\''),
-                                  ('approve-location.yml', 'steps.publication.outputs.state == \'published\'')):
+        for name, command in (('update-csv-from-pdf.yml', 'pdf_upload_outcome.py pages'),
+                              ('approve-location.yml', 'request_pages_release.py')):
             with self.subTest(workflow=name):
                 source = (workflows / name).read_text(encoding='utf-8')
                 self.assertIn('pages: write', source)
                 self.assertIn('id: pages_release', source)
-                self.assertIn(publication, source)
-                self.assertIn('run: python request_pages_release.py', source)
-                self.assertIn('EXPECTED_PAGES_COMMIT: ${{ steps.publication.outputs.commit }}', source)
+                self.assertIn("steps.publication.outputs.state == 'published'", source)
+                self.assertIn('run: python ' + command, source)
+                self.assertIn('EXPECTED_PAGES_COMMIT:', source)
                 self.assertIn('BassBeerMap Pages deployment failed', source)
         self.assertNotIn('request_pages_release.py', (workflows / 'weekly-map-validation.yml').read_text(encoding='utf-8'))
 
@@ -171,28 +171,25 @@ class PagesReleaseTests(unittest.TestCase):
         fingerprint = source.index('id: source_fingerprint')
         self.assertLess(source.index('name: Download latest PDF from WordPress'), fingerprint)
         self.assertLess(source.index('id: source_fingerprint'), source.index('name: Install dependencies'))
-        self.assertIn("if: steps.pdf_source.outputs.mode != 'skip'", source)
-        self.assertIn("steps.pdf_source.outputs.mode == 'canonical_release' && github.event.before || 'HEAD'", source)
-        self.assertIn("Path(os.environ['SELECTED_PDF']).read_bytes()", source)
-        self.assertIn("steps.source_fingerprint.outputs.unchanged != 'true' || inputs.allow_reindex", source)
+        self.assertIn("steps.pdf_source.outputs.mode != 'skip'", source)
+        self.assertIn('python pdf_upload_outcome.py compare "$SELECTED_PDF"', source)
+        self.assertIn('[ "$UNCHANGED" != "true" ] || [ "$ALLOW_REINDEX" = "true" ]', source)
         install = source.split('name: Install dependencies', 1)[1].split('\n      - name:', 1)[0]
         self.assertIn("steps.google_pending.outputs.pending == 'true'", install)
-        self.assertIn("steps.source_fingerprint.outputs.unchanged != 'true'", install)
+        self.assertIn("steps.import_plan.outputs.import == 'true'", install)
         for step in ('Generate candidate CSV', 'Reconcile, enrich and validate the complete candidate release',
                      'Run browser smoke test against the candidate release', 'Publish the complete validated release'):
             block = source.split(f'name: {step}', 1)[1].split('\n      - name:', 1)[0]
-            self.assertIn("steps.source_fingerprint.outputs.unchanged != 'true' || inputs.allow_reindex", block, step)
+            self.assertIn("steps.import_plan.outputs.import == 'true'", block, step)
         self.assertIn('name: Inspect pending Google work for unchanged source', source)
         self.assertIn('run: python resume_google.py', source)
         self.assertIn("steps.google_resume.outputs.visitor_changed == 'true'", source)
         self.assertIn("steps.publication.outputs.review_changed == 'true'", source)
         self.assertIn("registry.get(row.get('venue_id'), {}).get('google_priority_pending') is True", source)
-        self.assertIn('git merge-base --is-ancestor "$EVENT_AFTER" HEAD', source)
-        self.assertIn('git log -1 --format=%H HEAD -- latest-bass-directory.pdf', source)
+        self.assertIn('python pdf_upload_outcome.py canonical', source)
         self.assertIn("The validated canonical PDF is already present in the current main commit", source)
-        self.assertIn("always() && needs.update-csv.outputs.new_pdf == 'true'", source)
-        self.assertIn("PUBLISHED_ON: ${{ needs.update-csv.outputs.published_on }}", source)
-        self.assertIn('date -u +%Y-%m-%d', source)
+        self.assertIn("steps.source_fingerprint.outputs.recovered_commit != ''", source)
+        self.assertIn("steps.source_fingerprint.outputs.recovered_commit || steps.publication.outputs.commit", source)
 
 if __name__ == '__main__':
     unittest.main()

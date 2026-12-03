@@ -23,6 +23,12 @@ EDITION_TOKEN_RE = re.compile(
 OFFICIAL_PDF_RE = re.compile(r'(?:national[-_ ]bass[-_ ]directory|bass[-_ ]master[-_ ]directory|bass[-_ ]directory)', re.I)
 
 
+class PdfDownloadError(RuntimeError):
+    def __init__(self, message, attempted_pdf=None):
+        super().__init__(message)
+        self.attempted_pdf = attempted_pdf
+
+
 class AnchorParser(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -85,9 +91,10 @@ def fetch_bytes(url: str) -> bytes:
         content_type = response.headers.get_content_type()
         payload = response.read()
     if content_type != 'application/pdf':
-        raise RuntimeError(f"Expected a PDF download but received '{content_type}'.")
+        attempted_pdf = payload if payload.startswith(b'%PDF-') else None
+        raise PdfDownloadError(f"Expected a PDF download but received '{content_type}'.", attempted_pdf)
     if not payload.startswith(b'%PDF-'):
-        raise RuntimeError('Downloaded file does not have a valid PDF signature.')
+        raise PdfDownloadError('Downloaded file does not have a valid PDF signature.', payload)
     return payload
 
 
@@ -264,12 +271,21 @@ def find_pdf_url(post_html: str, post_url: str, edition_title: str = '') -> str:
     return url
 
 
-def download_latest_pdf(output_path: Path) -> None:
+def download_latest_pdf(output_path: Path, *, observe=None) -> None:
     home_html = fetch_text(HOME_URL)
     edition_title, post_url = find_latest_post(home_html)
+    if observe:
+        observe(edition_title, post_url, None)
     post_html = fetch_text(post_url)
     pdf_url = find_pdf_url(post_html, post_url, edition_title)
-    pdf_bytes = fetch_bytes(pdf_url)
+    try:
+        pdf_bytes = fetch_bytes(pdf_url)
+    except PdfDownloadError as error:
+        if observe and error.attempted_pdf is not None:
+            observe(edition_title, pdf_url, error.attempted_pdf)
+        raise
+    if observe:
+        observe(edition_title, pdf_url, pdf_bytes)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = output_path.with_name(f'.{output_path.name}.download')
     try:
@@ -277,7 +293,7 @@ def download_latest_pdf(output_path: Path) -> None:
         temporary_path.replace(output_path)
     finally:
         temporary_path.unlink(missing_ok=True)
-    print(f'Downloaded {edition_title} from {pdf_url} to {output_path}')
+    print(f'Downloaded {edition_title} to {output_path}')
 
 
 def main() -> None:

@@ -33,7 +33,7 @@ def changed_pdfs(before, after, run=None):
     return result
 
 
-def select(event_name, event, *, workspace, runner_temp, run=None):
+def select(event_name, event, *, workspace, runner_temp, run=None, observe=None):
     workspace = Path(workspace)
     runner_temp = Path(runner_temp)
     if event_name in ('schedule', 'workflow_dispatch'):
@@ -42,6 +42,16 @@ def select(event_name, event, *, workspace, runner_temp, run=None):
         return {'mode': 'skip', 'source_pdf': '', 'source_name_file': ''}
 
     changes = changed_pdfs(event.get('before'), event.get('after'), run=run)
+    after = event.get('after')
+    observed_blob = None
+    if observe:
+        for status, name in changes:
+            observe(name, None)
+            if status in ('A', 'M'):
+                blob = (run or subprocess.check_output)(['git', 'show', f'{after}:{name}'], cwd=workspace)
+                observe(name, blob)
+                if len(changes) == 1:
+                    observed_blob = blob
     if not changes:
         return {'mode': 'skip', 'source_pdf': '', 'source_name_file': ''}
     if len(changes) > 1:
@@ -57,11 +67,12 @@ def select(event_name, event, *, workspace, runner_temp, run=None):
         return {'mode': 'skip', 'source_pdf': '', 'source_name_file': ''}
     if status not in ('A', 'M'):
         raise RuntimeError(f'Unsupported PDF change status: {status}')
-    if name == CANONICAL_PDF:
+    if name == CANONICAL_PDF and observe is None:
         return {'mode': 'canonical_release', 'source_pdf': str(workspace / CANONICAL_PDF), 'source_name_file': ''}
 
-    after = event.get('after')
-    blob = (run or subprocess.check_output)(['git', 'show', f'{after}:{name}'], cwd=workspace)
+    blob = observed_blob
+    if blob is None:
+        blob = (run or subprocess.check_output)(['git', 'show', f'{after}:{name}'], cwd=workspace)
     if not blob.startswith(b'%PDF-'):
         raise RuntimeError(f'The changed upload is not a PDF: {name}')
     runner_temp.mkdir(parents=True, exist_ok=True)
@@ -69,15 +80,35 @@ def select(event_name, event, *, workspace, runner_temp, run=None):
     source_pdf.write_bytes(blob)
     source_name_file = runner_temp / 'bass-directory-upload-name.json'
     source_name_file.write_text(json.dumps(name), encoding='utf-8')
-    return {'mode': 'upload', 'source_pdf': str(source_pdf), 'source_name_file': str(source_name_file)}
+    return {'mode': 'canonical_release' if name == CANONICAL_PDF else 'upload',
+            'source_pdf': str(source_pdf), 'source_name_file': '' if name == CANONICAL_PDF else str(source_name_file)}
 
 
 def main():
-    event_path = Path(os.environ['GITHUB_EVENT_PATH'])
-    event = json.loads(event_path.read_text(encoding='utf-8'))
-    selection = select(os.environ.get('GITHUB_EVENT_NAME', ''), event,
-                       workspace=os.environ['GITHUB_WORKSPACE'],
-                       runner_temp=os.environ['RUNNER_TEMP'])
+    from pdf_upload_outcome import ImportRun, SourceSelectionError
+
+    receipt = ImportRun()
+    receipt.begin({})
+    try:
+        event_path = Path(os.environ['GITHUB_EVENT_PATH'])
+        event = json.loads(event_path.read_text(encoding='utf-8'))
+        if not isinstance(event, dict):
+            raise SourceSelectionError('The GitHub event payload is not a JSON object.')
+        receipt.begin(event)
+        if receipt.data['kind'] == 'push':
+            if not receipt.data['event_commit']:
+                raise SourceSelectionError('The push event has no usable head commit.')
+            if not receipt.data['baseline_ref']:
+                raise SourceSelectionError('Cannot identify changed PDFs without a usable push base commit.')
+        selection = select(os.environ.get('GITHUB_EVENT_NAME', ''), event,
+                           workspace=os.environ['GITHUB_WORKSPACE'],
+                           runner_temp=os.environ['RUNNER_TEMP'], observe=receipt.observe_upload)
+    except (RuntimeError, subprocess.SubprocessError, OSError, ValueError) as error:
+        receipt.fail('source selection', str(error) if isinstance(error, RuntimeError) else type(error).__name__)
+        raise SourceSelectionError('See the recorded PDF source selection diagnostic.') from None
+    receipt.select(selection)
+    if selection['mode'] == 'wordpress':
+        selection['source_pdf'] = str(Path(os.environ['RUNNER_TEMP']) / 'bass-directory-wordpress.pdf')
     output = Path(os.environ['GITHUB_OUTPUT'])
     with output.open('a', encoding='utf-8') as stream:
         for key, value in selection.items():

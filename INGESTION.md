@@ -48,7 +48,7 @@ status and has no bypass actors. A separate job records the tested SHA and
 links the run only after `coordinate-audit` succeeds. This lets the same
 validation protect both manual and unattended releases.
 
-The gate rejects conflicting duplicates, unresolved identity changes, invalid
+The gate rejects unresolved identity changes, invalid
 coordinates, missing coverage, evidence/coordinate mismatches and loss or
 movement over 50 metres of previously verified pins. Existing reviewed locations
 are preserved rather than replaced with a new automatic geocode. Unknown venues
@@ -72,8 +72,65 @@ Use the uploaded reconciliation report, source PDF, and independent named venue
 address/map evidence. Add an explicit decision to `ingestion-decisions.json`
 with source URL, check date and reason. Identity aliases must point to a known
 previous key and record the reference postcode. Do not infer relocation from a
-directory postcode change. An exact duplicate identity blocks publication until
-all PDF records can be represented without selecting a survivor.
+directory postcode change.
+
+An unseen PDF runs through this review automatically. A label can follow an
+existing published ID when the full postcode, country and area agree, the
+locality differs only in spacing or case, and the name agrees or the new row
+explicitly gives the old parenthetical name as an AKA. Both the previous venue
+and the incoming observation must have a single unambiguous match. The saved
+premises evidence and alternate names remain attached to the venue.
+
+Potential renames, postcode discrepancies and competing identity matches hold
+only the affected listings. Published candidates keep their last listing and
+pin, and ambiguous unmatched rows wait in the owner review queue. The queue
+shows the incoming rows, possible existing matches and the independent address
+reference where available. Record a verified link as an `identity_aliases`
+decision, or request a correction if the PDF conflates separate premises.
+
+Repeated identical observations of one exact venue identity produce one listing.
+When the rows disagree, a previously published venue keeps its last published
+listing and pin. A venue with no published listing waits for review. Other
+validated changes can publish. `source-observations.csv` in the candidate artifact
+retains every row, including identical copies. The registry retains all rows
+involved in a hold, duplicate or automatic equivalence. Published output is
+checked against a fresh extraction of the PDF, the reconciled rows and the saved
+evidence. Row-count, country, freshness and coordinate gates still apply.
+
+The owner receives a separate email for each distinct set of conflicting values.
+The email gives the numbered observations and the current recommendation. To
+resolve the conflict, open a pull request adding an entry to `pdf_duplicate_reviews`
+in `ingestion-decisions.json` under the venue key from the email. Copy the complete
+`observations` array in the same order, including identical copies, and set
+`publish_observation` to the chosen row's one-based number. Add `checked_at`
+(YYYY-MM-DD), `reviewed_by`, `reason` and an HTTPS `source_url`. Optionally bind the
+decision to the existing `venue_id`. The approved row must be present in the exact
+observation set. A different source set is evaluated again against the current
+published listing. The older `duplicate_resolutions` records remain historical.
+
+After the change merges through protected review, use **Update CSV From PDF** with
+`allow_reindex` to apply the decision while the same PDF is current. A corrected
+upstream PDF with a single row can resolve naturally through the next normal import.
+Issue #5 tracks delivery reservations and acknowledgements. Email replies and issue
+comments do not apply PDF decisions.
+
+### Review a held PDF postcode
+
+A `pdf_postcode_holds` decision records one exact PDF observation, the last
+published venue key and the separately documented reference postcode. The map
+keeps the published listing and pin while the owner review displays all three
+values. A hold does not register the incoming postcode as an identity alias.
+
+Verify the full postal address for the existing premises. If the evidence
+confirms the incoming postcode, submit a pull request replacing the hold with
+an `identity_aliases` decision, linking the evidence and recording the reference
+postcode. Once merged, run **Update CSV From PDF** with `allow_reindex` while the
+same PDF is current. If the confirmed address differs from the incoming PDF,
+keep the hold in place while requesting correction from the directory.
+
+For a reviewed name or locality change at the same postcode, an identity alias
+can explicitly preserve the previous premises review. `search_aliases` keeps
+approved names searchable while the map displays the current PDF name.
 
 For a confirmed physical relocation, review and update the existing registry
 entry's pin, independent reference coordinates and dated evidence together.

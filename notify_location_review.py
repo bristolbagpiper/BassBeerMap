@@ -15,13 +15,15 @@ from email.message import EmailMessage
 from pathlib import Path
 
 from directory_release import read_json, write_json
-from location_review import (format_notification, format_report, legacy_notification_fingerprint,
-                             notification_items)
+from location_review import (PDF_DUPLICATE_PREFIX, PDF_IDENTITY_PREFIX, PDF_POSTCODE_PREFIX, format_notification,
+                             format_pdf_duplicate_review, format_pdf_identity_review, format_pdf_postcode_review, format_report,
+                             legacy_notification_fingerprint, notification_items)
 
 
 STATE_MARKER = re.compile(r'<!-- bassbeermap-notification-state:v([12]):([A-Za-z0-9_-]+) -->')
 UNCERTAIN_RESOLUTIONS = {'none', 'confirm_sent', 'confirm_not_sent'}
 MAX_ISSUE_BODY_CHARS = 64000
+PDF_REVIEW_PREFIXES = (PDF_DUPLICATE_PREFIX, PDF_IDENTITY_PREFIX, PDF_POSTCODE_PREFIX)
 
 
 def item_fingerprint(item):
@@ -198,7 +200,7 @@ def _resolve_pending(state, current, resolution):
     resolved = len(pending)
     if resolution == 'confirm_sent':
         for key, reservation in pending.items():
-            if key.startswith('pdf:') or (key in current and reservation.get('item_hash') == item_fingerprint(current[key])):
+            if key.startswith(('pdf:', 'upload:', *PDF_REVIEW_PREFIXES)) or (key in current and reservation.get('item_hash') == item_fingerprint(current[key])):
                 state['items'][key] = reservation['item_hash']
     state['pending'] = {}
     return resolved
@@ -219,30 +221,61 @@ def _message_for(changed, smtp_env, publication=None, questions=None):
     return message
 
 
+def _pdf_review_message(key, item, smtp_env):
+    message = EmailMessage()
+    message['From'] = smtp_env.get('ALERT_FROM') or smtp_env['SMTP_USERNAME']
+    message['To'] = smtp_env['ALERT_TO']
+    if key.startswith(PDF_POSTCODE_PREFIX):
+        message['Subject'] = 'BassBeerMap: verify a held PDF postcode'
+        message.set_content(format_pdf_postcode_review(item))
+    elif key.startswith(PDF_IDENTITY_PREFIX):
+        message['Subject'] = 'BassBeerMap: verify a held PDF venue identity'
+        message.set_content(format_pdf_identity_review(item))
+    else:
+        message['Subject'] = 'BassBeerMap: conflicting PDF listings need a decision'
+        message.set_content(format_pdf_duplicate_review(item))
+    return message
+
+
+def outcome_recorded(state, event_id, success):
+    """Return whether an upload outcome was accepted or has a held reservation."""
+    key = f"upload:{event_id}:{'success' if success else 'failure'}"
+    state = normalize_state(state)
+    return key in state['items'] or key in state['pending']
+
+
 def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
-           state_store=None, resolution='none', environ=None, publication=None):
+           state_store=None, resolution='none', environ=None, publication=None,
+           upload_outcome=None):
     """Send changed questions once; uncertain sends are held for human resolution."""
     del failure_url  # Rejected imports have their own source workflow issue.
     environ = os.environ if environ is None else environ
     state = _read_state(state_path, state_store)
-    questions = notification_items(report)
+    items = notification_items(report)
+    pdf_reviews = {key: item for key, item in items.items() if key.startswith(PDF_REVIEW_PREFIXES)}
+    questions = {key: item for key, item in items.items() if key not in pdf_reviews}
     current = dict(questions)
+    # The review key includes the conflicting values. Context changes in
+    # later editions leave the same conflict receipt valid.
+    current.update({key: key for key in pdf_reviews})
     release_key = None
     if publication is not None:
         revision = publication.get('pdf_revision', publication['commit'])
         release_key = 'pdf:' + revision
         current[release_key] = revision
-    state['items'] = {key: item for key, item in state['items'].items() if key in current or key.startswith('pdf:')}
+    if upload_outcome is not None:
+        return _notify_upload(upload_outcome, state, report, state_path, state_store,
+                              smtp_factory, environ, items, current, resolution)
+
+    state['items'] = {key: item for key, item in state['items'].items()
+                      if key in current or key.startswith(('pdf:', 'upload:', *PDF_REVIEW_PREFIXES))}
 
     resolved = _resolve_pending(state, current, resolution)
     if publication is None and not state.get('items') and not state.get('pending') and state.get('legacy_ack'):
         legacy_hash = state['legacy_ack'].get('email_fingerprint')
         if legacy_hash and legacy_hash == legacy_notification_fingerprint(report):
-            state['items'] = {key: item_fingerprint(item) for key, item in current.items()}
-            _persist(state, report, state_path, state_store)
-            set_workflow_result('quiet')
+            state['items'] = {key: item_fingerprint(item) for key, item in questions.items()}
             print('Exact legacy acknowledgement migrated into per-item issue state.')
-            return False
 
     changed = {key:item for key,item in current.items()
                if state['items'].get(key) != item_fingerprint(item) and key not in state['pending']}
@@ -259,18 +292,80 @@ def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
             print('No changed actionable owner question; email remains quiet.')
         return False
 
+    smtp_env = _smtp_settings(environ, state, report, state_path, state_store)
+    regular = {key: value for key, value in changed.items() if key not in pdf_reviews}
+    if regular:
+        message = _message_for(regular, smtp_env, publication if release_key in regular else None, questions)
+        _deliver(message, regular, state, report, state_path, state_store, smtp_factory, smtp_env, environ)
+    for key in sorted(pdf_reviews.keys() & changed.keys()):
+        message = _pdf_review_message(key, pdf_reviews[key], smtp_env)
+        _deliver(message, {key: changed[key]}, state, report, state_path, state_store, smtp_factory, smtp_env, environ)
+    if state.get('pending'):
+        set_workflow_result('uncertain')
+        print('SMTP accepted new questions; older held reservations still need manual resolution.')
+    else:
+        set_workflow_result('accepted')
+        print('SMTP accepted changed questions; inbox delivery is not confirmed.')
+    return True
+
+
+
+def _smtp_settings(environ, state, report, state_path, state_store):
     required = ('SMTP_HOST', 'SMTP_USERNAME', 'SMTP_PASSWORD', 'ALERT_TO')
     missing = [key for key in required if not environ.get(key)]
     if missing:
         if state_store:
             _persist(state, report, state_path, state_store)
         raise RuntimeError('Location alerts cannot be delivered: missing ' + ', '.join(missing))
+    return {**{key: environ[key] for key in required},
+            'SMTP_PORT': environ.get('SMTP_PORT') or '587', 'ALERT_FROM': environ.get('ALERT_FROM')}
 
-    smtp_env = {key:environ[key] for key in required}
-    smtp_env['SMTP_PORT'] = environ.get('SMTP_PORT') or '587'
-    smtp_env['ALERT_FROM'] = environ.get('ALERT_FROM')
-    message = _message_for(changed, smtp_env, publication if release_key in changed else None, questions)
-    reservation_ids = []
+
+def _notify_upload(outcome, state, report, state_path, state_store, smtp_factory, environ,
+                   items, current, resolution):
+    from pdf_upload_outcome import EVENT, format_outcome
+
+    event_id = outcome['event_id']
+    status = outcome['status']
+    if not EVENT.fullmatch(event_id) or status not in {'published', 'already_live', 'rejected', 'unverified'}:
+        raise ValueError('Invalid PDF outcome identity or status.')
+    success = status in {'published', 'already_live'}
+    outcome_key = f"upload:{event_id}:{'success' if success else 'failure'}"
+    _resolve_pending(state, current, resolution)
+    if (outcome_recorded(state, event_id, success)
+            or (not success and outcome_recorded(state, event_id, True))):
+        set_workflow_result('uncertain' if state['pending'] else 'quiet')
+        return False
+
+    changed = {outcome_key: event_id}
+    new_questions = {}
+    if status == 'published':
+        revision = outcome.get('pdf_revision')
+        legacy_key = 'pdf:' + revision if revision else None
+        if legacy_key in state['items'] or legacy_key in state['pending']:
+            set_workflow_result('uncertain' if state['pending'] else 'quiet')
+            return False
+        if legacy_key:
+            changed[legacy_key] = revision
+        for key, item in current.items():
+            if state['items'].get(key) != item_fingerprint(item) and key not in state['pending']:
+                changed[key] = item
+                new_questions[key] = items[key]
+    still_open = {key: item for key, item in items.items() if key not in new_questions}
+    smtp_env = _smtp_settings(environ, state, report, state_path, state_store)
+    subject, body = format_outcome(outcome, new_questions, still_open)
+    message = EmailMessage()
+    message['From'] = smtp_env.get('ALERT_FROM') or smtp_env['SMTP_USERNAME']
+    message['To'] = smtp_env['ALERT_TO']
+    message['Subject'] = subject
+    message.set_content(body)
+    _deliver(message, changed, state, report, state_path, state_store, smtp_factory, smtp_env, environ)
+    set_workflow_result('uncertain' if state['pending'] else 'accepted')
+    print('SMTP accepted the PDF outcome; inbox delivery is unconfirmed.')
+    return True
+
+
+def _deliver(message, changed, state, report, state_path, state_store, smtp_factory, smtp_env, environ):
     now = datetime.now(timezone.utc).isoformat()
     run_id = environ.get('GITHUB_RUN_ID', '')
     for key, item in changed.items():
@@ -278,7 +373,6 @@ def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
         # represents the current question, which now has its own reservation.
         state['items'].pop(key, None)
         state['pending'][key] = {'item_hash':item_fingerprint(item), 'status':'reserved', 'reserved_at':now, 'run_id':run_id}
-        reservation_ids.append(key)
     # The issue write is the send boundary: no SMTP operation happens until the
     # reservation has been read back successfully.
     _persist(state, report, state_path, state_store)
@@ -298,13 +392,13 @@ def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
         if accepted:
             print('SMTP connection closed after accepting the notification.')
         elif stage == 'pre_send':
-            for reservation_id in reservation_ids:
+            for reservation_id in changed:
                 state['pending'].pop(reservation_id, None)
             _persist(state, report, state_path, state_store)
             set_workflow_result('failed_pre_send')
             raise
         else:
-            for reservation_id in reservation_ids:
+            for reservation_id in changed:
                 if reservation_id in state['pending']:
                     state['pending'][reservation_id]['status'] = 'uncertain'
             try:
@@ -314,13 +408,13 @@ def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
             raise RuntimeError('SMTP outcome is uncertain; automatic resend is suppressed until manually resolved.')
     except Exception:
         if stage == 'pre_send':
-            for reservation_id in reservation_ids:
+            for reservation_id in changed:
                 state['pending'].pop(reservation_id, None)
             _persist(state, report, state_path, state_store)
             set_workflow_result('failed_pre_send')
             raise
         if not accepted:
-            for reservation_id in reservation_ids:
+            for reservation_id in changed:
                 if reservation_id in state['pending']:
                     state['pending'][reservation_id]['status'] = 'uncertain'
             try:
@@ -331,17 +425,10 @@ def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
 
     for key, item in changed.items():
         state['items'][key] = item_fingerprint(item)
-    for reservation_id in reservation_ids:
+    for reservation_id in changed:
         state['pending'].pop(reservation_id, None)
     state['emailed_at'] = datetime.now(timezone.utc).isoformat()
     _persist(state, report, state_path, state_store)
-    if state.get('pending'):
-        set_workflow_result('uncertain')
-        print('SMTP accepted new questions; older held reservations still need manual resolution.')
-    else:
-        set_workflow_result('accepted')
-        print('SMTP accepted changed questions; inbox delivery is not confirmed.')
-    return True
 
 
 def read_publication(commit, previous, published_on, repository, token):

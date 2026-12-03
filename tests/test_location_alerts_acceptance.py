@@ -45,8 +45,8 @@ class WorkflowStructureTests(unittest.TestCase):
         self.assertIn("workflow_id: 'location-alerts.yml'", update)
         self.assertIn('  workflow_dispatch:', source)
         paths = source.split('    paths:', 1)[1].split('\n\npermissions:', 1)[0]
-        for path in ('trading-notices.json', 'directory-release.json'):
-            self.assertIn(path, paths)
+        self.assertIn('directory-release.json', paths)
+        self.assertNotIn('trading-notices.json', paths)
         self.assertNotIn('expected_google_run_id', source)
         self.assertNotIn('validate_google_handoff.py', source)
         self.assertNotIn('map-health-status.json', source)
@@ -72,19 +72,18 @@ class WorkflowStructureTests(unittest.TestCase):
         self.assertIn('name: Report rejected import', source)
         self.assertIn("if: failure() && steps.canonical_event.outputs.current != 'false'", source)
 
-    def test_unchanged_source_routes_due_notices_to_the_existing_notifier(self):
+    def test_unchanged_source_routes_pdf_disputes_to_the_existing_notifier(self):
         source = self.read('update-csv-from-pdf.yml')
-        scan = source.split('id: notice_review', 1)[1].split('\n      - name:', 1)[0]
+        scan = source.split('id: pdf_review', 1)[1].split('\n      - name:', 1)[0]
         dispatch = source.split('name: Dispatch owner review after same-source check', 1)[1].split('\n      - name:', 1)[0]
         self.assertIn("if: steps.import_plan.outputs.check_google == 'true'", scan)
-        self.assertIn("with_trading_notice_reviews({}, read_json('trading-notices.json'),", scan)
-        self.assertIn("read_json('directory-release.json')", scan)
+        self.assertNotIn('trading-notices.json', scan)
         self.assertIn("queue.get('pdf_duplicate_reviews', {})", scan)
         self.assertIn("queue.get('pdf_postcode_reviews', {})", scan)
         self.assertIn("queue.get('pdf_identity_reviews', {})", scan)
-        self.assertIn('bool(due or conflicts or postcodes or identities)', scan)
+        self.assertIn('bool(conflicts or postcodes or identities)', scan)
         self.assertIn("steps.source_fingerprint.outputs.unchanged == 'true' &&", dispatch)
-        self.assertIn("steps.notice_review.outputs.due == 'true' ||", dispatch)
+        self.assertIn("steps.pdf_review.outputs.pending == 'true' ||", dispatch)
         self.assertIn("steps.publication.outputs.review_changed == 'true'", dispatch)
         self.assertIn("workflow_id: 'location-alerts.yml'", dispatch)
         self.assertNotIn("notify-published-pdf:", source)

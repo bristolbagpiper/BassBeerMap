@@ -225,14 +225,42 @@ directory import and live map check run on GitHub independently of this machine.
    changes, also check active, due and removed notice behaviour. Store the
    commit and Actions run links.
 
-Trading notices are maintained in `trading-notices.json`. Dated notices show
-through `review_by` in UTC and then become a neutral prompt to check before
-travelling. The first UTC day after `review_by` also makes a visible notice
-eligible for owner review. Review
-new Google findings and corroborating evidence, then edit or remove the notice
-and check the deployed map. An inconclusive or missing Google result does not
-establish reopening, and a property sale or closed kitchen does not establish
-pub closure.
+## Review a trading notice
+
+The **Trading notice review** workflow runs daily at 05:23 UTC. It opens one
+case when a visible notice reaches `review_by` in UTC, including that day.
+The PDF import and its outcome email run separately. The map displays dated
+notice wording through the review date, then prompts visitors to check before
+travelling. On rollout, notices that are still due and were mailed through the
+coordinate queue receive the same one-time case and reminder as other due notices.
+
+Follow the issue link in the reminder and post one of the commands under
+**Owner response** using the repository owner account. The case records the
+decision and its evidence. A `cannot-verify` response keeps the case open for
+evidence. Amendments, withdrawals and date extensions stay queued in the case
+until the exact change is visible in the public release. Assess the source and
+what it establishes before applying a change.
+
+For a queued change, use a pull request to apply the exact notice record shown
+in the issue, or remove its record for a withdrawal. Rebuild the public bundle
+from the existing release inputs and run the usual validation on the pull request.
+
+```python
+from directory_release import build_bundle, read_json, read_rows, write_json
+
+bundle = build_bundle(
+    read_rows('pubs.csv'), read_json('directory-meta.json'),
+    read_json('pub-coordinates.json')['coordinates'],
+    read_json('coordinate-verification.json'), read_json('trading-notices.json'),
+    read_json('venue-registry.json'),
+)
+write_json('directory-release.json', bundle)
+```
+
+After Pages serves the new bundle, the next scheduled scan or a main-branch
+manual dispatch verifies the effect and closes the case. If a reminder shows a
+held delivery, check the original mail outcome. The owner can dispatch the
+workflow with the case number and `confirm_sent` or `confirm_not_sent`.
 
 ## Location tracking and alerts
 
@@ -245,15 +273,13 @@ that source was actually searched.
 
 `Location review notifications` runs after a changed import reaches Pages,
 after successful owner approvals, and on relevant source pushes. It can also
-be dispatched manually. An unchanged PDF check dispatches it when public
-notices need review or a same-source publication changes the review queue.
+be dispatched manually. An unchanged PDF check dispatches it when PDF disputes
+need review or a same-source publication changes the review queue.
 Rejected imports keep their separate `BassBeerMap update
 rejected` issue and do not enter the location-email loop. The notification run
-updates issue #5 with the current review queue. PDF publication emails include
-the outstanding decisions, including due notices. The same item receipts
-suppress follow-up alerts on repeat runs while those notices are unchanged.
-Between publications it emails newly changed owner questions or newly due
-public notices. Source outages, map-health and
+updates issue #5 with the current location review queue. PDF publication emails
+include outstanding location and PDF decisions. Between publications the
+location workflow emails newly changed owner questions. Source outages, map-health and
 Google diagnostics, old history and cleared decisions do not create email
 questions. A changed venue is sent by itself; unrelated venue changes do not
 repeat already acknowledged questions. Clearing a decision prunes its email

@@ -159,7 +159,7 @@ class MapHealthTests(unittest.TestCase):
         self.assertNotIn('map-health-status.json', health)
         self.assertIn("ref: main", notifications)
         self.assertNotIn('load_health_status', notifications)
-        self.assertIn('trading-notices.json', notifications)
+        self.assertNotIn('trading-notices.json', notifications)
         self.assertNotIn('--failure-url', notifications)
         self.assertNotIn('FAILURE_URL', notifications)
         self.assertNotIn('Weekly map validation', notifications)

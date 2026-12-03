@@ -445,17 +445,10 @@ def workflow_output(environ, **fields):
 
 
 def owner_report(commit):
-    from location_review import with_trading_notice_reviews
     try:
-        bundle = json.loads(_git_bytes(commit, 'directory-release.json'))
-        report = json.loads(_git_bytes(commit, 'location-review.json'))
+        return json.loads(_git_bytes(commit, 'location-review.json'))
     except PagesReleaseError:
         return {}
-    try:
-        notices = json.loads(_git_bytes(commit, 'trading-notices.json'))
-    except PagesReleaseError:
-        notices = {}
-    return with_trading_notice_reviews(report, notices, bundle)
 
 
 def finalize(run, store, *, opener=urllib.request.urlopen, smtp_factory=None):

@@ -1,80 +1,43 @@
 import os
 import tempfile
 import unittest
-from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from location_review import fingerprint, format_notification, format_report, notification_items, with_trading_notice_reviews
+from location_review import format_notification, format_report, notification_items
 from notify_location_review import notify
 
 
 class ReviewReportSectionTests(unittest.TestCase):
-    def test_due_public_notice_changes_the_consolidated_report_once(self):
-        report = dict(records={}, active_count=0)
-        bundle = {'rows': [{'venue_id': 'venue', 'pub_name': 'Pub', 'place_name': 'Town'}]}
-        notices = {'notices': [{'venue_id': 'venue', 'review_by': '2026-11-20'}]}
-        active = with_trading_notice_reviews(report, notices, bundle, date(2026, 11, 20))
-        due = with_trading_notice_reviews(report, notices, bundle, date(2026, 11, 21))
-        still_due = with_trading_notice_reviews(report, notices, bundle, date(2026, 11, 22))
-        self.assertEqual(active['trading_notice_reviews'], [])
-        self.assertIn('Pub — Town (venue); review due 2026-11-20.', format_report(due))
-        self.assertNotEqual(fingerprint(active), fingerprint(due))
-        self.assertEqual(fingerprint(due), fingerprint(still_due))
-
-    def test_owner_can_see_the_conflicting_postcodes_and_original_notice(self):
+    def test_owner_can_see_the_conflicting_postcodes(self):
         report = {'records': {'a': dict(pub_name='Example', active=True, manual_action_required=True,
                   review_category='address_metadata', postcode='AB1 2CD',
                   reference={'listed': 'AB1 2CD', 'reference': 'AB1 2EF', 'source_url': 'https://example.org/licence'})}}
-        listing = {'venue_id':'b', 'pub_name':'Other pub', 'place_name':'Town'}
-        notice = dict(listing, review_by='2026-01-01', text='The kitchen is closed.', source_url='https://example.org/operator')
-        due = with_trading_notice_reviews(report, {'notices':[notice]}, {'rows':[listing]}, date(2026,1,2))
-        message = format_notification(notification_items(due))
-        for detail in ('AB1 2CD', 'AB1 2EF', 'licence', notice['text'], notice['source_url']):
+        message = format_notification(notification_items(report))
+        for detail in ('AB1 2CD', 'AB1 2EF', 'licence'):
             self.assertIn(detail, message)
-        hidden = with_trading_notice_reviews(report, {'notices':[notice], 'manual_hides':['b']},
-                                            {'rows':[listing]}, date(2026,1,2))
-        self.assertNotIn('notice:b', notification_items(hidden))
 
-    def test_due_notice_shares_receipts_between_daily_review_and_publication(self):
-        listing = {'venue_id': 'venue', 'pub_name': 'Example Pub', 'place_name': 'Town'}
-        notice = dict(venue_id='venue', review_by='2026-11-20', text='Check local opening hours.')
+    def test_retired_notice_keeps_receipts_and_stays_out_of_old_workflows(self):
+        report = {'records': {}, 'trading_notice_reviews': [dict(venue_id='venue', text='Old public notice')]}
+        store = MagicMock()
+        store.load.return_value = {'items': {'notice:mailed': 'h:aaaaaaaaaaaaaaaa'}, 'pending': {
+            'notice:held': {'status': 'uncertain', 'item_hash': 'h:bbbbbbbbbbbbbbbb'}}}
+        smtp = MagicMock()
+        self.assertFalse(notify(report, state_store=store, smtp_factory=smtp))
+        smtp.assert_not_called()
+        _, state, should_open = store.save.call_args.args
+        self.assertFalse(should_open)
+        self.assertEqual(state['items']['notice:mailed'], 'h:aaaaaaaaaaaaaaaa')
+        self.assertEqual(state['pending']['notice:held']['status'], 'uncertain')
+
+        smtp.return_value.__enter__.return_value.send_message.return_value = {}
+        env = dict(SMTP_HOST='smtp.example.test', SMTP_USERNAME='test', SMTP_PASSWORD='test', ALERT_TO='test@example.test')
         publication = dict(commit='a' * 40, edition='November revision')
-        env = dict(SMTP_HOST='smtp.example.test', SMTP_USERNAME='test', SMTP_PASSWORD='test',
-                   ALERT_TO='test@example.test')
-
-        def report_for(day):
-            return with_trading_notice_reviews({'records': {}}, {'notices': [notice]},
-                                               {'rows': [listing]}, date(2026, 11, day))
-
-        for publication_first in (False, True):
-            with self.subTest(publication_first=publication_first), tempfile.TemporaryDirectory() as directory:
-                state = Path(directory) / 'state.json'
-                smtp = MagicMock()
-                send = smtp.return_value.__enter__.return_value.send_message
-                send.return_value = {}
-
-                def deliver(day, revision=None):
-                    return notify(report_for(day), state, smtp_factory=smtp, environ=env, publication=revision)
-
-                self.assertFalse(deliver(20))
-                if publication_first:
-                    self.assertTrue(deliver(21, publication))
-                else:
-                    self.assertTrue(deliver(21))
-                    self.assertFalse(deliver(21))
-                    self.assertTrue(deliver(22, publication))
-                self.assertFalse(deliver(22))
-                self.assertFalse(deliver(22, publication))
-                self.assertFalse(deliver(23))
-
-                subjects = [call.args[0]['Subject'] for call in send.call_args_list]
-                expected = ['BassBeerMap: November revision published']
-                if not publication_first:
-                    expected.insert(0, 'BassBeerMap: 1 changed review question')
-                self.assertEqual(subjects, expected)
-                self.assertIn('Outstanding owner decisions', send.call_args.args[0].get_content())
-                self.assertIn(notice['text'], send.call_args.args[0].get_content())
+        self.assertTrue(notify(report, state_store=store, smtp_factory=smtp, environ=env, publication=publication))
+        send = smtp.return_value.__enter__.return_value.send_message
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[0]['Subject'], 'BassBeerMap: November revision published')
+        self.assertNotIn('Old public notice', send.call_args.args[0].get_content())
 
     def test_active_source_outage_is_warning_while_identity_and_trading_are_actions(self):
         records = {

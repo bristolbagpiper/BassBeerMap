@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from build_coordinate_verification import venue_key
-from validate_csv import validate as validate_csv
+from validate_csv import validate as validate_csv, validate_source
 
 MAX_EVIDENCE_AGE_DAYS = 400
 FIELDS = ['country', 'area', 'pub_name', 'place_name', 'postcode', 'pg', 'last', 'dispense', 'notes']
@@ -46,7 +46,7 @@ def write_rows(path, rows):
         writer.writerows(rows)
 
 
-def validate_pdf_listings(pdf, rows, metadata=None):
+def validate_pdf_listings(pdf, rows, metadata=None, *, registry=None, previous=None, decisions=None):
     """Compare every source field and retain the count of repeated rows."""
     from convert_pdf_to_csv import PdfReader, parse_pdf_rows
 
@@ -54,9 +54,37 @@ def validate_pdf_listings(pdf, rows, metadata=None):
         return Counter(tuple(row[field] for field in FIELDS) for row in listings)
 
     highlights = [] if metadata is not None else None
-    source = listing_counts(parse_pdf_rows(PdfReader(str(pdf)), highlights))
+    observations = parse_pdf_rows(PdfReader(str(pdf)), highlights)
     if metadata is not None and sorted(highlights) != sorted(metadata.get("new_or_returning", [])):
         return ["New or returning listings disagree with PDF highlighting"]
+    if registry is not None:
+        _, errors, _ = validate_source(previous[0] if previous is not None else [], observations)
+        if errors:
+            return errors
+        evidence = registry.get('pdf_duplicates', {})
+        if previous is None:
+            # A decision PR can land before a reindex. Verify the decisions
+            # actually applied to this release against its archived source.
+            decisions = {'pdf_duplicate_reviews': {key: item['approval'] for key, item in evidence.items()
+                                                  if 'approval' in item},
+                         'pdf_postcode_holds': {key: item['approval'] for key, item in
+                                                registry.get('pdf_postcode_holds', {}).items()}}
+            baseline_rows, baseline_registry = rows, registry
+        else:
+            baseline_rows, baseline_registry = previous
+        projected, rebuilt, report = reconcile(observations, baseline_registry, decisions, baseline_rows)
+        if report['errors']:
+            return report['errors']
+        if rebuilt.get('pdf_duplicates', {}) != evidence:
+            return ['Published duplicate evidence disagrees with the PDF and reconciliation']
+        if rebuilt.get('pdf_postcode_holds', {}) != registry.get('pdf_postcode_holds', {}):
+            return ['Published postcode hold evidence disagrees with the PDF and reconciliation']
+        if rebuilt.get('pdf_identity_holds', {}) != registry.get('pdf_identity_holds', {}):
+            return ['Published identity hold evidence disagrees with the PDF and reconciliation']
+        if {venue_key(row): row['venue_id'] for row in projected} != {venue_key(row): row['venue_id'] for row in rows}:
+            return ['Published venue identities disagree with the reconciled PDF']
+        observations = projected
+    source = listing_counts(observations)
     published = listing_counts(rows)
     if source == published:
         return []
@@ -146,80 +174,201 @@ def bootstrap_registry(root):
     return registry
 
 
-def reconcile(rows, registry, decisions):
-    """Only exact known identities or explicit reviewed aliases retain an ID."""
-    registry = copy.deepcopy(registry)
-    errors, changes = [], []
-    selected = [{field: str(original.get(field, '')).strip() for field in FIELDS} for original in rows]
-    counts = Counter(venue_key(row) for row in selected)
-    errors.extend(f'{key}: duplicate PDF identities require review; all source rows must be retained'
-                  for key, count in counts.items() if count > 1)
-    if errors:
-        return selected, registry, {'errors': errors, 'changes': changes}
+def listing_fields(row):
+    return {field: str(row.get(field, '')).strip() for field in FIELDS}
 
-    # Historical listing corrections, exclusions and duplicate selections are
-    # retained as evidence. Only reviewed identity links affect reconciliation.
+
+def sorted_observations(rows):
+    return sorted(rows, key=lambda row: tuple(row[field] for field in FIELDS))
+
+
+def duplicate_approval(decision, observations, identifier):
+    """Use an owner-reviewed source row only for the exact observed multiset."""
+    if not decision or decision.get('observations') != observations:
+        return None
+    selected = decision.get('publish_observation')
+    try:
+        checked = date.fromisoformat(decision.get('checked_at', ''))
+        valid = (type(selected) is int and 1 <= selected <= len(observations)
+                 and checked.isoformat() == decision['checked_at']
+                 and all(isinstance(decision.get(field), str) and decision[field].strip()
+                         for field in ('reviewed_by', 'reason'))
+                 and urlsplit(decision.get('source_url', '')).scheme == 'https'
+                 and bool(urlsplit(decision.get('source_url', '')).netloc)
+                 and ('venue_id' not in decision or decision['venue_id'] == identifier))
+    except (TypeError, ValueError):
+        valid = False
+    if not valid:
+        raise ValueError('PDF duplicate approval has incomplete or invalid evidence')
+    return decision
+
+
+def postcode_hold_matches(hold, group, previous, entry):
+    if not (previous and entry and all(hold.get('observation') == row for row in group)):
+        return False
+    source = group[0]
+    reference = (entry.get('verified_pin') or {}).get('metadata_issue') or {}
+    return (venue_key(previous) == hold.get('previous_key')
+            and all(source[field] == previous[field] for field in FIELDS if field != 'postcode')
+            and len({source['postcode'], previous['postcode'], hold.get('reference_postcode')}) == 3
+            and hold.get('reference_postcode') == reference.get('reference')
+            and hold.get('reference_source_url') == reference.get('source_url')
+            and all(hold.get(field) for field in ('checked_at', 'reviewed_by', 'reason', 'source_url')))
+
+
+def duplicate_pin_companions(row, identifier, previous, venues, reserved):
+    """Keep an absent duplicate pin when it already has the same named, verified point."""
+    pin = venues[identifier].get('verified_pin') or {}
+    if not evidence_valid(pin, allow_expired=True):
+        return []
+    companions = []
+    for old_id, old in previous.items():
+        if (old_id == identifier or old_id in reserved or old_id not in venues
+                or old['pub_name'].casefold() != row['pub_name'].casefold() or old['postcode'] != row['postcode']):
+            continue
+        other = venues[old_id].get('verified_pin') or {}
+        if evidence_valid(other, allow_expired=True) and all(pin[field] == other[field] for field in ('lat', 'lng')):
+            companions.append(old_id)
+    return sorted(companions)
+
+
+def reconcile(rows, registry, decisions, previous_rows=()):
+    """Project the source while keeping unresolved identities local to their venues."""
+    from pdf_identity import plan_identity_changes
+
+    decisions = decisions or {}
+    registry = copy.deepcopy(registry)
+    venues = registry['venues']
+    errors, changes = [], []
+    selected, groups = [], {}
+    for original in rows:
+        row = listing_fields(original)
+        groups.setdefault(venue_key(row), []).append(row)
+    duplicates = {key: {'observations': sorted_observations(group), 'disposition': 'unreconciled'}
+                  for key, group in groups.items() if len(group) > 1}
+
+    # Historical duplicate selections and listing corrections remain evidence.
     aliases = {}
-    for identifier, entry in registry['venues'].items():
+    for identifier, entry in venues.items():
         for alias in entry['aliases']:
             if alias in aliases and aliases[alias] != identifier:
                 errors.append(f'{alias}: registry alias belongs to multiple venues')
             aliases[alias] = identifier
-    claimed = set()
-    active_keys = {venue_key(row) for row in selected}
-    for row in selected:
-        key = venue_key(row)
+    previous = {row.get('venue_id') or aliases.get(venue_key(row)): row for row in previous_rows}
+    bound, reviewed, manual_holds = {}, {}, {}
+    for key, group in groups.items():
         identifier = aliases.get(key)
         decision = decisions.get('identity_aliases', {}).get(key)
-        if decision:
+        hold = decisions.get('pdf_postcode_holds', {}).get(key)
+        if hold and all(hold.get('observation') == row for row in group):
+            held_id = aliases.get(hold.get('previous_key'))
+            if (decision or identifier is not None
+                    or not postcode_hold_matches(hold, group, previous.get(held_id), venues.get(held_id))):
+                errors.append(f'{key}: reviewed postcode hold does not match the source and published venue')
+                continue
+            bound[key] = held_id
+            manual_holds[key] = hold
+        elif decision:
             previous_id = aliases.get(decision.get('previous_key'))
             if (not previous_id or not all(decision.get(f) for f in ('reason', 'source_url', 'checked_at', 'reference_postcode'))
                     or identifier not in (None, previous_id)):
                 errors.append(f'{key}: identity alias has incomplete review evidence')
                 continue
-            identifier = previous_id
-            entry = registry['venues'][identifier]
+            bound[key] = previous_id
+            reviewed[key] = decision
+        elif identifier is not None:
+            bound[key] = identifier
+
+    automatic, disputes = plan_identity_changes(groups, venues, previous, bound)
+    for key, (identifier, review) in automatic.items():
+        bound[key] = identifier
+        reviewed[key] = review
+
+    held_keys, claimed, identity_holds, postcode_holds = set(), set(), {}, {}
+    for keys, identifiers in disputes:
+        held_keys.update(keys)
+        candidates = {}
+        for identifier in identifiers:
+            prior = previous.get(identifier)
+            issue = (venues[identifier].get('verified_pin') or {}).get('metadata_issue') or {}
+            candidates[identifier] = {'listing': listing_fields(prior or venues[identifier]['listing']),
+                                      'published': prior is not None, 'reference_postcode': issue.get('reference'),
+                                      'reference_source_url': issue.get('source_url')}
+            if prior is not None:
+                claimed.add(identifier)
+                selected.append(dict(listing_fields(prior), venue_id=identifier))
+        identity_holds[keys[0]] = {'observations': {key: sorted_observations(groups[key]) for key in keys},
+                                  'candidates': candidates}
+        for key in set(keys) & duplicates.keys():
+            duplicates[key]['disposition'] = 'identity_hold'
+
+    reserved = set(bound.values()) | claimed
+    for key, group in groups.items():
+        if key in held_keys:
+            continue
+        row = group[0]
+        identifier = bound.get(key) or permanent_id(key)
+        decision = reviewed.get(key)
+        if key not in bound and identifier in venues:
+            errors.append(f'{key}: derived venue ID already exists without an identity binding')
+            continue
+        if key in manual_holds:
+            postcode_holds[key] = {'venue_id': identifier, 'approval': copy.deepcopy(manual_holds[key])}
+            selected.append(dict(listing_fields(previous[identifier]), venue_id=identifier))
+            if key in duplicates:
+                duplicates[key]['disposition'] = 'identity_hold'
+            continue
+        claimed.add(identifier)
+        if key in duplicates:
+            evidence = duplicates[key]
+            observations = evidence['observations']
+            if all(item == row for item in observations):
+                evidence['disposition'] = 'agreed'
+            else:
+                try:
+                    approval = duplicate_approval(decisions.get('pdf_duplicate_reviews', {}).get(key),
+                                                  observations, identifier)
+                except ValueError as error:
+                    errors.append(f'{key}: {error}')
+                    continue
+                if approval:
+                    row = observations[approval['publish_observation'] - 1]
+                    evidence.update(disposition='approved', approval=copy.deepcopy(approval))
+                elif identifier in previous:
+                    evidence.update(disposition='retained', venue_id=identifier)
+                    selected.append(dict(listing_fields(previous[identifier]), venue_id=identifier))
+                    companions = duplicate_pin_companions(row, identifier, previous, venues, reserved | claimed)
+                    if companions:
+                        evidence['also_retained_venue_ids'] = companions
+                        claimed.update(companions)
+                        selected.extend(dict(listing_fields(previous[old_id]), venue_id=old_id) for old_id in companions)
+                    continue
+                else:
+                    evidence['disposition'] = 'withheld'
+                    continue
+            evidence['venue_id'] = identifier
+        if identifier not in venues:
+            venues[identifier] = {'aliases': [key], 'current_key': key, 'listing': row, 'verified_pin': None}
+            changes.append({'venue_id': identifier, 'type': 'new', 'venue_key': key})
+        entry = venues[identifier]
+        if decision:
             if key not in entry['aliases']:
                 entry['aliases'].append(key)
             reviews = entry.setdefault('identity_reviews', [])
-            if decision not in reviews:
-                reviews.append(copy.deepcopy(decision))
+            applied = copy.deepcopy(decision)
+            if applied.get('preserve_premises_review') or applied.get('search_aliases'):
+                applied['source_key'] = key
+            if applied not in reviews:
+                reviews.append(applied)
+        if decision and entry.get('verified_pin') and row['postcode'] != decision['reference_postcode']:
             # A reviewed correction to listing metadata is not a coordinate move.
-            if entry.get('verified_pin') and row['postcode'] != decision['reference_postcode']:
-                issue = entry['verified_pin'].setdefault('metadata_issue', {
-                    'field': 'postcode', 'listed': row['postcode'],
-                    'reference': decision['reference_postcode'], 'source_url': decision['source_url'],
-                })
-                if (decision.get('use_reference_for_directions') is True and issue['listed'] == row['postcode']
-                        and issue['reference'] == decision['reference_postcode']):
-                    issue['use_reference_for_directions'] = True
-        if identifier is None:
-            similar = []
-            for old_id, entry in registry['venues'].items():
-                old = entry['listing']
-                same_place = old.get('place_name', '').casefold() == row['place_name'].casefold()
-                same_name = old.get('pub_name', '').casefold() == row['pub_name'].casefold()
-                same_postcode = old.get('postcode', '').replace(' ', '').casefold() == row['postcode'].replace(' ', '').casefold()
-                # A locality label correction changes the key too. Do not let
-                # it replace an absent venue's permanent ID (and reviewed pin)
-                # merely because the old locality no longer matches. Matching
-                # the full postcode and name flags review, never an auto-merge;
-                # a still-active branch can coexist with a genuinely new one.
-                possible_identity_change = (same_place and (same_name or same_postcode)
-                                            or same_name and same_postcode and bool(row['postcode']))
-                if possible_identity_change and entry['current_key'] not in active_keys:
-                    similar.append(old_id)
-            if similar:
-                errors.append(f'{key}: possible rename/locality/postcode change requires identity review ({", ".join(similar)})')
-                continue
-            identifier = permanent_id(key)
-            registry['venues'][identifier] = {'aliases': [key], 'current_key': key, 'listing': row, 'verified_pin': None}
-            changes.append({'venue_id': identifier, 'type': 'new', 'venue_key': key})
-        entry = registry['venues'][identifier]
-        if identifier in claimed:
-            errors.append(f'{key}: multiple active listings resolve to one permanent venue ID')
-            continue
-        claimed.add(identifier)
+            issue = entry['verified_pin'].setdefault('metadata_issue', {
+                'field': 'postcode', 'listed': row['postcode'],
+                'reference': decision['reference_postcode'], 'source_url': decision['source_url'],
+            })
+            if (decision.get('use_reference_for_directions') is True and issue['listed'] == row['postcode']
+                    and issue['reference'] == decision['reference_postcode']):
+                issue['use_reference_for_directions'] = True
         if entry['current_key'] != key:
             changes.append({'venue_id': identifier, 'type': 'identity_change', 'previous_key': entry['current_key'], 'venue_key': key})
         entry['current_key'] = key
@@ -231,8 +380,18 @@ def reconcile(rows, registry, decisions):
                 entry['verified_pin'].pop('metadata_issue', None)
             else:
                 issue['listed'] = row['postcode']
-        row['venue_id'] = identifier
-    return selected, registry, {'errors': errors, 'changes': changes}
+        selected.append(dict(row, venue_id=identifier))
+    for field, value in (('pdf_duplicates', duplicates), ('pdf_postcode_holds', postcode_holds),
+                         ('pdf_identity_holds', identity_holds)):
+        if value:
+            registry[field] = value
+        else:
+            registry.pop(field, None)
+    if errors:
+        selected = [listing_fields(row) for row in rows]
+    return selected, registry, {'errors': errors, 'changes': changes, 'pdf_duplicates': duplicates,
+                                'pdf_postcode_holds': postcode_holds, 'pdf_identity_holds': identity_holds,
+                                'pdf_equivalences': {key: {'venue_id': item[0], **item[1]} for key, item in automatic.items()}}
 
 
 def building_identity_documented(review, sources):
@@ -295,6 +454,35 @@ def reviewed_trading_name(row, entry):
     return None
 
 
+def same_postcode_identity_reviews(row, entry):
+    pending, examined = [venue_key(row)], set()
+    while pending:
+        key = pending.pop()
+        if key in examined:
+            continue
+        examined.add(key)
+        for review in entry.get('identity_reviews', []):
+            previous_key = review.get('previous_key', '')
+            if (review.get('source_key') == key and previous_key in entry['aliases']
+                    and previous_key.rsplit('|', 1)[-1] == row['postcode'].lower()
+                    and review.get('reference_postcode') == row['postcode']):
+                yield review
+                if review.get('preserve_premises_review') is True:
+                    pending.append(previous_key)
+
+
+def premises_review_valid_for_listing(row, entry):
+    pin = entry.get('verified_pin') or {}
+    review = pin.get('premises_review') or {}
+    key = review.get('venue_key') if isinstance(review, dict) else None
+    if key != venue_key(row) and any(identity.get('preserve_premises_review') is True
+                                     and identity['previous_key'] == key
+                                     for identity in same_postcode_identity_reviews(row, entry)):
+        name, locality, postcode = key.rsplit('|', 2)
+        row = dict(row, pub_name=name, place_name=locality, postcode=postcode)
+    return premises_review_valid(row, pin)
+
+
 def build_ledger(rows, registry, allow_expired=False):
     records = {}
     for row in rows:
@@ -313,7 +501,7 @@ def build_ledger(rows, registry, allow_expired=False):
         if pin:
             record.update(lat=pin['lat'], lng=pin['lng'])
             review = pin.get('premises_review', {})
-            if verified and premises_review_valid(row, pin):
+            if verified and premises_review_valid_for_listing(row, entry):
                 record['premises_precision'] = review['precision']
                 if review.get('visitor_hint'):
                     record['visitor_hint'] = review['visitor_hint']
@@ -369,8 +557,20 @@ def build_bundle(rows, metadata, postcodes, ledger, notices=None, registry=None)
             raise ValueError(f'{venue_key(row)}: no usable {precision} location')
         locations[row['venue_id']] = {'lat': point['lat'], 'lng': point['lng'], 'precision': precision}
         if registry:
-            listing = registry['venues'][row['venue_id']].get('google_listing')
+            entry = registry['venues'][row['venue_id']]
+            listing = entry.get('google_listing')
+            search_aliases = {alias for review in same_postcode_identity_reviews(row, entry)
+                              for alias in review.get('search_aliases', []) if isinstance(alias, str) and alias.strip()}
+            if search_aliases:
+                locations[row['venue_id']]['search_aliases'] = sorted(search_aliases)
             link = public_link(row, listing)
+            if not link and listing:
+                # The existing named listing is still bound to the same reviewed premises.
+                for review in same_postcode_identity_reviews(row, entry):
+                    if (review.get('preserve_premises_review') is True and all(listing.get(f) for f in ('pub_name', 'place_name', 'postcode'))
+                            and venue_key(listing) == review['previous_key']):
+                        link = public_link(listing, listing)
+                        break
             if link:
                 identifier = listing.get('maps_url') or link['place_id']
                 business_owners.setdefault(identifier, []).append(row['venue_id'])
@@ -472,6 +672,13 @@ def validate_release(root, previous_root=None, allow_review_downgrades=False, al
         tracked = {identifier for identifier, record in review['records'].items() if record['active'] and record['unverified']}
         if expected != tracked:
             errors.append('Unverified locations are missing from the active review register')
+    from location_review import pending_pdf_duplicates, pending_pdf_identities, pending_pdf_postcodes
+    if review is not None and review.get('pdf_duplicate_reviews', {}) != pending_pdf_duplicates(registry):
+        errors.append('PDF duplicate questions disagree with the registry evidence')
+    if review is not None and review.get('pdf_postcode_reviews', {}) != pending_pdf_postcodes(registry):
+        errors.append('PDF postcode questions disagree with the registry evidence')
+    if review is not None and review.get('pdf_identity_reviews', {}) != pending_pdf_identities(registry):
+        errors.append('PDF identity questions disagree with the registry evidence')
     ids = [row.get('venue_id') for row in rows]
     if not all(ids) or len(ids) != len(set(ids)):
         errors.append('Permanent venue IDs are missing or duplicated')

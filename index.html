@@ -2113,7 +2113,7 @@
         const referencePostcode = issue?.listed === item.postcode ? issue.reference : item.postcode;
         item.alternateName = location.alternate_name;
         item.googleListing = location.google_listing;
-        const searchAliases = [item.alternateName, referencePostcode].filter(Boolean)
+        const searchAliases = [item.alternateName, referencePostcode, ...(location.search_aliases || [])].filter(Boolean)
           .map(value => value.toLowerCase().replace(/[^a-z0-9]/g, ''));
         item.searchText = [item.searchText, ...searchAliases].join(' ');
         if (precise && typeof address?.street === 'string' && address.street.trim()

@@ -2,6 +2,7 @@
 import argparse
 import json
 import shutil
+from collections import Counter
 from datetime import date
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -40,10 +41,13 @@ def stage_import(candidate, root, staging, check_sources=True, source_pdf=None, 
     report = {'valid': False, 'errors': [], 'source_warnings': []}
     try:
         raw = read_rows(candidate)
+        source_csv = staging / 'source-observations.csv'
+        if Path(candidate).resolve() != source_csv.resolve():
+            shutil.copyfile(candidate, source_csv)
         previous = read_rows(root / 'pubs.csv')
         decisions = read_json(root / 'ingestion-decisions.json', {})
         previous_registry = bootstrap_registry(root)
-        rows, registry, reconciliation = reconcile(raw, previous_registry, decisions)
+        rows, registry, reconciliation = reconcile(raw, previous_registry, decisions, previous)
         write_json(staging / 'reconciliation-report.json', reconciliation)
         if reconciliation['errors']:
             report['errors'].extend(reconciliation['errors'])
@@ -51,22 +55,33 @@ def stage_import(candidate, root, staging, check_sources=True, source_pdf=None, 
         metadata = read_json(root / 'candidate-directory-meta.json', read_json(root / 'directory-meta.json', {}))
         pdf = Path(source_pdf) if source_pdf else root / 'latest-bass-directory.pdf'
         if pdf.exists():
-            report['errors'].extend(validate_pdf_listings(pdf, rows, metadata))
+            report['errors'].extend(validate_pdf_listings(pdf, raw, metadata))
             if report['errors']:
                 return report
         # Validate listing content before spending time on external enrichment.
-        from validate_csv import validate
+        from validate_csv import validate, validate_source
+        _, errors, _ = validate_source(previous, raw)
+        if errors:
+            report['errors'].extend(errors)
+            return report
         valid, errors, _ = validate(previous, rows)
         if not valid:
             report['errors'].extend(errors)
             return report
         coordinates = postcode_coordinates(rows, read_json(root / 'pub-coordinates.json', {'coordinates': {}})['coordinates'],
                                            read_json(root / 'postcode-overrides.json', {}))
+        held = {item['venue_id'] for item in reconciliation['pdf_duplicates'].values()
+                if item['disposition'] == 'retained'}
+        held.update(identifier for item in reconciliation['pdf_duplicates'].values()
+                    for identifier in item.get('also_retained_venue_ids', []))
+        held.update(item['venue_id'] for item in reconciliation['pdf_postcode_holds'].values())
+        held.update(identifier for item in reconciliation['pdf_identity_holds'].values()
+                    for identifier, record in item['candidates'].items() if record['published'])
         if check_sources:
             for row in rows:
                 entry = registry['venues'][row['venue_id']]
                 # Accepted and disputed pins are never replaced by discovery.
-                if entry.get('verified_pin'):
+                if row['venue_id'] in held or entry.get('verified_pin'):
                     continue
                 attempt = {}
                 pin = None
@@ -101,7 +116,8 @@ def stage_import(candidate, root, staging, check_sources=True, source_pdf=None, 
                 entry['verification_attempt'] = attempt
         if google and check_sources:
             from google_listings import check_google
-            report['google_checks'] = check_google(rows, registry, previous, previous_registry=previous_registry)
+            report['google_checks'] = check_google([row for row in rows if row['venue_id'] not in held],
+                                                  registry, previous, previous_registry=previous_registry)
         ledger = write_release(staging, rows, registry, metadata, coordinates, source_root=root)
         if pdf.exists():
             shutil.copyfile(pdf, staging / 'latest-bass-directory.pdf')
@@ -116,6 +132,9 @@ def stage_import(candidate, root, staging, check_sources=True, source_pdf=None, 
             writer.writerows(queue)
         report['errors'].extend(validate_release(staging, root))
         report['summary'] = dict(change_report['summary'], accepted_reference_points=len(verified), postcode_fallbacks=len(queue), premises_counts=ledger['premises_counts'])
+        report['summary']['pdf_duplicates'] = dict(Counter(item['disposition'] for item in reconciliation['pdf_duplicates'].values()))
+        report['summary']['pdf_identity_holds'] = len(reconciliation['pdf_identity_holds'])
+        report['summary']['pdf_equivalences'] = len(reconciliation['pdf_equivalences'])
         report['valid'] = not report['errors']
         return report
     except Exception as error:

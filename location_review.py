@@ -9,13 +9,48 @@ from pathlib import Path
 from build_place_review_queue import digest, signatures
 from urllib.parse import urlsplit
 
-from directory_release import active_evidence, premises_review_valid
+from directory_release import active_evidence, premises_review_valid, premises_review_valid_for_listing
 from owner_location_review import classify_review, current_confirmation, google_finding_assessment, pending_building_review
 
 
 GOOGLE_COVERAGE_ISSUE = 'Google comparison coverage is incomplete; untested, stale or inconclusive pubs remain'
 GOOGLE_STALE_STATUS_ISSUE = 'Google comparison status is missing or stale; rerun the daily map audit'
 GOOGLE_CONFIGURATION_ISSUE = 'Google comparison is not configured; no live Google checks ran this time'
+PDF_DUPLICATE_PREFIX = 'pdf-duplicate:'
+PDF_POSTCODE_PREFIX = 'pdf-postcode:'
+PDF_IDENTITY_PREFIX = 'pdf-identity:'
+
+
+def pending_pdf_duplicates(registry):
+    reviews = {}
+    for key, item in registry.get('pdf_duplicates', {}).items():
+        disposition = item['disposition']
+        if disposition in ('retained', 'withheld'):
+            review = {'observations': item['observations'], 'disposition': disposition}
+            if disposition == 'retained':
+                review['published'] = {field: registry['venues'][item['venue_id']]['listing'][field]
+                                       for field in item['observations'][0]}
+                if item.get('also_retained_venue_ids'):
+                    review['also_retained'] = [registry['venues'][identifier]['listing']
+                                               for identifier in item['also_retained_venue_ids']]
+            reviews[key] = review
+    return reviews
+
+
+def pending_pdf_postcodes(registry):
+    reviews = {}
+    for key, hold in registry.get('pdf_postcode_holds', {}).items():
+        approval = hold['approval']
+        identifier = hold['venue_id']
+        reviews[key] = {'venue_id': identifier, 'observation': approval['observation'],
+                        'published_postcode': registry['venues'][identifier]['listing']['postcode'],
+                        'reference_postcode': approval['reference_postcode'],
+                        'reference_source_url': approval['reference_source_url'], 'source_url': approval['source_url']}
+    return reviews
+
+
+def pending_pdf_identities(registry):
+    return registry.get('pdf_identity_holds', {})
 
 
 def postcode_issue_reviewed(issue, pin, pub_name, row=None):
@@ -62,7 +97,7 @@ def build_review(rows, registry, ledger):
             reasons.append(f"Directory postcode {issue.get('listed')} conflicts with reference address {issue.get('reference')}")
         if attempt.get('status') == 'unavailable':
             reasons.append(f"Verification source unavailable: {attempt.get('reason', 'unknown error')}")
-        if attempt.get('status') == 'manual_review' and not premises_review_valid(row, pin):
+        if attempt.get('status') == 'manual_review' and not premises_review_valid_for_listing(row, entry):
             confirmation = current_confirmation(row, pin)
             dates = [e.get('checked_at', '') for e in active_evidence(pin)]
             if confirmation:
@@ -124,11 +159,21 @@ def build_review(rows, registry, ledger):
         if identifier not in active_ids and record.get('status') != 'removed':
             record.update(status='removed', reasons=['Venue removed from the current directory'])
             record['history'].append({'date': today, 'status': 'removed', 'reasons': record['reasons']})
-    return {'schema_version': 1, 'records': records,
-            'unverified_count': sum(r['unverified'] for r in records.values()),
-            'actionable_count': sum(r.get('manual_action_required', r['active']) and r['active'] for r in records.values()),
-            'source_warning_count': sum(r.get('review_category') == 'source_warning' and r['active'] for r in records.values()),
-            'active_count': sum(r['active'] for r in records.values())}
+    report = {'schema_version': 1, 'records': records,
+              'unverified_count': sum(r['unverified'] for r in records.values()),
+              'actionable_count': sum(r.get('manual_action_required', r['active']) and r['active'] for r in records.values()),
+              'source_warning_count': sum(r.get('review_category') == 'source_warning' and r['active'] for r in records.values()),
+              'active_count': sum(r['active'] for r in records.values())}
+    duplicate_reviews = pending_pdf_duplicates(registry)
+    if duplicate_reviews:
+        report['pdf_duplicate_reviews'] = duplicate_reviews
+    postcode_reviews = pending_pdf_postcodes(registry)
+    if postcode_reviews:
+        report['pdf_postcode_reviews'] = postcode_reviews
+    identity_reviews = pending_pdf_identities(registry)
+    if identity_reviews:
+        report['pdf_identity_reviews'] = identity_reviews
+    return report
 
 
 def load_health_status(path):
@@ -380,6 +425,30 @@ def legacy_notification_fingerprint(report):
     return hashlib.sha256(json.dumps(active, sort_keys=True).encode()).hexdigest()
 
 
+def postcode_review_key(key, review):
+    evidence = [review['venue_id'], review['published_postcode'], key, review['reference_postcode']]
+    return PDF_POSTCODE_PREFIX + hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
+
+
+def identity_postcode_review(dispute):
+    """Keep the same mail receipt when a detected postcode dispute gains an explicit hold."""
+    observations, candidates = dispute['observations'], dispute['candidates']
+    if len(observations) != 1 or len(candidates) != 1:
+        return None
+    key, rows = next(iter(observations.items()))
+    identifier, candidate = next(iter(candidates.items()))
+    incoming, old = rows[0], candidate['listing']
+    if (not candidate['published'] or not candidate['reference_postcode'] or not candidate['reference_source_url']
+            or not all(row == incoming for row in rows)
+            or any(incoming[field].casefold() != old[field].casefold() for field in ('pub_name', 'place_name'))
+            or len({incoming['postcode'], old['postcode'], candidate['reference_postcode']}) != 3):
+        return None
+    review = {'venue_id': identifier, 'observation': incoming, 'published_postcode': old['postcode'],
+              'reference_postcode': candidate['reference_postcode'], 'reference_source_url': candidate['reference_source_url'],
+              'source_url': 'https://github.com/bristolbagpiper/BassBeerMap/blob/main/latest-bass-directory.pdf', 'venue_key': key}
+    return postcode_review_key(key, review), review
+
+
 def notification_items(report):
     """Return current actionable venue questions and due public notices only."""
     items = {}
@@ -429,7 +498,87 @@ def notification_items(report):
             if review.get('source_url'):
                 context += ' ' + review['source_url']
             items['notice:' + identifier]['context'] = context
+    for key, review in report.get('pdf_duplicate_reviews', {}).items():
+        # Only disagreeing fields define the question. Reprints, reordered rows
+        # and updates to fields shared by all the observations keep the receipt.
+        observations = review['observations']
+        disputed = {field for field in observations[0] if len({row[field] for row in observations}) > 1}
+        choices = sorted({json.dumps({field: row[field] for field in disputed}, sort_keys=True) for row in observations})
+        conflict = hashlib.sha256(json.dumps([key, choices]).encode()).hexdigest()
+        items[PDF_DUPLICATE_PREFIX + conflict] = dict(review, venue_key=key)
+    for key, review in report.get('pdf_postcode_reviews', {}).items():
+        items[postcode_review_key(key, review)] = dict(review, venue_key=key)
+    for review in report.get('pdf_identity_reviews', {}).values():
+        postcode = identity_postcode_review(review)
+        if postcode:
+            items.setdefault(*postcode)
+            continue
+        candidates = [[identifier, item['listing']['pub_name'], item['listing']['place_name'],
+                       item['listing']['postcode'], item['reference_postcode']]
+                      for identifier, item in sorted(review['candidates'].items())]
+        # A new edition or a different trading sighting is not a new identity question.
+        evidence = [sorted(review['observations']), candidates]
+        conflict = hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
+        items[PDF_IDENTITY_PREFIX + conflict] = review
     return items
+
+
+def format_pdf_duplicate_review(item):
+    rows = item['observations']
+    venue = rows[0]
+    lines = [f"{venue['pub_name']} | {venue['place_name']} | {venue['postcode']}", '',
+             'Which observation should the map publish?', '']
+    for number, row in enumerate(rows, start=1):
+        lines.append(f"{number}. " + json.dumps(row, ensure_ascii=False, sort_keys=True))
+    if item['disposition'] == 'retained':
+        lines += ['', 'Recommendation: keep the last published listing and its pin until the evidence supports a choice.',
+                  'Last published listing: ' + json.dumps(item['published'], ensure_ascii=False, sort_keys=True)]
+        for listing in item.get('also_retained', []):
+            lines.append('Other published listing held at the same verified pin: ' + json.dumps(listing, ensure_ascii=False, sort_keys=True))
+    else:
+        lines += ['', 'Recommendation: keep this venue off the map until the evidence supports a choice.']
+    lines += ['', 'To decide, open a pull request adding the observations above under this key in',
+              f"pdf_duplicate_reviews in ingestion-decisions.json: {item['venue_key']}",
+              'Set publish_observation to the chosen row number and record checked_at, reviewed_by, reason and source_url.',
+              'After the pull request merges, run Update CSV From PDF with allow_reindex if the same PDF is still current.', '',
+              'Decision instructions: https://github.com/bristolbagpiper/BassBeerMap/blob/main/INGESTION.md#review-an-identity-or-duplicate-conflict',
+              'Decision file: https://github.com/bristolbagpiper/BassBeerMap/blob/main/ingestion-decisions.json',
+              'Reindex workflow: https://github.com/bristolbagpiper/BassBeerMap/actions/workflows/update-csv-from-pdf.yml']
+    return '\n'.join(lines)
+
+
+def format_pdf_postcode_review(item):
+    row = item['observation']
+    return '\n'.join([
+        f"{row['pub_name']} | {row['place_name']}", '',
+        'Can you verify the full postal address and postcode for the existing premises?', '',
+        f"Published postcode: {item['published_postcode']}",
+        f"Incoming PDF postcode: {row['postcode']} ({item['source_url']})",
+        f"Competing reference: {item['reference_postcode']} ({item['reference_source_url']})", '',
+        'Recommendation: keep the published listing and pin while the address is checked.',
+        'Record the evidence in a pull request. If it confirms the incoming PDF postcode, add a reviewed',
+        'identity alias in ingestion-decisions.json, replacing any recorded hold, and reindex after merge.',
+        'If the confirmed postcode differs from the incoming PDF, keep the listing held and request a source correction.', '',
+        'Decision instructions: https://github.com/bristolbagpiper/BassBeerMap/blob/main/INGESTION.md#review-a-held-pdf-postcode',
+    ])
+
+
+def format_pdf_identity_review(item):
+    lines = ['Which existing premises, if any, do the incoming listings refer to?', '', 'Incoming PDF rows']
+    for key, rows in sorted(item['observations'].items()):
+        lines += [key, *[json.dumps(row, ensure_ascii=False, sort_keys=True) for row in rows]]
+    lines += ['', 'Possible matches']
+    for identifier, candidate in sorted(item['candidates'].items()):
+        current = 'Published listing held' if candidate['published'] else 'Historical listing'
+        lines.append(f"{current} ({identifier}): " + json.dumps(candidate['listing'], ensure_ascii=False, sort_keys=True))
+        if candidate['reference_postcode']:
+            lines.append(f"Competing address reference: {candidate['reference_postcode']} ({candidate['reference_source_url']})")
+    lines += ['', 'Recommendation: keep the last published listing and pin for each published match while the identity is checked.',
+              'Check the named premises and full address. For a verified identity link, open a pull request adding a',
+              'reviewed identity alias to ingestion-decisions.json. After merge, reindex if the PDF is still current.',
+              'If the source combines or confuses separate premises, request a corrected directory.', '',
+              'Decision instructions: https://github.com/bristolbagpiper/BassBeerMap/blob/main/INGESTION.md#review-an-identity-or-duplicate-conflict']
+    return '\n'.join(lines)
 
 
 def format_notification(items):
@@ -515,6 +664,18 @@ def format_report(report, include_google_source_details=False):
         if report.get('google_run_url'):
             lines.append('Latest Google comparison: ' + report['google_run_url'])
         lines.append('')
+    if report.get('pdf_identity_reviews'):
+        lines += ['## PDF identities requiring owner review', '']
+        for review in report['pdf_identity_reviews'].values():
+            lines += [format_pdf_identity_review(review), '']
+    if report.get('pdf_postcode_reviews'):
+        lines += ['## PDF postcodes requiring owner review', '']
+        for review in report['pdf_postcode_reviews'].values():
+            lines += [format_pdf_postcode_review(review), '']
+    if report.get('pdf_duplicate_reviews'):
+        lines += ['## PDF duplicate decisions', '']
+        for key, review in sorted(report['pdf_duplicate_reviews'].items()):
+            lines += [format_pdf_duplicate_review(dict(review, venue_key=key)), '']
     if report.get('trading_notice_reviews'):
         lines += ['## Public trading notices due for review', '']
         for review in report['trading_notice_reviews']:

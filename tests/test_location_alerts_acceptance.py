@@ -40,7 +40,7 @@ class WorkflowStructureTests(unittest.TestCase):
         source = self.read('location-alerts.yml')
         self.assertIn("workflows: ['Apply reviewed location']", source)
         update = (ROOT / '.github/workflows/update-csv-from-pdf.yml').read_text(encoding='utf-8')
-        self.assertIn("needs.update-csv.outputs.published_on != ''", update)
+        self.assertIn("run: python pdf_upload_outcome.py notify", update)
         self.assertIn("steps.pages_release.outcome == 'success'", update)
         self.assertIn("workflow_id: 'location-alerts.yml'", update)
         self.assertIn('  workflow_dispatch:', source)
@@ -76,14 +76,18 @@ class WorkflowStructureTests(unittest.TestCase):
         source = self.read('update-csv-from-pdf.yml')
         scan = source.split('id: notice_review', 1)[1].split('\n      - name:', 1)[0]
         dispatch = source.split('name: Dispatch owner review after same-source check', 1)[1].split('\n      - name:', 1)[0]
-        self.assertIn("if: steps.source_fingerprint.outputs.unchanged == 'true'", scan)
+        self.assertIn("if: steps.import_plan.outputs.check_google == 'true'", scan)
         self.assertIn("with_trading_notice_reviews({}, read_json('trading-notices.json'),", scan)
         self.assertIn("read_json('directory-release.json')", scan)
+        self.assertIn("queue.get('pdf_duplicate_reviews', {})", scan)
+        self.assertIn("queue.get('pdf_postcode_reviews', {})", scan)
+        self.assertIn("queue.get('pdf_identity_reviews', {})", scan)
+        self.assertIn('bool(due or conflicts or postcodes or identities)', scan)
         self.assertIn("steps.source_fingerprint.outputs.unchanged == 'true' &&", dispatch)
         self.assertIn("steps.notice_review.outputs.due == 'true' ||", dispatch)
         self.assertIn("steps.publication.outputs.review_changed == 'true'", dispatch)
         self.assertIn("workflow_id: 'location-alerts.yml'", dispatch)
-        self.assertIn("needs.update-csv.outputs.new_pdf == 'true'", source)
+        self.assertNotIn("notify-published-pdf:", source)
         self.assertNotIn('  schedule:', self.read('location-alerts.yml'))
 
     def test_normal_release_publish_paths_are_import_and_reviewed_correction_only(self):

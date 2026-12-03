@@ -9,7 +9,7 @@ from unittest.mock import patch
 from audit_map_health import apply_check, health_audit, select_batch
 from coordinate_sources import name_matches, parse_camra, recheck_pin, resolve_new_pin
 from directory_release import (build_bundle, build_ledger, permanent_id, read_json,
-                               reconcile, validate_release, venue_key, write_json, write_release, write_rows)
+                               read_rows, reconcile, validate_release, venue_key, write_json, write_release, write_rows)
 from ingest_directory import stage_import
 
 
@@ -48,29 +48,36 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(updated['venues'][before['venue_id']]['verified_pin']['lat'], 51.45)
         self.assertEqual(report['changes'][0]['type'], 'identity_change')
 
-    def test_unreviewed_postcode_change_is_blocked(self):
+    def test_unreviewed_postcode_change_keeps_published_listing(self):
         before = row()
         registry = registry_for([before])
-        _, _, report = reconcile([dict(before, postcode='BS1 1AB')], registry, {})
-        self.assertIn('identity review', report['errors'][0])
+        incoming = dict(before, postcode='BS1 1AB')
+        rows, reconciled, report = reconcile([incoming], registry, {}, [before])
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(rows, [before])
+        self.assertEqual(reconciled['venues'], registry['venues'])
+        self.assertEqual(set(report['pdf_identity_holds']), {venue_key(incoming)})
 
-    def test_possible_rename_at_same_address_is_blocked(self):
+    def test_possible_rename_at_same_address_is_quarantined(self):
         before = row()
         registry = registry_for([before])
-        _, _, report = reconcile([row('New Name')], registry, {})
-        self.assertIn('identity review', report['errors'][0])
+        renamed = row('New Name')
+        rows, _, report = reconcile([renamed], registry, {}, [before])
+        self.assertEqual(rows, [before])
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(report['pdf_identity_holds'][venue_key(renamed)]['observations'][venue_key(renamed)], [renamed])
 
     def test_locality_change_with_ambiguous_prior_identities_requires_review(self):
         first = row()
         second = dict(first, place_name='Bristol Centre')
         registry = registry_for([first, second])
         after = dict(first, place_name='Bristol (label correction)')
-        rows, updated, report = reconcile([after], registry, {})
-        self.assertEqual(len(report['errors']), 1)
-        for before in (first, second):
-            self.assertIn(before['venue_id'], report['errors'][0])
-        self.assertNotIn('venue_id', rows[0])
-        self.assertEqual(updated, registry)
+        rows, updated, report = reconcile([after], registry, {}, [first, second])
+        self.assertEqual(report['errors'], [])
+        hold = report['pdf_identity_holds'][venue_key(after)]
+        self.assertEqual(set(hold['candidates']), {first['venue_id'], second['venue_id']})
+        self.assertCountEqual(rows, [first, second])
+        self.assertEqual(updated['venues'], registry['venues'])
         self.assertEqual(report['changes'], [])
 
     def test_active_same_name_and_postcode_branch_allows_distinct_locality(self):
@@ -87,9 +94,61 @@ class IdentityTests(unittest.TestCase):
         before = row()
         registry = registry_for([before])
         after = dict(before, place_name='Bristol (label correction)', postcode='bs11aa')
-        _, updated, report = reconcile([after], registry, {})
-        self.assertTrue(any('identity review' in error for error in report['errors']))
-        self.assertEqual(updated, registry)
+        rows, updated, report = reconcile([after], registry, {}, [before])
+        self.assertIn(venue_key(after), report['pdf_identity_holds'])
+        self.assertEqual(rows, [before])
+        self.assertEqual(updated['venues'], registry['venues'])
+
+    def test_auto_equivalence_requires_one_published_premises_and_explicit_aka(self):
+        before = dict(row('Fox Lodge (Back Bar)'), place_name='West End')
+        registry = registry_for([before])
+        original_pin = registry['venues'][before['venue_id']]['verified_pin']
+        original_pin['premises_review'] = {'venue_key': venue_key(before), 'precision': 'site', 'basis': 'Reviewed site',
+                                           'checked_at': date.today().isoformat(), 'point': {'lat': 51.45, 'lng': -2.59},
+                                           'sources': ['https://camra.org.uk/pubs/example-123']}
+        after = dict(row('Fox Lodge'), place_name='Westend', notes='AKA Back Bar')
+        rows, updated, report = reconcile([after], registry, {}, [before])
+        identifier = before['venue_id']
+        self.assertEqual(rows, [dict(after, venue_id=identifier)])
+        self.assertEqual(updated['venues'][identifier]['verified_pin'], registry['venues'][identifier]['verified_pin'])
+        self.assertEqual(report['pdf_equivalences'][venue_key(after)]['search_aliases'], ['Back Bar'])
+        later = dict(after, place_name='West  End', notes='')
+        later_rows, later_registry, _ = reconcile([later], updated, {}, rows)
+        ledger = build_ledger(later_rows, later_registry)
+        self.assertEqual(ledger['records'][venue_key(later)]['premises_precision'], 'site')
+        bundle = build_bundle(later_rows, {}, {'BS1 1AA': {'lat': 51.45, 'lng': -2.59}}, ledger, registry=later_registry)
+        self.assertEqual(bundle['locations'][identifier]['search_aliases'], ['Back Bar'])
+
+        doubtful = dict(after, notes='Home of the Back Bar')
+        rows, _, report = reconcile([doubtful], registry, {}, [before])
+        self.assertEqual(rows, [before])
+        self.assertIn(venue_key(doubtful), report['pdf_identity_holds'])
+
+    def test_two_source_spellings_competing_for_one_premises_are_held_together(self):
+        before = dict(row('Evening Inn'), place_name='West End')
+        registry = registry_for([before])
+        spellings = [dict(before, place_name='Westend', last='2026 Q4'), dict(before, last='2026 Q4')]
+        rows, updated, report = reconcile(spellings, registry, {}, [before])
+        self.assertEqual(rows, [before])
+        self.assertEqual(updated['venues'], registry['venues'])
+        self.assertEqual(len(report['pdf_identity_holds']), 1)
+        self.assertEqual(set(next(iter(report['pdf_identity_holds'].values()))['observations']),
+                         {venue_key(row) for row in spellings})
+
+    def test_equal_name_without_place_or_postcode_evidence_remains_a_new_identity(self):
+        before = row('Cross Keys')
+        registry = registry_for([before])
+        unrelated = dict(row('Cross Keys', 'BA1 1AA'), place_name='Bath')
+        rows, _, report = reconcile([unrelated], registry, {}, [before])
+        self.assertFalse(report['pdf_identity_holds'])
+        self.assertNotEqual(rows[0]['venue_id'], before['venue_id'])
+
+    def test_corrupt_alias_shared_by_two_ids_still_fails_the_gate(self):
+        first, second = row('First Inn'), row('Second Inn')
+        registry = registry_for([first, second])
+        registry['venues'][second['venue_id']]['aliases'].append(venue_key(first))
+        _, _, report = reconcile([first, second], registry, {}, [first, second])
+        self.assertTrue(any('multiple venues' in message for message in report['errors']))
 
     def test_same_name_in_new_locality_and_different_full_postcode_is_new_venue(self):
         before = row()
@@ -100,16 +159,19 @@ class IdentityTests(unittest.TestCase):
         self.assertNotEqual(rows[0]['venue_id'], before['venue_id'])
         self.assertIsNone(updated['venues'][rows[0]['venue_id']]['verified_pin'])
 
-    def test_duplicate_source_rows_are_retained_and_publication_is_blocked(self):
+    def test_duplicate_agreement_collapses_and_historical_decision_stays_inactive(self):
         one, two = row('Black Lion'), dict(row('Black Lion'), pg='Guest', last='2026 Q2')
         decision = {'duplicate_resolutions': {venue_key(one): {'accepted': {'pg': 'Perm', 'last': '2026 Q3'},
                     'rejected': [{'pg': 'Guest', 'last': '2026 Q2'}], 'source_url': 'https://example.test/pdf',
                     'reason': 'reviewed conflicting older record', 'checked_at': date.today().isoformat()}}}
-        for source in ([one, two], [one, one]):
-            with self.subTest(source=source):
-                rows, _, report = reconcile(source, {'venues': {}}, decision)
-                self.assertEqual(rows, source)
-                self.assertIn('duplicate PDF identities', report['errors'][0])
+        rows, _, report = reconcile([one, one], {'venues': {}}, decision)
+        self.assertEqual(rows, [dict(one, venue_id=permanent_id(venue_key(one)))])
+        self.assertEqual(report['pdf_duplicates'][venue_key(one)]['observations'], [one, one])
+        self.assertEqual(report['pdf_duplicates'][venue_key(one)]['disposition'], 'agreed')
+        rows, updated, report = reconcile([one, two], {'venues': {}}, decision)
+        self.assertEqual(rows, [])
+        self.assertEqual(updated['venues'], {})
+        self.assertEqual(report['pdf_duplicates'][venue_key(one)]['disposition'], 'withheld')
 
     def test_distinct_new_pub_gets_own_id_and_no_verified_pin(self):
         old = row()
@@ -252,27 +314,42 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_failed_import_leaves_published_release_untouched(self):
         candidate = Path(self.temporary.name) / 'raw.csv'
-        write_rows(candidate, self.rows + [dict(self.rows[0], pg='Guest')])
+        write_rows(candidate, self.rows + [dict(self.rows[0], pg='Invalid')])
         before = {p.name: p.read_bytes() for p in self.root.iterdir()}
         report = stage_import(candidate, self.root, self.stage, check_sources=False)
         self.assertFalse(report['valid'])
+        self.assertIn('invalid P/G', ' '.join(report['errors']))
         self.assertEqual({p.name: p.read_bytes() for p in self.root.iterdir()}, before)
 
-    def test_unreviewed_locality_edit_cannot_replace_protected_identity(self):
+    def test_unreviewed_locality_edit_keeps_pin_and_other_changes_stage(self):
         candidate = Path(self.temporary.name) / 'raw.csv'
         rows = copy.deepcopy(self.rows)
         rows[0]['place_name'] += ' (label correction)'
+        rows[1]['last'] = '2026 Q4'
         write_rows(candidate, rows)
         before = {p.name: p.read_bytes() for p in self.root.iterdir()}
         with patch('ingest_directory.resolve_new_pin', return_value=None) as resolver, patch(
                 'ingest_directory.postcode_coordinates', return_value=self.postcodes) as coordinates:
             report = stage_import(candidate, self.root, self.stage)
-        self.assertFalse(report['valid'])
-        self.assertTrue(any('identity review' in error for error in report['errors']))
+        self.assertTrue(report['valid'], report['errors'])
         resolver.assert_not_called()
-        coordinates.assert_not_called()
-        self.assertFalse((self.stage / 'directory-release.json').exists())
+        coordinates.assert_called_once()
+        published = read_rows(self.stage / 'pubs.csv')
+        self.assertIn(self.rows[0], published)
+        self.assertIn(rows[1], published)
+        self.assertIn(venue_key(rows[0]), read_json(self.stage / 'location-review.json')['pdf_identity_reviews'])
         self.assertEqual({p.name: p.read_bytes() for p in self.root.iterdir()}, before)
+
+    def test_quarantine_does_not_hide_abnormal_source_growth(self):
+        candidate = Path(self.temporary.name) / 'raw.csv'
+        suspicious = [dict(self.rows[i], postcode=f'BS1 1A{letter}', venue_id='') for i, letter in enumerate('BEF')]
+        write_rows(candidate, self.rows + suspicious)
+        with patch('ingest_directory.postcode_coordinates') as lookup:
+            result = stage_import(candidate, self.root, self.stage)
+        self.assertFalse(result['valid'])
+        self.assertIn('Row count changed too much', ' '.join(result['errors']))
+        self.assertEqual(len(read_json(self.stage / 'reconciliation-report.json')['pdf_identity_holds']), 3)
+        lookup.assert_not_called()
 
     def test_reviewed_locality_edit_preserves_identity_pin_and_downgrade_guard(self):
         candidate = Path(self.temporary.name) / 'raw.csv'

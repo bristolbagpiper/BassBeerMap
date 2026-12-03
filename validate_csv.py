@@ -44,7 +44,24 @@ def country_counts(rows: list[dict[str, str]]) -> Counter[str]:
     return Counter(str(row.get("country", "")).strip() for row in rows if str(row.get("country", "")).strip())
 
 
-def validate(previous_rows: list[dict[str, str]], candidate_rows: list[dict[str, str]]) -> tuple[bool, list[str], dict]:
+def listing_identity(row):
+    return tuple(row.get(field, '').strip().casefold() for field in ('pub_name', 'place_name', 'postcode'))
+
+
+def validate_source(previous_rows, observations):
+    valid, errors, summary = validate([], observations, allow_duplicate_identities=True)
+    if not valid or not previous_rows:
+        return valid, errors, summary
+    # Count each source identity once before holds can mask unusual churn.
+    # The latest sighting is sufficient for the age gate, not a published choice.
+    distinct = {}
+    for row in sorted(observations, key=lambda row: quarter_key(row['last'])):
+        distinct[listing_identity(row)] = row
+    return validate(previous_rows, list(distinct.values()))
+
+
+def validate(previous_rows: list[dict[str, str]], candidate_rows: list[dict[str, str]], *,
+             allow_duplicate_identities=False) -> tuple[bool, list[str], dict]:
     errors: list[str] = []
     summary = {
         "previous_row_count": len(previous_rows),
@@ -77,8 +94,8 @@ def validate(previous_rows: list[dict[str, str]], candidate_rows: list[dict[str,
             errors.append("Further row-level validation errors omitted.")
             break
 
-    identities = [(row.get('pub_name', '').strip().casefold(), row.get('place_name', '').strip().casefold(), row.get('postcode', '').strip().casefold()) for row in candidate_rows]
-    if len(identities) != len(set(identities)):
+    identities = [listing_identity(row) for row in candidate_rows]
+    if not allow_duplicate_identities and len(identities) != len(set(identities)):
         errors.append('Candidate CSV contains duplicate venue identities; reconcile them before publication.')
 
     if previous_rows:

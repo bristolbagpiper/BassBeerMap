@@ -24,6 +24,62 @@
       "source_url": "https://nationalbassdirectory.wordpress.com/wp-content/uploads/2026/10/bass-master-directory-september-2026.pdf"
     }
   },
+  "pdf_duplicate_reviews": {
+    "vine inn|newcastle-u-l: silverdale|st5 6lx": {
+      "checked_at": "2026-12-03",
+      "observations": [
+        {
+          "area": "Staffordshire",
+          "country": "England",
+          "dispense": "H",
+          "last": "2026 Q2",
+          "notes": "",
+          "pg": "Guest",
+          "place_name": "Newcastle-U-L: Silverdale",
+          "postcode": "ST5 6LX",
+          "pub_name": "Vine Inn"
+        },
+        {
+          "area": "Staffordshire",
+          "country": "England",
+          "dispense": "H",
+          "last": "2026 Q4",
+          "notes": "",
+          "pg": "Perm",
+          "place_name": "Newcastle-U-L: Silverdale",
+          "postcode": "ST5 6LX",
+          "pub_name": "Vine Inn"
+        }
+      ],
+      "publish_observation": 2,
+      "reason": "For issue #24 the map owner approved one existing Vine Inn pin at 130 High Street as Permanent, last seen Q4 2026, handpump. Both observations are on page 11 of the December 2026 PDF. The November Silverdale and Newcastle-U-L: Silverdale entries already share the same reviewed building and coordinates.",
+      "reviewed_by": "BassBeerMap owner",
+      "source_url": "https://nationalbassdirectory.wordpress.com/wp-content/uploads/2026/12/bass-master-directory-december-2026.pdf#page=11",
+      "venue_id": "v-0803178b-4a33-589f-b849-5522ad78d5d9"
+    }
+  },
+  "pdf_postcode_holds": {
+    "tiger|derby: central|de1 2dg": {
+      "checked_at": "2026-12-03",
+      "observation": {
+        "area": "Derbyshire",
+        "country": "England",
+        "dispense": "H/J",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Derby: Central",
+        "postcode": "DE1 2DG",
+        "pub_name": "Tiger"
+      },
+      "previous_key": "tiger|derby: central|de1 2tq",
+      "reason": "Wooster approved holding the December postcode change for independent address verification. Keep the existing listed postcode, venue ID and pin. The CAMRA reference remains competing evidence.",
+      "reference_postcode": "DE1 2DQ",
+      "reference_source_url": "https://camra.org.uk/pubs/143461",
+      "reviewed_by": "Wooster",
+      "source_url": "https://nationalbassdirectory.wordpress.com/wp-content/uploads/2026/12/bass-master-directory-december-2026.pdf"
+    }
+  },
   "identity_aliases": {
     "arkwrights|belper: central|de56 1up": {
       "checked_at": "2026-11-06",
@@ -95,6 +151,15 @@
       "source_url": "https://camra.org.uk/pubs/165663",
       "use_reference_for_directions": true
     },
+    "lost pug|northend|cv47 2tj": {
+      "checked_at": "2026-12-03",
+      "preserve_premises_review": true,
+      "previous_key": "lost pug|north end|cv47 2tj",
+      "reason": "Wooster confirmed the same pub and pin at CV47 2TJ and approved the December locality spelling Northend.",
+      "reference_postcode": "CV47 2TJ",
+      "reviewed_by": "Wooster",
+      "source_url": "https://camra.org.uk/pubs/122324"
+    },
     "navigation|shardlow|de72 2wa": {
       "checked_at": "2026-11-06",
       "previous_key": "navigation|shardlow|de72 2ha",
@@ -125,6 +190,16 @@
       "reference_postcode": "DE1 2DQ",
       "source_url": "https://camra.org.uk/pubs/143461",
       "use_reference_for_directions": true
+    },
+    "turks head|tynemouth|ne30 4dz": {
+      "checked_at": "2026-12-03",
+      "preserve_premises_review": true,
+      "previous_key": "turks head (stuffed dog)|tynemouth|ne30 4dz",
+      "reason": "Wooster confirmed the same pub and pin at NE30 4DZ, approved Turks Head as the display name and retained Stuffed Dog for search.",
+      "reference_postcode": "NE30 4DZ",
+      "reviewed_by": "Wooster",
+      "search_aliases": ["Stuffed Dog"],
+      "source_url": "https://camra.org.uk/pubs/193172"
     },
     "white swan|birmingham: digbeth|b5 6ep": {
       "checked_at": "2026-11-14",

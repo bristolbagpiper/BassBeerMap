@@ -75,7 +75,7 @@ def _format_change(name, values):
     return f"{name}: {_clean(old)} → {_clean(new)}"
 
 
-def format_publication(report, items=None):
+def format_publication(report, items=None, *, include_empty_questions=True, summary_notes=()):
     """Render the published edition as a concise owner-facing email."""
     publication = report.get("publication", {})
     pdf_changed = publication.get("pdf_changed", False)
@@ -87,7 +87,7 @@ def format_publication(report, items=None):
     changes = report.get("field_changes_by_venue_id", [])
     listing_count = report.get("summary", {}).get("candidate_listing_count", 0)
     listing_word = "listing" if listing_count == 1 else "listings"
-    lines[2] = f"The current edition contains {listing_count} {listing_word}."
+    lines[2] = f"The current edition contains {listing_count:,} {listing_word}."
 
     if not added and not removed and not changes:
         if pdf_changed:
@@ -95,7 +95,9 @@ def format_publication(report, items=None):
         else:
             lines.append("No listing or location changes were made in this publication.")
     else:
-        lines.append("The live directory includes these changes:")
+        lines.append(f"Live changes: {len(added):,} added, {len(removed):,} removed, {len(changes):,} updated.")
+    if summary_notes:
+        lines.extend(["", *summary_notes])
 
     if added:
         lines.extend(["", "Added listings:"])
@@ -152,7 +154,7 @@ def format_publication(report, items=None):
                 context = re.sub(r"https?://\S+", "", context).strip()
                 if context:
                     lines.append(f"  {context}")
-    else:
+    elif include_empty_questions:
         lines.extend(["", "There are no outstanding owner decisions."])
 
     lines.extend(["", f"Live directory: {report.get('live_url', 'https://bassbeermap.com/')}"])

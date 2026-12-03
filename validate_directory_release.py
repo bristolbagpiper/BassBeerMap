@@ -1,7 +1,8 @@
 """Validate every map asset against its permanent identity and pin evidence."""
 import argparse
 from pathlib import Path
-from directory_release import read_json, read_rows, validate_pdf_listings, validate_release, write_json
+from directory_release import (bootstrap_registry, read_json, read_rows, validate_pdf_listings,
+                               validate_release, write_json)
 
 
 if __name__ == '__main__':
@@ -16,7 +17,15 @@ if __name__ == '__main__':
     try:
         errors = validate_release(args.root, args.previous, args.allow_review_downgrades, args.allow_expired_evidence)
         if args.check_pdf:
-            errors.extend(validate_pdf_listings(args.root / 'latest-bass-directory.pdf', read_rows(args.root / 'pubs.csv'), read_json(args.root / 'directory-meta.json', {})))
+            previous = decisions = None
+            if args.previous:
+                previous = (read_rows(args.previous / 'pubs.csv'), bootstrap_registry(args.previous))
+                decisions = read_json(args.previous / 'ingestion-decisions.json', {})
+            errors.extend(validate_pdf_listings(args.root / 'latest-bass-directory.pdf',
+                                                read_rows(args.root / 'pubs.csv'),
+                                                read_json(args.root / 'directory-meta.json', {}),
+                                                registry=bootstrap_registry(args.root),
+                                                previous=previous, decisions=decisions))
     except Exception as error:
         errors = [f'{type(error).__name__}: {error}']
     if args.report:

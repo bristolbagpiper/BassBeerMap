@@ -20,6 +20,7 @@ LIVE_URL = 'https://bassbeermap.com'
 MARKER = 'Bass-Import-Outcome: '
 COMMIT = re.compile(r'[0-9a-f]{40}\Z')
 EVENT = re.compile(r'(?:push:[0-9]+|source:[0-9a-f]{64})\Z')
+VALIDATION_CONFIRMATION_PHASE = 'GitHub Actions validation confirmation'
 
 
 class SourceSelectionError(RuntimeError):
@@ -278,7 +279,8 @@ class ImportRun:
 
         if not d.get('failure'):
             return None
-        d['status'] = 'unverified' if d['failure']['phase'] in ('Pages deployment/readback', 'identical-file readback') else 'rejected'
+        unverified_phases = ('Pages deployment/readback', 'identical-file readback', VALIDATION_CONFIRMATION_PHASE)
+        d['status'] = 'unverified' if d['failure']['phase'] in unverified_phases else 'rejected'
         try:
             d['baseline_live'] = bool(baseline_commit and readback(baseline_commit, opener)[0])
         except PagesReleaseError:
@@ -360,7 +362,9 @@ def format_outcome(outcome, new_questions, previous_questions):
                          'The current public release could not be independently confirmed.')
         else:
             lines.append('The previous public release could not be confirmed.')
-        if status == 'unverified':
+        if failure['phase'] == VALIDATION_CONFIRMATION_PHASE:
+            lines.append('Next action: check the dispatched validation run linked in the repository promotion step.')
+        elif status == 'unverified':
             lines.append('Next action: check the Pages build and visitor readback in the linked run, then retry that run.')
         elif failure['phase'] == 'source selection':
             lines.append('Next action: check the submitted file and linked run. Submit one valid root-level directory PDF if a replacement is needed.')
@@ -530,10 +534,15 @@ def main():
             run.fail('unchanged-source guard', error)
             raise
     elif phase == 'promote':
-        from promote_checked_commit import promote
+        from promote_checked_commit import ValidationUnconfirmed, promote
         try:
             promote(run.env['GITHUB_REPOSITORY'], run.env['GH_TOKEN'],
                     run.env['GITHUB_RUN_ID'] + '-' + run.env['GITHUB_RUN_ATTEMPT'])
+        except ValidationUnconfirmed as error:
+            reason = safe_reason(error)
+            run.fail(VALIDATION_CONFIRMATION_PHASE, reason)
+            workflow_output(run.env, validation_unconfirmed='true')
+            raise SystemExit(reason) from None
         except (PagesReleaseError, ValueError, TimeoutError, RuntimeError) as error:
             reason = safe_reason(error)
             run.fail('repository promotion', reason)

@@ -16,6 +16,7 @@ import build_change_report
 import pdf_source_selector
 import pdf_upload_outcome as importer
 from notify_location_review import GitHubIssueStateStore, decode_state, notify
+from promote_checked_commit import ValidationUnconfirmed
 from request_pages_release import PagesReleaseError
 
 
@@ -231,6 +232,24 @@ class UploadOutcomeTests(unittest.TestCase):
         notify(ordinary_report, publication=publication, environ=ENV,
                state_store=self.store, smtp_factory=self.services.smtp)
         self.assertEqual(len(self.services.mail), 1)
+
+    def test_unconfirmed_actions_validation_is_reported_as_unconfirmed(self):
+        env = dict(self.upload('December.pdf', DECEMBER, 101), GITHUB_RUN_ATTEMPT='1')
+        run, source = self.select(env)
+        run.compare(source, self.store)
+        reason = 'Candidate validation could not be confirmed. The exact run still returned HTTP 404.'
+        with patch.dict(os.environ, env), patch('sys.argv', ['pdf_upload_outcome.py', 'promote']), \
+                patch('promote_checked_commit.promote', side_effect=ValidationUnconfirmed(reason)):
+            with self.assertRaisesRegex(SystemExit, 'validation could not be confirmed'):
+                importer.main()
+        self.assertIn('validation_unconfirmed=true', Path(env['GITHUB_OUTPUT']).read_text())
+        outcome = self.finish(importer.ImportRun(environ=env))
+        self.assertEqual(outcome['status'], 'unverified')
+        self.assertEqual(outcome['failure']['reason'], reason)
+        subject, body = self.body()
+        self.assertIn('PDF publication unconfirmed', subject)
+        self.assertIn(reason, body)
+        self.assertNotIn('import was rejected', body)
 
     def test_separate_identical_uploads_and_unchanged_polls(self):
         self.assertIsNone(self.finish(self.poll(201, NOVEMBER)))

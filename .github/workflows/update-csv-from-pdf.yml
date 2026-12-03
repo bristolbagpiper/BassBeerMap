@@ -285,7 +285,7 @@ jobs:
             }
 
       - name: Report rejected import
-        if: failure() && steps.canonical_event.outputs.current != 'false' && (steps.source_fingerprint.outputs.unchanged != 'true' || inputs.allow_reindex || steps.google_resume.outcome == 'failure') && steps.publication.outcome != 'success'
+        if: failure() && steps.canonical_event.outputs.current != 'false' && (steps.source_fingerprint.outputs.unchanged != 'true' || inputs.allow_reindex || steps.google_resume.outcome == 'failure') && steps.publication.outcome != 'success' && steps.publication.outputs.validation_unconfirmed != 'true'
         uses: actions/github-script@v7
         with:
           script: |

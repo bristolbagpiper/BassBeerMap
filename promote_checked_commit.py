@@ -5,7 +5,7 @@ import re
 import subprocess
 import time
 
-from request_pages_release import _json_request
+from request_pages_release import GitHubHTTPError, _json_request
 
 # Automation may promote reviewed release data. Code changes use a PR.
 DATA_PATHS = {
@@ -16,6 +16,10 @@ DATA_PATHS = {
 }
 
 
+class ValidationUnconfirmed(TimeoutError):
+    pass
+
+
 def git(*args):
     return subprocess.check_output(['git', *args]).decode('utf-8').rstrip('\r\n')
 
@@ -23,6 +27,38 @@ def git(*args):
 def remote_head(ref, run):
     result = run('ls-remote', 'origin', ref)
     return result.split()[0] if result else ''
+
+
+def _await_validation(url, token, sha, branch, *, request, sleep, monotonic, timeout):
+    deadline = monotonic() + timeout
+    not_found_delay = 0
+    while monotonic() < deadline:
+        try:
+            check = request(url, token=token)
+        except GitHubHTTPError as error:
+            if error.status != 404:
+                raise
+            # A newly dispatched run may not be visible at its exact URL yet.
+            not_found_delay = min(max(1, not_found_delay * 2), 10)
+            delay = not_found_delay
+        else:
+            not_found_delay = 0
+            if (check.get('head_sha'), check.get('head_branch'), check.get('event')) != (sha, branch, 'workflow_dispatch'):
+                raise ValueError('The validation execution is for a different candidate.')
+            if check.get('status') == 'completed':
+                if check.get('conclusion') != 'success':
+                    raise ValueError(f"Candidate validation ended with {check.get('conclusion')}.")
+                if monotonic() < deadline:
+                    return
+                break
+            delay = 10
+        remaining = deadline - monotonic()
+        if remaining > 0:
+            sleep(min(delay, remaining))
+    if not_found_delay:
+        raise ValidationUnconfirmed('Candidate validation could not be confirmed. '
+                                    'The exact GitHub Actions run still returned HTTP 404 at the deadline.')
+    raise TimeoutError('Timed out awaiting the candidate validation. main was not advanced.')
 
 
 def promote(repository, token, execution, *, run=git, request=_json_request,
@@ -55,18 +91,8 @@ def promote(repository, token, execution, *, run=git, request=_json_request,
         if type(run_id) is not int or run_id < 1:
             raise ValueError('GitHub did not identify the validation execution.')
         print(f'Checking {sha} in https://github.com/{repository}/actions/runs/{run_id}', flush=True)
-        deadline = monotonic() + timeout
-        while True:
-            check = request(f'{api}/runs/{run_id}', token=token)
-            if (check.get('head_sha'), check.get('head_branch'), check.get('event')) != (sha, branch, 'workflow_dispatch'):
-                raise ValueError('The validation execution is for a different candidate.')
-            if check.get('status') == 'completed':
-                if check.get('conclusion') != 'success':
-                    raise ValueError(f"Candidate validation ended with {check.get('conclusion')}.")
-                break
-            if monotonic() >= deadline:
-                raise TimeoutError('Timed out awaiting the candidate validation. main was not advanced.')
-            sleep(10)
+        _await_validation(f'{api}/runs/{run_id}', token, sha, branch,
+                          request=request, sleep=sleep, monotonic=monotonic, timeout=timeout)
         if remote_head(main, run) != parent:
             raise ValueError('main advanced while the candidate was being validated.')
         try:

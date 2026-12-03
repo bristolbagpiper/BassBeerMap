@@ -88,6 +88,22 @@ class ImportNotificationTests(unittest.TestCase):
         self.assertIn("PAGES_OUTCOME:", text)
         self.assertIn("SELECT_PDF_OUTCOME:", text)
 
+    def test_import_alerts_close_on_success_and_are_not_reported_for_unconfirmed_validation(self):
+        from pathlib import Path
+
+        workflow = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "update-csv-from-pdf.yml"
+        text = workflow.read_text(encoding="utf-8")
+        closing = text.split("name: Close resolved import alerts", 1)[1].split("\n      - name:", 1)[0]
+        reporting = text.split("name: Report rejected import", 1)[1].split("\n      - name:", 1)[0]
+        for guard in ("steps.candidate_validation.outcome == 'success'",
+                      "steps.publication.outcome == 'success'",
+                      "steps.pages_release.outcome != 'failure'"):
+            self.assertIn(guard, closing)
+        self.assertIn("i.title === 'BassBeerMap update rejected'", closing)
+        self.assertIn("state:'closed', state_reason:'completed'", closing)
+        self.assertIn("steps.publication.outcome != 'success'", reporting)
+        self.assertIn("steps.publication.outputs.validation_unconfirmed != 'true'", reporting)
+
 
 if __name__ == "__main__":
     unittest.main()

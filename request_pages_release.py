@@ -23,6 +23,12 @@ class PagesReleaseError(RuntimeError):
     pass
 
 
+class GitHubHTTPError(PagesReleaseError):
+    def __init__(self, message, *, status):
+        super().__init__(message)
+        self.status = status
+
+
 def _json_request(url, *, token, method='GET', data=None, opener=urllib.request.urlopen):
     headers = {'Accept': 'application/vnd.github+json',
                'X-GitHub-Api-Version': API_VERSION,
@@ -36,7 +42,10 @@ def _json_request(url, *, token, method='GET', data=None, opener=urllib.request.
         with opener(request, timeout=20) as response:
             return json.loads(response.read().decode('utf-8'))
     except urllib.error.HTTPError as error:
-        raise PagesReleaseError(f'GitHub API returned HTTP {error.code} for {method} {url.rsplit("/", 1)[-1]}') from None
+        raise GitHubHTTPError(
+            f'GitHub API returned HTTP {error.code} for {method} {url.rsplit("/", 1)[-1]}',
+            status=error.code,
+        ) from None
     except (OSError, ValueError) as error:
         raise PagesReleaseError(f'GitHub API request failed: {type(error).__name__}') from None
 

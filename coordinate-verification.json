@@ -1,16 +1,18 @@
 {
   "counts": {
-    "verified_venue": 1088
+    "postcode_approximate": 2,
+    "verified_venue": 1118
   },
-  "generated_at": "2026-11-27",
+  "generated_at": "2026-12-03",
   "policy": {
     "max_evidence_age_days": 400,
     "venue_pin": "Building, site and reference positions have separate precision labels. Missing positions use the listed postcode."
   },
   "premises_counts": {
-    "building": 814,
-    "reference": 127,
-    "site": 147
+    "building": 811,
+    "postcode": 2,
+    "reference": 161,
+    "site": 146
   },
   "records": {
     "1852 brewery co|leicester: south wigston|le18 2dh": {
@@ -1277,6 +1279,45 @@
       "pub_name": "Ancient Briton",
       "status": "verified_venue",
       "venue_id": "v-3520911e-cb85-50dc-9c8f-6fcabd27ec3d"
+    },
+    "ancient oak|preston: cottam|pr4 0nz": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "Merrytrees Lane, Cottam",
+          "reference_coordinate": {
+            "lat": 53.784944371527,
+            "lng": -2.752921050262
+          },
+          "reference_locality": "Preston",
+          "reference_name": "Ancient Oak, Cottam - Family Food Pub",
+          "reference_postcode": "PR4 0NZ",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/180404"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 53.7849197387695,
+            "lng": -2.75317311286926
+          },
+          "reference_postcode": "PR4 0NZ",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/150839"
+        }
+      ],
+      "lat": 53.784944371527,
+      "lng": -2.752921050262,
+      "place_name": "Preston: Cottam",
+      "postcode": "PR4 0NZ",
+      "premises_precision": "reference",
+      "pub_name": "Ancient Oak",
+      "status": "verified_venue",
+      "venue_id": "v-6d66dd67-20a2-50c2-a92a-1f34604404f5"
     },
     "angel inn|liverpool: central|l1 4hy": {
       "coordinate_source": "reviewed-premises-location",
@@ -3066,6 +3107,34 @@
       "status": "verified_venue",
       "venue_id": "v-6cf25b1c-c028-5b56-8074-1b6c1a910a77"
     },
+    "bargemans rest|newport|po30 5bs": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "Little London Quay",
+          "reference_coordinate": {
+            "lat": 50.702743,
+            "lng": -1.291453
+          },
+          "reference_locality": "Newport",
+          "reference_name": "Bargeman's Rest, Newport - Riverside Pub",
+          "reference_postcode": "PO30 5BS",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/176727"
+        }
+      ],
+      "lat": 50.702743,
+      "lng": -1.291453,
+      "place_name": "Newport",
+      "postcode": "PO30 5BS",
+      "premises_precision": "reference",
+      "pub_name": "Bargemans Rest",
+      "status": "verified_venue",
+      "venue_id": "v-ab1cd67c-ca56-53d2-ad06-77e4dd4da621"
+    },
     "barge|grimsby|dn31 1nh": {
       "coordinate_source": "camra-pubs-location-audit",
       "display_precision": "venue",
@@ -3307,7 +3376,7 @@
       "status": "verified_venue",
       "venue_id": "v-39e372db-cd57-5382-b4a5-0d7f92fd9cf8"
     },
-    "barley mow|southsea|po5 3by": {
+    "barley mow|southsea|po5 3de": {
       "coordinate_source": "camra-primary",
       "display_precision": "venue",
       "evidence": [
@@ -3369,33 +3438,9 @@
       ],
       "lat": 50.789349,
       "lng": -1.092775,
-      "metadata_issue": {
-        "field": "postcode",
-        "listed": "PO5 3BY",
-        "owner_review": {
-          "approved_coordinate": {
-            "lat": 50.789349,
-            "lng": -1.092775
-          },
-          "checked_at": "2026-11-24",
-          "conclusion": "The reviewed evidence identifies the mapped premises at 39 Castle Road. Record PO5 3DE as a reference postcode for the same building, and retain the PDF postcode PO5 3BY. This review does not establish the postal delivery postcode.",
-          "listed": "PO5 3BY",
-          "owner_instruction": "Record the ten known postcode differences as reviewed geographical metadata where the existing building evidence supports doing so.",
-          "pub_name": "Barley Mow",
-          "reference": "PO5 3DE",
-          "reviewed_by": "Codex",
-          "source_url": "https://camra.org.uk/pubs/190766",
-          "supporting_address_urls": [
-            "https://camra.org.uk/pubs/190766"
-          ]
-        },
-        "reference": "PO5 3DE",
-        "source_url": "https://camra.org.uk/pubs/190766",
-        "use_reference_for_directions": true
-      },
       "place_name": "Southsea",
-      "postcode": "PO5 3BY",
-      "premises_precision": "building",
+      "postcode": "PO5 3DE",
+      "premises_precision": "reference",
       "pub_name": "Barley Mow",
       "status": "verified_venue",
       "venue_id": "v-f8bee24d-ecda-57fd-ba79-92aae52bba74"
@@ -10490,6 +10535,34 @@
       "status": "verified_venue",
       "venue_id": "v-813a838f-ed8d-514d-9a9a-d192591cfe49"
     },
+    "bridge house|penkridge|st19 5as": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "Stone Cross",
+          "reference_coordinate": {
+            "lat": 52.727001190185,
+            "lng": -2.1163098812103
+          },
+          "reference_locality": "Penkridge",
+          "reference_name": "Bridge House, Penkridge - Riverside Pub",
+          "reference_postcode": "ST19 5AS",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/145785"
+        }
+      ],
+      "lat": 52.727001190185,
+      "lng": -2.1163098812103,
+      "place_name": "Penkridge",
+      "postcode": "ST19 5AS",
+      "premises_precision": "reference",
+      "pub_name": "Bridge House",
+      "status": "verified_venue",
+      "venue_id": "v-eadd18fa-7daf-5f8b-b851-f591790d51e2"
+    },
     "bristol flyer|bristol: bishopston|bs7 8bn": {
       "coordinate_source": "reviewed-premises-location",
       "display_precision": "venue",
@@ -13223,6 +13296,17 @@
       "pub_name": "Cap and Stocking",
       "status": "verified_venue",
       "venue_id": "v-c79188c3-7d08-555c-863c-68d48d6dd6ce"
+    },
+    "cardigan bowls club (pmc)|cardigan|sa43 1ph": {
+      "coordinate_source": "postcode",
+      "display_precision": "postcode",
+      "evidence": [],
+      "place_name": "Cardigan",
+      "postcode": "SA43 1PH",
+      "premises_precision": "postcode",
+      "pub_name": "Cardigan Bowls Club (PMC)",
+      "status": "postcode_approximate",
+      "venue_id": "v-53d704e0-339c-5b14-b516-596b0a126f50"
     },
     "carpenters arms|dale abbey|de7 4pp": {
       "coordinate_source": "openstreetmap-gb-extract",
@@ -25813,6 +25897,45 @@
       "status": "verified_venue",
       "venue_id": "v-696948e8-6eb2-5391-a8c1-bef7c0dc9c48"
     },
+    "elephant and castle|thurlaston|le9 7tp": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "26 Main Street",
+          "reference_coordinate": {
+            "lat": 52.5869,
+            "lng": -1.25909
+          },
+          "reference_locality": "Thurlaston",
+          "reference_name": "Elephant & Castle, Thurlaston - Three-Room Pub",
+          "reference_postcode": "LE9 7TP",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/181849"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 52.5869538,
+            "lng": -1.2589494
+          },
+          "reference_postcode": "LE9 7TP",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/1824587"
+        }
+      ],
+      "lat": 52.5869,
+      "lng": -1.25909,
+      "place_name": "Thurlaston",
+      "postcode": "LE9 7TP",
+      "premises_precision": "reference",
+      "pub_name": "Elephant and Castle",
+      "status": "verified_venue",
+      "venue_id": "v-dd87ab52-29f0-5260-a637-5e81ed5521ef"
+    },
     "elms inn|burton u-t: stapenhill|de15 9ae": {
       "coordinate_source": "openstreetmap-gb-extract",
       "display_precision": "venue",
@@ -25885,6 +26008,45 @@
       "pub_name": "Elms Inn",
       "status": "verified_venue",
       "venue_id": "v-9a7d4d41-8bd3-505a-9f1c-42e359c305ef"
+    },
+    "empire|liverpool: central|l1 4ag": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "70 Hanover Street",
+          "reference_coordinate": {
+            "lat": 53.4043,
+            "lng": -2.98166
+          },
+          "reference_locality": "Liverpool",
+          "reference_name": "Empire, Liverpool - Two-Floor Pub",
+          "reference_postcode": "L1 4AG",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/199771"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 53.4043161,
+            "lng": -2.9816581
+          },
+          "reference_postcode": "L1 4AG",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/1777570"
+        }
+      ],
+      "lat": 53.4043,
+      "lng": -2.98166,
+      "place_name": "Liverpool: Central",
+      "postcode": "L1 4AG",
+      "premises_precision": "reference",
+      "pub_name": "Empire",
+      "status": "verified_venue",
+      "venue_id": "v-0a86bfd9-500f-50c1-9f59-545fccc92a61"
     },
     "engine inn|kenilworth|cv8 2hp": {
       "coordinate_source": "camra-pubs-location-audit",
@@ -28411,6 +28573,45 @@
       "pub_name": "Garibaldi",
       "status": "verified_venue",
       "venue_id": "v-61fcdd19-f140-5d25-9a9b-72d08f037b8b"
+    },
+    "garrison|mansfield|ng18 1na": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "17 Leeming Street",
+          "reference_coordinate": {
+            "lat": 53.145182,
+            "lng": -1.195345
+          },
+          "reference_locality": "Mansfield",
+          "reference_name": "Garrison, Mansfield - Peaky Blinders Themed Pub",
+          "reference_postcode": "NG18 1NA",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/165254"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 53.1452086,
+            "lng": -1.1955485
+          },
+          "reference_postcode": "NG18 1NA",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/1042456"
+        }
+      ],
+      "lat": 53.145182,
+      "lng": -1.195345,
+      "place_name": "Mansfield",
+      "postcode": "NG18 1NA",
+      "premises_precision": "reference",
+      "pub_name": "Garrison",
+      "status": "verified_venue",
+      "venue_id": "v-ba8b4c07-2cfa-5dd8-b7df-6422de73e4cf"
     },
     "gate hangs well|carlton|cv13 0db": {
       "coordinate_source": "openstreetmap-gb-extract",
@@ -32410,6 +32611,34 @@
       "status": "verified_venue",
       "venue_id": "v-d704b3a8-33c3-553f-b067-e1ed747652da"
     },
+    "greyhound|botcheston|le9 9ff": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "Main Street",
+          "reference_coordinate": {
+            "lat": 52.640943,
+            "lng": -1.291696
+          },
+          "reference_locality": "Botcheston",
+          "reference_name": "Greyhound, Botcheston - Pub with Large Garden",
+          "reference_postcode": "LE9 9FF",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/173924"
+        }
+      ],
+      "lat": 52.640943,
+      "lng": -1.291696,
+      "place_name": "Botcheston",
+      "postcode": "LE9 9FF",
+      "premises_precision": "reference",
+      "pub_name": "Greyhound",
+      "status": "verified_venue",
+      "venue_id": "v-0981f32d-d515-5115-893e-f0a7f4fb66e9"
+    },
     "greyhound|boundary / woodville|de11 7bu": {
       "coordinate_source": "owner-reviewed-google-maps",
       "display_precision": "venue",
@@ -33755,6 +33984,45 @@
       "pub_name": "Hanging Gate",
       "status": "verified_venue",
       "venue_id": "v-7acff0ac-109f-5c52-83e8-add11cb06319"
+    },
+    "hanleys|bristol: stokes croft|bs1 3qp": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "51 Stokes Croft",
+          "reference_coordinate": {
+            "lat": 51.462137,
+            "lng": -2.590378
+          },
+          "reference_locality": "Bristol",
+          "reference_name": "Hanley's, Bristol - Irish Pub, Live Bands",
+          "reference_postcode": "BS1 3QP",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/114563"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 51.462295,
+            "lng": -2.590462
+          },
+          "reference_postcode": "BS1 3QP",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/2007602"
+        }
+      ],
+      "lat": 51.462137,
+      "lng": -2.590378,
+      "place_name": "Bristol: Stokes Croft",
+      "postcode": "BS1 3QP",
+      "premises_precision": "reference",
+      "pub_name": "Hanleys",
+      "status": "verified_venue",
+      "venue_id": "v-a1ed769a-93fc-5727-8464-2d396e936f79"
     },
     "harbour pool club (pmc)|st ives|tr26 1lf": {
       "coordinate_source": "owner-reviewed-google-maps",
@@ -36270,6 +36538,45 @@
       "pub_name": "Horse and Trumpet",
       "status": "verified_venue",
       "venue_id": "v-8bf82b3e-44d5-57d8-aae9-86f083fa56c7"
+    },
+    "horse shoe|glasgow: central|g2 5ae": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "17 - 19 Drury Street",
+          "reference_coordinate": {
+            "lat": 55.8609,
+            "lng": -4.2565
+          },
+          "reference_locality": "Glasgow",
+          "reference_name": "Horse Shoe, Glasgow - Scotland's Longest Bar",
+          "reference_postcode": "G2 5AE",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/168782"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 55.860827,
+            "lng": -4.256446
+          },
+          "reference_postcode": "G2 5AE",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/95390"
+        }
+      ],
+      "lat": 55.8609,
+      "lng": -4.2565,
+      "place_name": "Glasgow: Central",
+      "postcode": "G2 5AE",
+      "premises_precision": "reference",
+      "pub_name": "Horse Shoe",
+      "status": "verified_venue",
+      "venue_id": "v-a28d14e6-8180-5771-9d90-836e94647368"
     },
     "horseshoe|chipping sodbury|bs37 6ah": {
       "coordinate_source": "openstreetmap-gb-extract",
@@ -41844,7 +42151,7 @@
       "status": "verified_venue",
       "venue_id": "v-9c7aaafd-444e-5974-87c2-cba4aa36e10e"
     },
-    "lost pug|north end|cv47 2tj": {
+    "lost pug|northend|cv47 2tj": {
       "coordinate_source": "openstreetmap-gb-extract",
       "display_precision": "venue",
       "evidence": [
@@ -41910,7 +42217,7 @@
       ],
       "lat": 52.16881857999999,
       "lng": -1.42976772,
-      "place_name": "North End",
+      "place_name": "Northend",
       "postcode": "CV47 2TJ",
       "premises_precision": "site",
       "pub_name": "Lost Pug",
@@ -44409,6 +44716,45 @@
       "status": "verified_venue",
       "venue_id": "v-d1ebb606-4099-5e4d-806d-00b3e462178e"
     },
+    "mid boldon club (pmc)|mid boldon|ne36 0sh": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "60 Front Street",
+          "reference_coordinate": {
+            "lat": 54.9453,
+            "lng": -1.4335
+          },
+          "reference_locality": "East Boldon",
+          "reference_name": "Mid Boldon Club, East Boldon - Club with Snooker",
+          "reference_postcode": "NE36 0SH",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/192622"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 54.94528,
+            "lng": -1.433539
+          },
+          "reference_postcode": "NE36 0SH",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/1677897"
+        }
+      ],
+      "lat": 54.9453,
+      "lng": -1.4335,
+      "place_name": "Mid Boldon",
+      "postcode": "NE36 0SH",
+      "premises_precision": "reference",
+      "pub_name": "Mid Boldon Club (PMC)",
+      "status": "verified_venue",
+      "venue_id": "v-f454ca7c-1ec8-58ca-95f5-9b993b02546c"
+    },
     "middle bell|barton-under-needwood|de13 8aa": {
       "coordinate_source": "reviewed-premises-location",
       "display_precision": "venue",
@@ -45754,6 +46100,45 @@
       "pub_name": "Myrtle Tree",
       "status": "verified_venue",
       "venue_id": "v-6c7763f7-b7cb-5b12-a428-b453c924e35f"
+    },
+    "nags head|chesterfield: newbold|s41 8rj": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "37 Newbold Village",
+          "reference_coordinate": {
+            "lat": 53.251924666912,
+            "lng": -1.448283205032
+          },
+          "reference_locality": "Chesterfield",
+          "reference_name": "Nags Head Inn, Chesterfield - Grade II Listed Inn",
+          "reference_postcode": "S41 8RJ",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/134795"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 53.2518723,
+            "lng": -1.4483476
+          },
+          "reference_postcode": "S41 8RJ",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/802056"
+        }
+      ],
+      "lat": 53.251924666912,
+      "lng": -1.448283205032,
+      "place_name": "Chesterfield: Newbold",
+      "postcode": "S41 8RJ",
+      "premises_precision": "reference",
+      "pub_name": "Nags Head",
+      "status": "verified_venue",
+      "venue_id": "v-44ce426f-186e-5cfb-8262-869ea83035ce"
     },
     "nags head|east leake|le12 6pg": {
       "coordinate_source": "openstreetmap-gb-extract",
@@ -47579,7 +47964,7 @@
       "status": "verified_venue",
       "venue_id": "v-6e6a3ef8-0baa-5d53-927c-a5d1b1044c85"
     },
-    "new swan|atherstone|cv9 1fe": {
+    "new swan|atherstone|cv9 1ha": {
       "coordinate_source": "camra-primary",
       "display_precision": "venue",
       "evidence": [
@@ -47630,33 +48015,9 @@
       ],
       "lat": 52.577782,
       "lng": -1.547074,
-      "metadata_issue": {
-        "field": "postcode",
-        "listed": "CV9 1FE",
-        "owner_review": {
-          "approved_coordinate": {
-            "lat": 52.577782,
-            "lng": -1.547074
-          },
-          "checked_at": "2026-11-24",
-          "conclusion": "The reviewed evidence identifies the mapped premises at Church Street. Record CV9 1HA as a reference postcode for the same building, and retain the PDF postcode CV9 1FE. This review does not establish the postal delivery postcode.",
-          "listed": "CV9 1FE",
-          "owner_instruction": "Record the ten known postcode differences as reviewed geographical metadata where the existing building evidence supports doing so.",
-          "pub_name": "New Swan",
-          "reference": "CV9 1HA",
-          "reviewed_by": "Codex",
-          "source_url": "https://camra.org.uk/pubs/131584",
-          "supporting_address_urls": [
-            "https://camra.org.uk/pubs/131584"
-          ]
-        },
-        "reference": "CV9 1HA",
-        "source_url": "https://camra.org.uk/pubs/131584",
-        "use_reference_for_directions": true
-      },
       "place_name": "Atherstone",
-      "postcode": "CV9 1FE",
-      "premises_precision": "site",
+      "postcode": "CV9 1HA",
+      "premises_precision": "reference",
       "pub_name": "New Swan",
       "status": "verified_venue",
       "venue_id": "v-f8899d25-0fe4-551f-b83c-e47f3ecf0ed6"
@@ -47832,6 +48193,34 @@
       "pub_name": "Newhall Arms",
       "status": "verified_venue",
       "venue_id": "v-6ae627b5-b066-5e24-9051-0a7d621d382c"
+    },
+    "newhall social club|newhall|de11 0ht": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "97 High Street",
+          "reference_coordinate": {
+            "lat": 52.7844,
+            "lng": -1.57129
+          },
+          "reference_locality": "Newhall",
+          "reference_name": "Newhall Social Club, Newhall",
+          "reference_postcode": "DE11 0HT",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/124096"
+        }
+      ],
+      "lat": 52.7844,
+      "lng": -1.57129,
+      "place_name": "Newhall",
+      "postcode": "DE11 0HT",
+      "premises_precision": "reference",
+      "pub_name": "Newhall Social Club",
+      "status": "verified_venue",
+      "venue_id": "v-b16a1c6c-a684-5d5d-b81e-87a2a0464f7a"
     },
     "newport ale house|newport|po30 5az": {
       "coordinate_source": "openstreetmap-gb-extract",
@@ -49158,6 +49547,34 @@
       "pub_name": "Old Bulls Head",
       "status": "verified_venue",
       "venue_id": "v-3523bd42-6eb0-59b6-8911-30887c06db82"
+    },
+    "old contemptibles|birmingham: central|b3 2hb": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "176 Edmund Street",
+          "reference_coordinate": {
+            "lat": 52.483016,
+            "lng": -1.899533
+          },
+          "reference_locality": "Birmingham",
+          "reference_name": "Old Contemptibles, Birmingham - Wood-Panelled Pub",
+          "reference_postcode": "B3 2HB",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/121129"
+        }
+      ],
+      "lat": 52.483016,
+      "lng": -1.899533,
+      "place_name": "Birmingham: Central",
+      "postcode": "B3 2HB",
+      "premises_precision": "reference",
+      "pub_name": "Old Contemptibles",
+      "status": "verified_venue",
+      "venue_id": "v-c0c4d4e4-247e-5144-83de-22d7298b6aa1"
     },
     "old crown|shardlow|de72 2hl": {
       "coordinate_source": "reviewed-named-building",
@@ -54938,6 +55355,45 @@
       "status": "verified_venue",
       "venue_id": "v-bd246278-e4f8-5207-a42a-5fc51626dc5e"
     },
+    "railway inn|mansfield|ng18 1ef": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "9 Station Street",
+          "reference_coordinate": {
+            "lat": 53.142259,
+            "lng": -1.196663
+          },
+          "reference_locality": "Mansfield",
+          "reference_name": "Railway Inn, Mansfield - Community Pub",
+          "reference_postcode": "NG18 1EF",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/165100"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 53.1422308,
+            "lng": -1.196531
+          },
+          "reference_postcode": "NG18 1EF",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/223459"
+        }
+      ],
+      "lat": 53.142259,
+      "lng": -1.196663,
+      "place_name": "Mansfield",
+      "postcode": "NG18 1EF",
+      "premises_precision": "reference",
+      "pub_name": "Railway Inn",
+      "status": "verified_venue",
+      "venue_id": "v-43aa63e7-42d3-579f-a644-8d3436193ca7"
+    },
     "railway inn|moira|de12 6dj": {
       "coordinate_source": "camra-pubs-location-audit",
       "display_precision": "venue",
@@ -59431,6 +59887,34 @@
       "status": "verified_venue",
       "venue_id": "v-048cf24b-712c-540b-adf4-69019d361865"
     },
+    "roebuck|stoke: forsbrook|st11 9bx": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "21 Cheadle Road",
+          "reference_coordinate": {
+            "lat": 52.970962,
+            "lng": -2.053606
+          },
+          "reference_locality": "Forsbrook",
+          "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
+          "reference_postcode": "ST11 9BX",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/143885"
+        }
+      ],
+      "lat": 52.970962,
+      "lng": -2.053606,
+      "place_name": "Stoke: Forsbrook",
+      "postcode": "ST11 9BX",
+      "premises_precision": "reference",
+      "pub_name": "Roebuck",
+      "status": "verified_venue",
+      "venue_id": "v-c6c3244b-77ac-5da3-bdb3-27f94da4b0ab"
+    },
     "roebuck|warwick|cv34 4hu": {
       "coordinate_source": "openstreetmap",
       "display_precision": "venue",
@@ -60583,6 +61067,45 @@
       "pub_name": "Royal Oak",
       "status": "verified_venue",
       "venue_id": "v-2090a0d8-15ac-5a92-99c3-a342b10adef7"
+    },
+    "royal oak|great glen|le8 9fj": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "High Street",
+          "reference_coordinate": {
+            "lat": 52.575374603271,
+            "lng": -1.0358519554138
+          },
+          "reference_locality": "Great Glen",
+          "reference_name": "Royal Oak, Great Glen - Skittle Alley Pub",
+          "reference_postcode": "LE8 9FJ",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/174128"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 52.575377,
+            "lng": -1.0357178
+          },
+          "reference_postcode": "LE8 9FJ",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/1071515"
+        }
+      ],
+      "lat": 52.575374603271,
+      "lng": -1.0358519554138,
+      "place_name": "Great Glen",
+      "postcode": "LE8 9FJ",
+      "premises_precision": "reference",
+      "pub_name": "Royal Oak",
+      "status": "verified_venue",
+      "venue_id": "v-df304117-cc40-5a4e-8b2f-e12b57775cbb"
     },
     "royal oak|harriseahead|st7 4jt": {
       "coordinate_source": "food-standards-agency-fhrs",
@@ -61760,6 +62283,34 @@
       "status": "verified_venue",
       "venue_id": "v-fc2c48c0-a296-51ac-b5db-89d187700d7d"
     },
+    "sair|linthwaite|hd7 5sg": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "139 Lane Top",
+          "reference_coordinate": {
+            "lat": 53.625264,
+            "lng": -1.850283
+          },
+          "reference_locality": "Linthwaite",
+          "reference_name": "Sair, Linthwaite - Four-Room Stone Pub",
+          "reference_postcode": "HD7 5SG",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/178816"
+        }
+      ],
+      "lat": 53.625264,
+      "lng": -1.850283,
+      "place_name": "Linthwaite",
+      "postcode": "HD7 5SG",
+      "premises_precision": "reference",
+      "pub_name": "Sair",
+      "status": "verified_venue",
+      "venue_id": "v-6859eb19-9ea2-5fdc-b5c6-a86fda021303"
+    },
     "salutation|chapel end|cv10 0pb": {
       "coordinate_source": "openstreetmap-gb-extract",
       "display_precision": "venue",
@@ -62066,6 +62617,34 @@
       "pub_name": "Sawley Junction",
       "status": "verified_venue",
       "venue_id": "v-01dd87fe-80c7-51ce-8410-45c3664e8b45"
+    },
+    "scotsmans pack|hathersage|s32 1bz": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "School Lane",
+          "reference_coordinate": {
+            "lat": 53.332043,
+            "lng": -1.649417
+          },
+          "reference_locality": "Hathersage",
+          "reference_name": "Scotsman's Pack, Hathersage - Edwardian Pub",
+          "reference_postcode": "S32 1BZ",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/147807"
+        }
+      ],
+      "lat": 53.332043,
+      "lng": -1.649417,
+      "place_name": "Hathersage",
+      "postcode": "S32 1BZ",
+      "premises_precision": "reference",
+      "pub_name": "Scotsmans Pack",
+      "status": "verified_venue",
+      "venue_id": "v-5014a239-1364-5cb9-bde9-96f8a4986ebf"
     },
     "seabridge|newcastle-u-l: clayton|st5 3ha": {
       "coordinate_source": "reviewed-named-building",
@@ -64563,6 +65142,34 @@
       "status": "verified_venue",
       "venue_id": "v-6f77cbc4-dc76-59ba-a8ab-1c135bf8ce8d"
     },
+    "somerville club (pmc)|bristol: bishopston|bs7 9ad": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "23 Sommerville Rd",
+          "reference_coordinate": {
+            "lat": 51.47524,
+            "lng": -2.589115
+          },
+          "reference_locality": "Bristol",
+          "reference_name": "Somerville Club, Bristol - Club with Snooker",
+          "reference_postcode": "BS7 9AD",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/113712"
+        }
+      ],
+      "lat": 51.47524,
+      "lng": -2.589115,
+      "place_name": "Bristol: Bishopston",
+      "postcode": "BS7 9AD",
+      "premises_precision": "reference",
+      "pub_name": "Somerville Club (PMC)",
+      "status": "verified_venue",
+      "venue_id": "v-16dd6192-fae6-5dcd-9074-aa5efab4a75e"
+    },
     "spanker|nether heage|de56 2at": {
       "coordinate_source": "openstreetmap-gb-extract",
       "display_precision": "venue",
@@ -64928,6 +65535,62 @@
       "status": "verified_venue",
       "venue_id": "v-350a52f3-fe60-5df6-b4b6-291241b32b64"
     },
+    "springfield|swadlincote: central|de11 0ax": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "25 North Street",
+          "reference_coordinate": {
+            "lat": 52.7789,
+            "lng": -1.5577
+          },
+          "reference_locality": "Swadlincote",
+          "reference_name": "Springfield, Swadlincote - Sports Pub with Garden",
+          "reference_postcode": "DE11 0AX",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/123896"
+        }
+      ],
+      "lat": 52.7789,
+      "lng": -1.5577,
+      "place_name": "Swadlincote: Central",
+      "postcode": "DE11 0AX",
+      "premises_precision": "reference",
+      "pub_name": "Springfield",
+      "status": "verified_venue",
+      "venue_id": "v-ee75a1d9-0c48-5ce8-a455-da728c0f0c74"
+    },
+    "squirrel|north camp|gu14 6lr": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "125 Park Road",
+          "reference_coordinate": {
+            "lat": 51.28045097,
+            "lng": -0.738272667
+          },
+          "reference_locality": "North Camp",
+          "reference_name": "Squirrel, North Camp - Central Island Bar",
+          "reference_postcode": "GU14 6LR",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/151238"
+        }
+      ],
+      "lat": 51.28045097,
+      "lng": -0.738272667,
+      "place_name": "North Camp",
+      "postcode": "GU14 6LR",
+      "premises_precision": "reference",
+      "pub_name": "Squirrel",
+      "status": "verified_venue",
+      "venue_id": "v-ce2ab510-2abd-5ad1-a72e-18d11cb93a07"
+    },
     "st john inn|st john|pl11 3aw": {
       "coordinate_source": "manual-venue-review",
       "display_precision": "venue",
@@ -65160,6 +65823,45 @@
       "status": "verified_venue",
       "venue_id": "v-f796da6f-951a-52ac-a180-bd9f2f16efea",
       "visitor_hint": "Look for the Staff of Life at 13 Hill Street."
+    },
+    "staff of life|ticknall|de73 7jh": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "7 High Street",
+          "reference_coordinate": {
+            "lat": 52.81094,
+            "lng": -1.481285
+          },
+          "reference_locality": "Ticknall",
+          "reference_name": "Staff of Life, Ticknall - Pub with Restaurant",
+          "reference_postcode": "DE73 7JH",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/143451"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 52.810954,
+            "lng": -1.4812657
+          },
+          "reference_postcode": "DE73 7JH",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/283288"
+        }
+      ],
+      "lat": 52.81094,
+      "lng": -1.481285,
+      "place_name": "Ticknall",
+      "postcode": "DE73 7JH",
+      "premises_precision": "reference",
+      "pub_name": "Staff of Life",
+      "status": "verified_venue",
+      "venue_id": "v-d53c9940-4610-5e20-8d2d-accf4360e254"
     },
     "stafford arms|bagnall|st9 9jr": {
       "coordinate_source": "camra-pubs-location-audit",
@@ -66361,6 +67063,34 @@
       "pub_name": "Star",
       "status": "verified_venue",
       "venue_id": "v-19fbdb30-c92b-5c79-831a-6a7ab0c194fb"
+    },
+    "star|penkridge|st19 5dj": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "Market Place",
+          "reference_coordinate": {
+            "lat": 52.724800109863,
+            "lng": -2.1125700473785
+          },
+          "reference_locality": "Penkridge",
+          "reference_name": "Star Inn, Penkridge - Pub with Scotch Eggs",
+          "reference_postcode": "ST19 5DJ",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/145802"
+        }
+      ],
+      "lat": 52.724800109863,
+      "lng": -2.1125700473785,
+      "place_name": "Penkridge",
+      "postcode": "ST19 5DJ",
+      "premises_precision": "reference",
+      "pub_name": "Star",
+      "status": "verified_venue",
+      "venue_id": "v-86684f16-e69d-56cb-878e-41762a76980e"
     },
     "star|thrussington|le7 4uh": {
       "coordinate_source": "reviewed-named-building",
@@ -68442,6 +69172,45 @@
       "status": "verified_venue",
       "venue_id": "v-c21cc65e-83ff-5a18-a955-b26d106455a7"
     },
+    "swan|great wyrley|ws6 6nq": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "162 Walsall Road",
+          "reference_coordinate": {
+            "lat": 52.664541899508,
+            "lng": -2.012770922615
+          },
+          "reference_locality": "Great Wyrley",
+          "reference_name": "Swan, Great Wyrley - Traditional Two-Room Pub",
+          "reference_postcode": "WS6 6NQ",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/141041"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 52.6645478,
+            "lng": -2.0127701
+          },
+          "reference_postcode": "WS6 6NQ",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/1823600"
+        }
+      ],
+      "lat": 52.664541899508,
+      "lng": -2.012770922615,
+      "place_name": "Great Wyrley",
+      "postcode": "WS6 6NQ",
+      "premises_precision": "reference",
+      "pub_name": "Swan",
+      "status": "verified_venue",
+      "venue_id": "v-2868ced6-37ba-5482-994b-22809153e283"
+    },
     "sycamore inn|matlock|de4 3hz": {
       "coordinate_source": "openstreetmap-gb-extract",
       "display_precision": "venue",
@@ -68933,6 +69702,45 @@
       "pub_name": "Tame Otter",
       "status": "verified_venue",
       "venue_id": "v-f5205b00-aadb-5928-870d-674117dbffab"
+    },
+    "tap end|preston: ashton-on-ribble|pr2 1hx": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "450 Blackpool Road, Ashton-on-Ribble",
+          "reference_coordinate": {
+            "lat": 53.77084,
+            "lng": -2.729121
+          },
+          "reference_locality": "Preston",
+          "reference_name": "Tap End, Preston - Micropub with Cask Ales",
+          "reference_postcode": "PR2 1HX",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/180312"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 53.7708593,
+            "lng": -2.7291159
+          },
+          "reference_postcode": "PR2 1HX",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/1301770"
+        }
+      ],
+      "lat": 53.77084,
+      "lng": -2.729121,
+      "place_name": "Preston: Ashton-on-Ribble",
+      "postcode": "PR2 1HX",
+      "premises_precision": "reference",
+      "pub_name": "Tap End",
+      "status": "verified_venue",
+      "venue_id": "v-f027c214-b0a4-5ec4-bfa2-e39c1c0e4603"
     },
     "tap house|smisby|le65 2ta": {
       "coordinate_source": "openstreetmap-gb-extract",
@@ -69458,6 +70266,34 @@
       "pub_name": "The Rad (was St Radegund)",
       "status": "verified_venue",
       "venue_id": "v-9ce795c2-762b-5724-843b-9477738f1a90"
+    },
+    "thirsty scholar|penryn|tr10 8ew": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "18 West Street",
+          "reference_coordinate": {
+            "lat": 50.16929,
+            "lng": -5.106616
+          },
+          "reference_locality": "Penryn",
+          "reference_name": "Thirsty Scholar, Penryn - Multi-Level Patio",
+          "reference_postcode": "TR10 8EW",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/139040"
+        }
+      ],
+      "lat": 50.16929,
+      "lng": -5.106616,
+      "place_name": "Penryn",
+      "postcode": "TR10 8EW",
+      "premises_precision": "reference",
+      "pub_name": "Thirsty Scholar",
+      "status": "verified_venue",
+      "venue_id": "v-2c7d6a25-7a63-50e0-87ec-aa41accc7c2d"
     },
     "thorn tree inn|belper: central|de56 1ff": {
       "coordinate_source": "openstreetmap-gb-extract",
@@ -70142,6 +70978,17 @@
       "pub_name": "Three Crowns",
       "status": "verified_venue",
       "venue_id": "v-d2bd535c-fb6c-5918-839a-3c7130ca80dc"
+    },
+    "three crowns|willenhall|wv13 1rz": {
+      "coordinate_source": "postcode",
+      "display_precision": "postcode",
+      "evidence": [],
+      "place_name": "Willenhall",
+      "postcode": "WV13 1RZ",
+      "premises_precision": "postcode",
+      "pub_name": "Three Crowns",
+      "status": "postcode_approximate",
+      "venue_id": "v-496bfe9a-990f-5c92-acfd-6083e7c05044"
     },
     "three crowns|wymeswold|le12 6tz": {
       "coordinate_source": "camra-and-fsa-location-audit",
@@ -71453,79 +72300,6 @@
       "status": "verified_venue",
       "venue_id": "v-e9047638-573d-53df-994a-6bd287f5236c"
     },
-    "town hall|liverpool: wavertree|l15 8hf": {
-      "coordinate_source": "camra-pubs-location-audit",
-      "display_precision": "venue",
-      "evidence": [
-        {
-          "checked_at": "2026-10-27",
-          "difference_metres": 0.0,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "89 High Street",
-          "reference_coordinate": {
-            "lat": 53.398583,
-            "lng": -2.91763
-          },
-          "reference_name": "Town Hall, Liverpool - Neoclassical Gastropub",
-          "reference_postcode": "L15 8HF",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/200314"
-        },
-        {
-          "checked_at": "2026-11-03",
-          "difference_metres": 0.0,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "89 High Street",
-          "reference_coordinate": {
-            "lat": 53.398583,
-            "lng": -2.91763
-          },
-          "reference_name": "Town Hall, Liverpool - Neoclassical Gastropub",
-          "reference_postcode": "L15 8HF",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/200314"
-        },
-        {
-          "checked_at": "2026-11-11",
-          "difference_metres": 0.0,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "89 High Street",
-          "reference_coordinate": {
-            "lat": 53.398583,
-            "lng": -2.91763
-          },
-          "reference_name": "Town Hall, Liverpool - Neoclassical Gastropub",
-          "reference_postcode": "L15 8HF",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/200314"
-        },
-        {
-          "checked_at": "2026-11-24",
-          "difference_metres": 0.0,
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "89 High Street",
-          "reference_coordinate": {
-            "lat": 53.398583,
-            "lng": -2.91763
-          },
-          "reference_name": "Town Hall, Liverpool - Neoclassical Gastropub",
-          "reference_postcode": "L15 8HF",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/200314"
-        }
-      ],
-      "lat": 53.398583,
-      "lng": -2.91763,
-      "place_name": "Liverpool: Wavertree",
-      "postcode": "L15 8HF",
-      "premises_precision": "building",
-      "pub_name": "Town Hall",
-      "status": "verified_venue",
-      "venue_id": "v-e7bad941-21fe-54ea-ac10-8e31c62bd593"
-    },
     "track & sleeper|knaresborough|hg5 9aa": {
       "coordinate_source": "owner-reviewed-camra",
       "display_precision": "venue",
@@ -72082,7 +72856,7 @@
       "status": "verified_venue",
       "venue_id": "v-87d7e6a3-cfa9-5f8f-a743-d41c521cf28f"
     },
-    "turks head (stuffed dog)|tynemouth|ne30 4dz": {
+    "turks head|tynemouth|ne30 4dz": {
       "coordinate_source": "owner-reviewed-google-maps",
       "display_precision": "venue",
       "evidence": [
@@ -72174,7 +72948,7 @@
       "place_name": "Tynemouth",
       "postcode": "NE30 4DZ",
       "premises_precision": "building",
-      "pub_name": "Turks Head (Stuffed Dog)",
+      "pub_name": "Turks Head",
       "status": "verified_venue",
       "venue_id": "v-9a1e8581-39f4-58cd-949d-c3908758ad50"
     },
@@ -74585,64 +75359,6 @@
       "pub_name": "Vine Inn",
       "status": "verified_venue",
       "venue_id": "v-0803178b-4a33-589f-b849-5522ad78d5d9"
-    },
-    "vine inn|silverdale|st5 6lx": {
-      "coordinate_source": "reviewed-named-building",
-      "display_precision": "venue",
-      "evidence": [
-        {
-          "checked_at": "2026-10-21",
-          "difference_metres": 0.0,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "130 High Street",
-          "reference_coordinate": {
-            "lat": 53.0149,
-            "lng": -2.27005
-          },
-          "reference_name": "Vine Inn, Silverdale - Traditional Two-Roomed Pub",
-          "reference_postcode": "ST5 6LX",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/123056"
-        },
-        {
-          "checked_at": "2026-11-03",
-          "difference_metres": 0.0,
-          "disposition": "superseded_by_building_review",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "130 High Street",
-          "reference_coordinate": {
-            "lat": 53.0149,
-            "lng": -2.27005
-          },
-          "reference_name": "Vine Inn, Silverdale - Traditional Two-Roomed Pub",
-          "reference_postcode": "ST5 6LX",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/123056"
-        },
-        {
-          "address_source_url": "https://camra.org.uk/pubs/123056",
-          "checked_at": "2026-11-04",
-          "match": "reviewed_named_building_and_camra_address",
-          "reference_address": "130 High Street",
-          "reference_coordinate": {
-            "lat": 53.01528358,
-            "lng": -2.26958293
-          },
-          "reference_name": "Vine Inn",
-          "reference_postcode": "ST5 6LX",
-          "source": "openstreetmap-named-venue",
-          "url": "https://www.openstreetmap.org/way/143065369"
-        }
-      ],
-      "lat": 53.01528358,
-      "lng": -2.26958293,
-      "place_name": "Silverdale",
-      "postcode": "ST5 6LX",
-      "premises_precision": "building",
-      "pub_name": "Vine Inn",
-      "status": "verified_venue",
-      "venue_id": "v-9cb0c695-0ec7-598d-a436-b6f524253b69"
     },
     "vine|market deeping|pe6 8an": {
       "coordinate_source": "reviewed-premises-location",
@@ -78501,6 +79217,34 @@
       "status": "verified_venue",
       "venue_id": "v-8802e318-5783-5125-b7fb-eba44264f1dc"
     },
+    "white lion|barrow-in-furness|la14 2dq": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "46 Mount Pleasant",
+          "reference_coordinate": {
+            "lat": 54.1114,
+            "lng": -3.22285
+          },
+          "reference_locality": "Barrow-in-Furness",
+          "reference_name": "White Lion, Barrow-in-Furness - Ship Memorabilia",
+          "reference_postcode": "LA14 2DQ",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/187527"
+        }
+      ],
+      "lat": 54.1114,
+      "lng": -3.22285,
+      "place_name": "Barrow-in-Furness",
+      "postcode": "LA14 2DQ",
+      "premises_precision": "reference",
+      "pub_name": "White Lion",
+      "status": "verified_venue",
+      "venue_id": "v-c8cbd603-5e4e-5394-a150-4e73629f3f7f"
+    },
     "white lion|rempstone|le12 6rh": {
       "coordinate_source": "openstreetmap-gb-extract",
       "display_precision": "venue",
@@ -78719,6 +79463,45 @@
       "pub_name": "White Lion",
       "status": "verified_venue",
       "venue_id": "v-492dd39d-6b99-5214-aff3-fff232eb1421"
+    },
+    "white lion|warlingham|cr6 9eg": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "3 Farleigh Road",
+          "reference_coordinate": {
+            "lat": 51.309526,
+            "lng": -0.054035
+          },
+          "reference_locality": "Warlingham",
+          "reference_name": "White Lion, Warlingham - Ancient Warren of Rooms",
+          "reference_postcode": "CR6 9EG",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/191508"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 51.3095425,
+            "lng": -0.0539192
+          },
+          "reference_postcode": "CR6 9EG",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/106232"
+        }
+      ],
+      "lat": 51.309526,
+      "lng": -0.054035,
+      "place_name": "Warlingham",
+      "postcode": "CR6 9EG",
+      "premises_precision": "reference",
+      "pub_name": "White Lion",
+      "status": "verified_venue",
+      "venue_id": "v-71463b2c-609d-5a8e-91d2-2c2d84271c14"
     },
     "white lion|westbury on trym|bs9 3hn": {
       "coordinate_source": "openstreetmap-gb-extract",
@@ -79123,6 +79906,45 @@
       "pub_name": "White Swan",
       "status": "verified_venue",
       "venue_id": "v-205527a4-8a84-5408-a12f-af0fb20195bc"
+    },
+    "white swan|littleover|de23 6ga": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "Shepherd Street, Littleover",
+          "reference_coordinate": {
+            "lat": 52.904253,
+            "lng": -1.506307
+          },
+          "reference_locality": "Derby",
+          "reference_name": "White Swan, Derby - Community Local",
+          "reference_postcode": "DE23 6GA",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/143478"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 52.9042925,
+            "lng": -1.5062679
+          },
+          "reference_postcode": "DE23 6GA",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/215744"
+        }
+      ],
+      "lat": 52.904253,
+      "lng": -1.506307,
+      "place_name": "Littleover",
+      "postcode": "DE23 6GA",
+      "premises_precision": "reference",
+      "pub_name": "White Swan",
+      "status": "verified_venue",
+      "venue_id": "v-c5be56d6-0998-5f61-bbca-e739ecf2e9f3"
     },
     "white swan|melbourne|de73 8dy": {
       "coordinate_source": "openstreetmap-gb-extract",
@@ -80415,6 +81237,45 @@
       "status": "verified_venue",
       "venue_id": "v-5eecc293-ec99-53e8-a6e7-849a4fb7d393"
     },
+    "woodman|bridport|dt6 3nz": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "61 South Street",
+          "reference_coordinate": {
+            "lat": 50.731143,
+            "lng": -2.757715
+          },
+          "reference_locality": "Bridport",
+          "reference_name": "Woodman Inn, Bridport - Skittle Alley Pub",
+          "reference_postcode": "DT6 3NZ",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/141094"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 50.730785369873,
+            "lng": -2.75767493247986
+          },
+          "reference_postcode": "DT6 3NZ",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/948496"
+        }
+      ],
+      "lat": 50.731143,
+      "lng": -2.757715,
+      "place_name": "Bridport",
+      "postcode": "DT6 3NZ",
+      "premises_precision": "reference",
+      "pub_name": "Woodman",
+      "status": "verified_venue",
+      "venue_id": "v-9f2f819d-219b-5ab4-ae2b-4e42ae572b93"
+    },
     "woodman|shrewsbury: coton hill|sy1 2dz": {
       "coordinate_source": "openstreetmap-gb-extract",
       "display_precision": "venue",
@@ -80972,6 +81833,45 @@
       "pub_name": "Yacht Inn",
       "status": "verified_venue",
       "venue_id": "v-86bdde5b-1bfe-5f34-8a0c-cc12d2d16579"
+    },
+    "yard|mickleover|de3 9gh": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "2a Station Road",
+          "reference_coordinate": {
+            "lat": 52.905175390657,
+            "lng": -1.543213732471
+          },
+          "reference_locality": "Derby",
+          "reference_name": "Yard, Derby",
+          "reference_postcode": "DE3 9GH",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/200582"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 52.9051583,
+            "lng": -1.5433459
+          },
+          "reference_postcode": "DE3 9GH",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/1876282"
+        }
+      ],
+      "lat": 52.905175390657,
+      "lng": -1.543213732471,
+      "place_name": "Mickleover",
+      "postcode": "DE3 9GH",
+      "premises_precision": "reference",
+      "pub_name": "Yard",
+      "status": "verified_venue",
+      "venue_id": "v-e98dda55-7065-50ab-b704-c7af72205c06"
     },
     "ye cracke|liverpool: central|l1 9bb": {
       "coordinate_source": "camra-and-fhrs",
@@ -81814,6 +82714,45 @@
       "pub_name": "Ye Olde Windmill",
       "status": "verified_venue",
       "venue_id": "v-5e9138e0-7352-55f1-b255-7397c00900a8"
+    },
+    "yew tree|all strettonc|sy6 6hg": {
+      "coordinate_source": "camra-primary",
+      "display_precision": "venue",
+      "evidence": [
+        {
+          "checked_at": "2026-12-03",
+          "match": "primary_named_venue_full_postcode_and_address",
+          "reference_address": "Shrewsbury Road",
+          "reference_coordinate": {
+            "lat": 52.5539,
+            "lng": -2.79812
+          },
+          "reference_locality": "All Stretton",
+          "reference_name": "Yew Tree Inn, All Stretton - Grade II Listed Pub",
+          "reference_postcode": "SY6 6HG",
+          "source": "camra",
+          "url": "https://camra.org.uk/pubs/145095"
+        },
+        {
+          "checked_at": "2026-12-03",
+          "match": "supporting_name_and_full_postcode_agreement",
+          "reference_coordinate": {
+            "lat": 52.5539039,
+            "lng": -2.7982452
+          },
+          "reference_postcode": "SY6 6HG",
+          "source": "food-standards-agency-fhrs",
+          "url": "https://ratings.food.gov.uk/business/1771519"
+        }
+      ],
+      "lat": 52.5539,
+      "lng": -2.79812,
+      "place_name": "All Strettonc",
+      "postcode": "SY6 6HG",
+      "premises_precision": "reference",
+      "pub_name": "Yew Tree",
+      "status": "verified_venue",
+      "venue_id": "v-0cd72b2c-574d-5c6b-aca6-aa79a5b31c63"
     },
     "yr alex|caernarfon|ll55 1ba": {
       "coordinate_source": "camra-pubs-location-audit",

@@ -1,0 +1,115 @@
+name: Pages readback probe
+
+on:
+  push:
+    branches:
+      - diagnostic/pages-readback-139e632
+
+permissions:
+  contents: read
+
+jobs:
+  readback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      EXPECTED_COMMIT: 139e632cd858c2f74341831c557dc7b2d114e0b8
+    steps:
+      - name: Check out the reference commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXPECTED_COMMIT }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Compare committed assets with public Pages readback
+        shell: bash
+        run: |
+          python -B - <<'PY'
+          import hashlib
+          import http.client
+          import os
+          import subprocess
+
+          from request_pages_release import (
+              ASSET_PATHS,
+              VISITOR_CHECKS,
+              PagesReleaseError,
+              _asset_bytes,
+              _git_bytes,
+          )
+
+
+          def byte_evidence(label, data):
+              if data is None:
+                  return f'{label}_sha256=unavailable {label}_bytes=unavailable'
+              return f'{label}_sha256={hashlib.sha256(data).hexdigest()} {label}_bytes={len(data)}'
+
+
+          def report_newline_differences(path, expected, observed):
+              line_endings_only = expected.replace(b'\r\n', b'\n') == observed.replace(b'\r\n', b'\n')
+              added_trailing_newline = 'no'
+              if observed == expected + b'\n':
+                  added_trailing_newline = 'lf'
+              elif observed == expected + b'\r\n':
+                  added_trailing_newline = 'crlf'
+              print(
+                  f'PAGES_READBACK_NEWLINES asset={path} '
+                  f'crlf_lf_only={str(line_endings_only).lower()} '
+                  f'added_trailing_newline={added_trailing_newline}'
+              )
+
+
+          def compare_asset(commit, path):
+              url = 'https://bassbeermap.com' + ('/' if path == 'index.html' else '/' + path)
+              expected = observed = None
+              git_status = transport_status = 'ok'
+              try:
+                  expected = _git_bytes(commit, path)
+              except (PagesReleaseError, OSError):
+                  git_status = 'error'
+              try:
+                  observed = _asset_bytes(url)
+              except (PagesReleaseError, http.client.HTTPException, OSError, ValueError):
+                  transport_status = 'error'
+
+              required = VISITOR_CHECKS.get(path, ())
+              marker_result = 'not_applicable'
+              if required:
+                  if observed is None:
+                      marker_result = 'unavailable'
+                  else:
+                      marker_result = 'pass' if all(marker in observed for marker in required) else 'fail'
+
+              if expected is None or observed is None:
+                  result = 'unavailable'
+              elif expected != observed or marker_result == 'fail':
+                  result = 'mismatch'
+              else:
+                  result = 'match'
+              print(
+                  f'PAGES_READBACK_ASSET asset={path} url={url} result={result} '
+                  f'git={git_status} transport={transport_status} markers={marker_result} '
+                  f'{byte_evidence("expected", expected)} {byte_evidence("observed", observed)}'
+              )
+              if expected is not None and observed is not None and expected != observed:
+                  report_newline_differences(path, expected, observed)
+              return result == 'match'
+
+
+          expected_commit = os.environ['EXPECTED_COMMIT']
+          actual_commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          ref = os.environ['GITHUB_REF']
+          print(f'PAGES_READBACK_CONTEXT ref={ref} expected_sha={expected_commit} checkout_sha={actual_commit}')
+          if ref != 'refs/heads/diagnostic/pages-readback-139e632' or actual_commit != expected_commit:
+              raise SystemExit('PAGES_READBACK_RESULT status=failed reason=unexpected_ref_or_sha')
+
+          failures = sum(not compare_asset(expected_commit, path) for path in ASSET_PATHS)
+          status = 'failed' if failures else 'passed'
+          print(f'PAGES_READBACK_RESULT status={status} assets={len(ASSET_PATHS)} failures={failures}')
+          raise SystemExit(1 if failures else 0)
+          PY

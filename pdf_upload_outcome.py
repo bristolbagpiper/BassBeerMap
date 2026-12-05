@@ -374,15 +374,19 @@ def format_outcome(outcome, new_questions, previous_questions):
     if status in ('published', 'already_live'):
         if previous_questions:
             holds = sum(key.startswith(PDF_REVIEW_PREFIXES) for key in previous_questions)
-            lines.extend(['', f'{len(previous_questions)} outstanding questions are already in the review queue'
+            lines.extend(['', f'{len(previous_questions)} outstanding questions were previously recorded'
                           + (f', including {holds} held PDF disputes.' if holds else '.')])
             if status == 'already_live':
                 for key, item in sorted(previous_questions.items()):
                     if key.startswith(PDF_REVIEW_PREFIXES):
                         lines.append('- ' + held_summary(item))
-        if new_questions or previous_questions:
-            lines.append('Review queue: https://github.com/bristolbagpiper/BassBeerMap/issues/5')
-        else:
+        routed = {key: item for key, item in {**new_questions, **previous_questions}.items() if item.get('case_url')}
+        if routed:
+            lines.extend(['', 'Dedicated venue cases:'])
+            for key, item in sorted(routed.items()):
+                name = item.get('pub_name') or item['observation']['pub_name']
+                lines.append(f"- {line(name)}: {item['case_url']}")
+        if not (new_questions or previous_questions):
             lines.extend(['', 'There are no outstanding owner decisions.'])
 
     source_label = 'Repository PDF submission' if outcome.get('kind') == 'push' else 'National Bass Directory on WordPress'
@@ -455,7 +459,7 @@ def owner_report(commit):
         return {}
 
 
-def finalize(run, store, *, opener=urllib.request.urlopen, smtp_factory=None):
+def finalize(run, store, *, opener=urllib.request.urlopen, smtp_factory=None, case_api=None):
     from notify_location_review import notify
 
     if not run.data.get('failure'):
@@ -482,8 +486,17 @@ def finalize(run, store, *, opener=urllib.request.urlopen, smtp_factory=None):
             outcome['origin_url'] = f'https://github.com/{repo}/actions/runs/{origin}'
     commit = (outcome.get('pages', {}).get('commit')
               or outcome.get('baseline_commit') or outcome.get('baseline_ref') or 'HEAD')
+    if case_api and outcome['status'] in ('published', 'already_live'):
+        # ImportRun.outcome already binds the successful Pages readback to this commit.
+        from venue_review_cases import cases_at_revision, sync_cases
+        report, cases = cases_at_revision(commit)
+        report['case_urls'] = sync_cases(case_api, cases, commit)
+    else:
+        report = owner_report(commit)
+        if case_api:
+            report['preserve_case_index'] = True
     kwargs = {'smtp_factory': smtp_factory} if smtp_factory is not None else {}
-    notify(owner_report(commit), Path('location-alert-state.json'), state_store=store,
+    notify(report, Path('location-alert-state.json'), state_store=store,
            environ=run.env, upload_outcome=outcome, **kwargs)
     print(f"Owner PDF outcome: {outcome['status']}.")
     return outcome
@@ -560,8 +573,9 @@ def main():
         if not result['feedback_endpoint_configured']:
             print('::warning::The public feedback endpoint configuration could not be verified.')
     else:
+        from venue_review_cases import VenueIssues
         store = GitHubIssueStateStore(run.env['GITHUB_REPOSITORY'], run.env['GH_TOKEN'])
-        finalize(run, store)
+        finalize(run, store, case_api=VenueIssues.from_env(run.env))
 
 
 if __name__ == '__main__':

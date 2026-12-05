@@ -27,6 +27,8 @@ on:
       - '.github/workflows/location-alerts.yml'
       - 'notify_location_review.py'
       - 'location_review.py'
+      - 'venue_review_cases.py'
+      - 'venue_postcode_review.py'
       - 'directory-release.json'
 
 permissions:
@@ -44,7 +46,12 @@ jobs:
   notify:
     # Rejected imports already open their own durable issue. Do not turn them
     # into a location email retry loop or mix failure diagnostics into questions.
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'issue_comment' &&
+        github.event.workflow_run.head_repository.id == github.event.repository.id))
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -60,12 +67,9 @@ jobs:
       - name: Write the current owner review queue
         run: |
           python - <<'PY'
-          from pathlib import Path
           from directory_release import read_json, write_json
-          from location_review import format_report
           report = read_json('location-review.json')
           write_json('notification-report.json', report)
-          Path('location-review-report.md').write_text(format_report(report), encoding='utf-8')
           PY
       - name: Email changed owner questions
         id: email
@@ -82,7 +86,7 @@ jobs:
           PUBLICATION_COMMIT: ${{ inputs.publication_commit }}
           PREVIOUS_COMMIT: ${{ inputs.previous_commit }}
           PUBLISHED_ON: ${{ inputs.published_on }}
-        run: python notify_location_review.py --report notification-report.json --state-seed location-alert-state.json --resolution "$UNCERTAIN_RESOLUTION"
+        run: python notify_location_review.py --report notification-report.json --state-seed location-alert-state.json --resolution "$UNCERTAIN_RESOLUTION" --index-output location-review-report.md
       - name: Upload review report
         if: always()
         uses: actions/upload-artifact@v4

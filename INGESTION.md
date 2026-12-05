@@ -99,7 +99,7 @@ evidence. Row-count, country, freshness and coordinate gates still apply.
 
 The owner receives a separate email for each distinct set of conflicting values.
 The email gives the numbered observations and the current recommendation. To
-resolve the conflict, open a pull request adding an entry to `pdf_duplicate_reviews`
+resolve the conflict, the repository owner adds an entry to `pdf_duplicate_reviews`
 in `ingestion-decisions.json` under the venue key from the email. Copy the complete
 `observations` array in the same order, including identical copies, and set
 `publish_observation` to the chosen row's one-based number. Add `checked_at`
@@ -108,11 +108,10 @@ decision to the existing `venue_id`. The approved row must be present in the exa
 observation set. A different source set is evaluated again against the current
 published listing. The older `duplicate_resolutions` records remain historical.
 
-After the change merges through protected review, use **Update CSV From PDF** with
+After the reviewed input is on main through the owner's checked maintenance route, use **Update CSV From PDF** with
 `allow_reindex` to apply the decision while the same PDF is current. A corrected
 upstream PDF with a single row can resolve naturally through the next normal import.
-Issue #5 tracks delivery reservations and acknowledgements. Email replies and issue
-comments do not apply PDF decisions.
+Issue #5 tracks delivery reservations and acknowledgements.
 
 ### Review a held PDF postcode
 
@@ -121,12 +120,43 @@ published venue key and the separately documented reference postcode. The map
 keeps the published listing and pin while the owner review displays all three
 values. A hold does not register the incoming postcode as an identity alias.
 
-Verify the full postal address for the existing premises. If the evidence
-confirms the incoming postcode, submit a pull request replacing the hold with
-an `identity_aliases` decision, linking the evidence and recording the reference
-postcode. Once merged, run **Update CSV From PDF** with `allow_reindex` while the
-same PDF is current. If the confirmed address differs from the incoming PDF,
-keep the hold in place while requesting correction from the directory.
+The repository owner (`bristolbagpiper`) owns both the decision and its manual
+apply. In the dedicated postcode issue, use the displayed
+`/review-venue <evidence-code> postcode <incoming|source-correction> <HTTPS evidence URL> <full confirmed address>`.
+The acknowledgement names the next action and preserves the evidence on the
+ticket. Check an official venue address or other named-premises record with the
+street and full postcode. If the evidence is inconclusive, record a hold on the
+same issue and keep the current listing and pin.
+
+For an incoming postcode confirmed at the same premises:
+
+1. Confirm the hold, source PDF bytes, current venue ID and saved pin still
+   match the case on current main. Record the checked revision and link to the
+   owner decision. Seek a refreshed decision if the material evidence changed.
+2. In an isolated checkout, remove that exact entry under `pdf_postcode_holds`
+   in `ingestion-decisions.json`. Add `identity_aliases` under the incoming venue
+   key from the acknowledgement. Use its published key for `previous_key` and
+   the verified incoming postcode for `reference_postcode`. Record
+   `checked_at` (YYYY-MM-DD), `reviewed_by`, `source_url` and `reason` with the
+   full address and case comment URL.
+3. Extract the exact current PDF with `convert_pdf_to_csv.py`, stage with
+   `ingest_directory.py <extracted-csv> --staging candidate-release --source-pdf latest-bass-directory.pdf --offline`,
+   and validate with `validate_directory_release.py --root candidate-release --previous . --check-pdf`.
+   Compare the listing ID, full postcode, saved and displayed point, and
+   review dispositions with the baseline. Keep the saved coordinate and its
+   existing evidence. If the new listing key needs a fresh premises assessment,
+   record that on the venue case. Stop if the candidate moves the pin or changes
+   another venue unexpectedly.
+4. Apply only the checked decision-file change through the owner's authorized
+   main-branch maintenance route, then run **Update CSV From PDF** with
+   `allow_reindex` while the same PDF is still current. Before closing the case,
+   record the verified public release, same venue ID, corrected listing and
+   unchanged pin in the issue.
+
+For `source-correction`, the owner requests a corrected source row from the
+National Bass Directory, records the handoff on the case and keeps the current
+hold. When the corrected PDF arrives, check that import and the public listing
+and pin before closing the issue.
 
 For a reviewed name or locality change at the same postcode, an identity alias
 can explicitly preserve the previous premises review. `search_aliases` keeps
@@ -277,7 +307,7 @@ be dispatched manually. An unchanged PDF check dispatches it when PDF disputes
 need review or a same-source publication changes the review queue.
 Rejected imports keep their separate `BassBeerMap update
 rejected` issue and do not enter the location-email loop. The notification run
-updates issue #5 with the current location review queue. PDF publication emails
+updates issue #5 as an index and receipt ledger, preserving its issue state. PDF publication emails
 include outstanding location and PDF decisions. Between publications the
 location workflow emails newly changed owner questions. Source outages, map-health and
 Google diagnostics, old history and cleared decisions do not create email
@@ -285,7 +315,7 @@ questions. A changed venue is sent by itself; unrelated venue changes do not
 repeat already acknowledged questions. Clearing a decision prunes its email
 acknowledgement so a future recurrence can be sent again.
 
-Issue #5 holds the current review queue and the notification receipt marker. The
+Issue #5 holds the case links and the notification receipt marker. The
 committed `location-alert-state.json` is only a bootstrap seed for historical
 SMTP receipts; ongoing acknowledgements do not write to protected `main`. Each
 changed question is reserved on issue #5 before SMTP is attempted. Known
@@ -334,14 +364,21 @@ Existing pins stay in place. A newly discovered named CAMRA point is a reference
 location until the premises are identified.
 
 For an exception, the repository owner checks the candidate's named address and
-map, then posts the report's `/verify-location <venue-id> <CAMRA-url>` command in
-issue #5. Several commands can be submitted together, one per venue per line.
-`Apply reviewed location` accepts only commands from the human repository owner.
+map, then posts the evidence-coded command from the venue's dedicated issue.
+`Apply reviewed location` accepts one decision from the verified human repository owner.
 It fetches fresh structured source evidence, rejects unrelated/distant/changed
 candidates and verified relocations, stages the correction, validates all assets,
 runs browser tests and publishes the reviewed location. It records the approval
 comment, actor, source, date and previous pin against the same permanent venue ID.
 Later source disagreements quarantine the location again and trigger an alert.
+
+The first sync adopts open issues with an exact venue marker from the repository
+owner or GitHub Actions, retaining their original text and comments. Evidence
+refreshes update the case in place. The SMTP ledger continues to use the
+existing question and upload receipts. Closed cases and their comments remain
+available in GitHub history.
+An owner can reopen a retained closed case if its evidence still needs a
+decision. Changed evidence can open a successor while preserving the old case.
 
 This is a human address/map review, not a colour-change button. A pub more than
 6 km from the listed area or a relocation of an already precise pin requires a

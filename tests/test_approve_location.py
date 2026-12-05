@@ -1,7 +1,7 @@
 import unittest
 
 from approve_location import (
-    approved_commands,
+    parse_location_commands,
     extract_camra_heading,
     manual_name_matches,
     validate_google_place,
@@ -23,16 +23,6 @@ PLACE_URL = (
 )
 ROW = {"pub_name": "Black Cat Bar", "place_name": "Liverpool: Central", "postcode": "L1 4JN"}
 CENTRE = {"lat": 53.4022, "lng": -2.98134}
-
-
-def event(body, login="bristolbagpiper", user_type="User", issue=5):
-    return {
-        "comment": {
-            "user": {"login": login, "type": user_type},
-            "body": body,
-        },
-        "issue": {"number": issue},
-    }
 
 
 class ApprovalCommandTests(unittest.TestCase):
@@ -302,7 +292,7 @@ class ApprovalCommandTests(unittest.TestCase):
             f'/verify-location {VENUE_ID} google 53.4016502 -2.9796419 '
             f'{PLACE_URL} "Black Cat Parr Street" "25 Parr St, Liverpool L1 4JN"'
         )
-        result = approved_commands(event(command), "bristolbagpiper")
+        result = parse_location_commands(command)
         self.assertEqual(result, [{
             "kind": "google",
             "venue_id": VENUE_ID,
@@ -342,17 +332,8 @@ class ApprovalCommandTests(unittest.TestCase):
 
     def test_existing_camra_command_remains_supported(self):
         url = "https://camra.org.uk/pubs/173888"
-        result = approved_commands(
-            event(f"/verify-location {VENUE_ID} {url}"), "bristolbagpiper"
-        )
+        result = parse_location_commands(f"/verify-location {VENUE_ID} {url}")
         self.assertEqual(result, [{"kind": "camra", "venue_id": VENUE_ID, "url": url}])
-
-    def test_only_repository_owner_can_submit(self):
-        with self.assertRaisesRegex(ValueError, "Only the repository owner"):
-            approved_commands(
-                event(f"/verify-location {VENUE_ID} https://camra.org.uk/pubs/173888", login="someone-else"),
-                "bristolbagpiper",
-            )
 
     def test_google_place_requires_matching_marker_coordinates_and_full_postcode(self):
         command = {
@@ -538,7 +519,7 @@ class ApprovalCommandTests(unittest.TestCase):
             '"5 Chevin Rd, Milford, Belper DE56 0QH" '
             'camra https://camra.org.uk/pubs/milford-social-club-milford-113188'
         )
-        result = approved_commands(event(command), "bristolbagpiper")
+        result = parse_location_commands(command)
         self.assertEqual(
             result[0]["corroborating_source_url"],
             "https://camra.org.uk/pubs/milford-social-club-milford-113188",

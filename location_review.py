@@ -454,6 +454,8 @@ def notification_items(report):
         if not record.get('active') or not record.get('manual_action_required', False):
             continue
         category = record.get('review_category', 'location_check')
+        if category == 'source_warning':
+            continue
         if category == 'trading_check':
             question = f"Can you confirm the current trading/Bass status for {record.get('pub_name', 'this venue')}?"
         elif category == 'identity_check':
@@ -518,10 +520,10 @@ def format_pdf_duplicate_review(item):
             lines.append('Other published listing held at the same verified pin: ' + json.dumps(listing, ensure_ascii=False, sort_keys=True))
     else:
         lines += ['', 'Recommendation: keep this venue off the map until the evidence supports a choice.']
-    lines += ['', 'To decide, open a pull request adding the observations above under this key in',
+    lines += ['', 'The repository owner records the exact observations above under this key in',
               f"pdf_duplicate_reviews in ingestion-decisions.json: {item['venue_key']}",
               'Set publish_observation to the chosen row number and record checked_at, reviewed_by, reason and source_url.',
-              'After the pull request merges, run Update CSV From PDF with allow_reindex if the same PDF is still current.', '',
+              'After checked promotion of the reviewed input, run Update CSV From PDF with allow_reindex if the same PDF is still current.', '',
               'Decision instructions: https://github.com/bristolbagpiper/BassBeerMap/blob/main/INGESTION.md#review-an-identity-or-duplicate-conflict',
               'Decision file: https://github.com/bristolbagpiper/BassBeerMap/blob/main/ingestion-decisions.json',
               'Reindex workflow: https://github.com/bristolbagpiper/BassBeerMap/actions/workflows/update-csv-from-pdf.yml']
@@ -537,9 +539,9 @@ def format_pdf_postcode_review(item):
         f"Incoming PDF postcode: {row['postcode']} ({item['source_url']})",
         f"Competing reference: {item['reference_postcode']} ({item['reference_source_url']})", '',
         'Recommendation: keep the published listing and pin while the address is checked.',
-        'Record the evidence in a pull request. If it confirms the incoming PDF postcode, add a reviewed',
-        'identity alias in ingestion-decisions.json, replacing any recorded hold, and reindex after merge.',
-        'If the confirmed postcode differs from the incoming PDF, keep the listing held and request a source correction.', '',
+        *([f"Owner case: {item['case_url']}"] if item.get('case_url') else []),
+        'Follow the evidence and decision instructions in the venue case. Keep the hold if the evidence is inconclusive. '
+        'If the confirmed postcode differs from the incoming PDF, request a source correction.', '',
         'Decision instructions: https://github.com/bristolbagpiper/BassBeerMap/blob/main/INGESTION.md#review-a-held-pdf-postcode',
     ])
 
@@ -555,8 +557,8 @@ def format_pdf_identity_review(item):
         if candidate['reference_postcode']:
             lines.append(f"Competing address reference: {candidate['reference_postcode']} ({candidate['reference_source_url']})")
     lines += ['', 'Recommendation: keep the last published listing and pin for each published match while the identity is checked.',
-              'Check the named premises and full address. For a verified identity link, open a pull request adding a',
-              'reviewed identity alias to ingestion-decisions.json. After merge, reindex if the PDF is still current.',
+              'Check the named premises and full address. The repository owner records a verified identity link as a',
+              'reviewed identity alias in ingestion-decisions.json and reindexes the current PDF after checked promotion.',
               'If the source combines or confuses separate premises, request a corrected directory.', '',
               'Decision instructions: https://github.com/bristolbagpiper/BassBeerMap/blob/main/INGESTION.md#review-an-identity-or-duplicate-conflict']
     return '\n'.join(lines)
@@ -564,16 +566,33 @@ def format_pdf_identity_review(item):
 
 def format_notification(items):
     """Render only newly changed owner questions; omit diagnostics and history."""
-    lines = ['These changed items need an owner decision. Reply in the coordinate review issue after checking the current evidence.', '']
+    lines = ['These changed items need an owner decision. Check the current evidence for each venue.', '']
     ordered = sorted(items.items(), key=lambda pair: (pair[1].get('pub_name', '').casefold(), pair[0]))
-    for key, item in ordered[:8]:
+    for key, item in ordered:
         location = ' — '.join(part for part in (item.get('place_name'), item.get('postcode')) if part)
         title = item.get('pub_name') or key
         lines += [f"## {title}" + (f" — {location}" if location else ''), '',
-                  'Question: ' + item['question'], '', item['context'], '']
-    if len(ordered) > 8:
-        lines += [f'{len(ordered) - 8} further changed questions are in the review queue and the workflow report.', '']
-    lines.append('Review queue: https://github.com/bristolbagpiper/BassBeerMap/issues/5')
+                  'Question: ' + item['question'], '', item['context']]
+        if item.get('case_url'):
+            lines.append('Owner case: ' + item['case_url'])
+        lines.append('')
+    return '\n'.join(lines)
+
+
+def format_case_index(report):
+    """The legacy issue holds links and delivery receipts."""
+    items = notification_items(report)
+    routes = report['case_urls']
+    lines = ['## Venue case index', '',
+             'Owner decisions are recorded in the individual venue issues.', '']
+    for key, url in sorted(routes.items(), key=lambda pair: pair[1]):
+        item = items[key]
+        name = item.get('pub_name') or item['observation']['pub_name']
+        lines.append(f'- {name} {url}')
+    if not routes:
+        lines.append('No individual venue cases for this release.')
+    lines += ['', 'Other PDF decisions and source diagnostics are recorded in the workflow artifacts.',
+              'Review history https://github.com/bristolbagpiper/BassBeerMap/blob/main/location-review.json']
     return '\n'.join(lines)
 
 
@@ -585,12 +604,21 @@ def format_report(report, include_google_source_details=False):
                 if record.get('active') and record.get('review_category', classify_review(record)['review_category']) == 'source_warning']
     information = [(identifier, record) for identifier, record in records.items()
                    if not record.get('active')]
+    routes = report.get('case_urls', {})
     action_count = report.get('actionable_count', len(actions))
     lines = [f"Unverified map locations: {report.get('unverified_count', 0)}",
              f"All active location reviews: {report.get('active_count', len(actions) + len(warnings))}",
              f"Action required: {action_count}",
              f"Source warnings — no pin check requested: {report.get('source_warning_count', len(warnings))}", '',
              'Brown pins remain approximate until independently verified.', '']
+    if routes:
+        items = notification_items(report)
+        lines += ['## Dedicated venue cases', '']
+        for key, url in sorted(routes.items(), key=lambda pair: pair[1]):
+            item = items[key]
+            name = item.get('pub_name') or item['observation']['pub_name']
+            lines.append(f"- {name}: {url}")
+        lines.append('')
     if 'health_issues' in report:
         lines += [f"Active map health checks: {len(report['health_issues'])}",
                   *[f'- {issue}' for issue in report['health_issues']]]
@@ -631,11 +659,16 @@ def format_report(report, include_google_source_details=False):
     if report.get('pdf_identity_reviews'):
         lines += ['## PDF identities requiring owner review', '']
         for review in report['pdf_identity_reviews'].values():
-            lines += [format_pdf_identity_review(review), '']
+            postcode = identity_postcode_review(review)
+            if postcode:
+                key, item = postcode
+                lines += [format_pdf_postcode_review(dict(item, case_url=routes.get(key))), '']
+            else:
+                lines += [format_pdf_identity_review(review), '']
     if report.get('pdf_postcode_reviews'):
         lines += ['## PDF postcodes requiring owner review', '']
-        for review in report['pdf_postcode_reviews'].values():
-            lines += [format_pdf_postcode_review(review), '']
+        for key, review in report['pdf_postcode_reviews'].items():
+            lines += [format_pdf_postcode_review(dict(review, case_url=routes.get(postcode_review_key(key, review)))), '']
     if report.get('pdf_duplicate_reviews'):
         lines += ['## PDF duplicate decisions', '']
         for key, review in sorted(report['pdf_duplicate_reviews'].items()):
@@ -645,6 +678,8 @@ def format_report(report, include_google_source_details=False):
                       f"ID: {identifier} | First seen: {record['first_seen']} | Last checked: {record.get('last_checked') or 'not checked'}",
                       *[f"- {reason}" for reason in record['reasons']]])
         lines.append(f"- Next action: {record.get('next_action', classify_review(record)['next_action'])}")
+        if url := routes.get('venue:' + identifier):
+            lines.append('- Owner case: ' + url)
         if record.get('manual_review_request'):
             lines.append('- Manual comparison source: ' + record['manual_review_request']['source_url'])
         if conflict := record.get('google_conflict'):
@@ -662,11 +697,10 @@ def format_report(report, include_google_source_details=False):
         if research and record['unverified']:
             lines.append(f"- Independent CAMRA research: {research.get('status')}; checked {research.get('checked_at', 'unknown')}")
         if proposals and record['unverified']:
-            lines.append('Candidates only: check the named address and map before approving. Post comments as the repository owner in issue #5.')
+            lines.append('Candidates require a named address and map check. Use the decision commands in the venue case.')
             for proposal in proposals:
                 lines.extend([f"- Candidate: {proposal['name']} — {proposal['address']}, {proposal.get('town', '')} ({proposal['postcode']})",
-                              f"  Source: {proposal['url']}",
-                              f"  Approval command: /verify-location {identifier} {proposal['url']}"])
+                              f"  Source: {proposal['url']}"])
         if research.get('coverage', {}).get('complete') is False:
             lines.append('- CAMRA discovery returned incomplete results; absence of a candidate is inconclusive.')
         if research.get('status') == 'unavailable':
@@ -681,8 +715,7 @@ def format_report(report, include_google_source_details=False):
     lines += ['## Information', '']
     lines += [f'{len(information)} resolved or confirmed historical records: no pin check requested.',
               'Full source differences and history are available in the linked audit; they are not a manual task list.', '']
-    lines += ['Review queue: https://github.com/bristolbagpiper/BassBeerMap/issues/5',
-              'Full history: https://github.com/bristolbagpiper/BassBeerMap/blob/main/location-review.json',
+    lines += ['Full history: https://github.com/bristolbagpiper/BassBeerMap/blob/main/location-review.json',
               'Full independent audit: https://github.com/bristolbagpiper/BassBeerMap/blob/main/audit/full-location-audit.md']
     return '\n'.join(lines)
 

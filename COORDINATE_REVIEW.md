@@ -8,12 +8,25 @@ explains what source agreement can establish.
 
 ## Current review path
 
-Use `location-review.json` and issue #5 to identify a disputed or approximate
-pin. Research proposals are candidates, not approved coordinates. Check the
-named venue, address and map; the human repository owner can submit the
-recorded `/verify-location` command for an eligible unverified location.
-Approval stages a complete release, records provenance against the existing ID,
+Use the dedicated venue issue linked in the notification or the legacy index
+on issue #5. Check the named venue, address and map against the evidence on the
+case. The human repository owner can submit one `/verify-location` command from
+that case. Its evidence code binds the decision to the venue, saved point and
+material review evidence on a verified release. An edited comment or a command
+from another issue cannot authorize a change. Use `/review-venue … hold …`
+when the evidence is inconclusive.
+
+CAMRA approvals require a fresh named-place check. Google approvals require the
+named place URL, its exact marker coordinates and the full address, including
+postcode. To confirm a saved coordinate, use the case's retain command and a
+recorded CAMRA source that corroborates that point. The workflow stages a
+complete release, records the approval comment against the existing venue ID,
 and runs validation and browser checks before publication.
+
+Check the result on the live map and record the published point and release link
+in the venue issue before closing it. Keep an address or trading question open
+if the pin decision leaves it unresolved. Source warnings appear in the audit.
+They do not create venue cases.
 
 A rename, locality label or postcode change must retain its reviewed identity.
 When an incoming row could replace a prior venue, add a fact-scoped reviewed

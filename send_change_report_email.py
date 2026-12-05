@@ -147,13 +147,18 @@ def format_publication(report, items=None, *, include_empty_questions=True, summ
     if actionable:
         lines.extend(["", "Outstanding owner decisions:"])
         for _, item in sorted(actionable.items(), key=lambda pair: (pair[1].get("pub_name", "").casefold(), pair[0])):
-            lines.append(f"- {listing_label(item)}: {item.get('question', 'Please review this listing.')}")
+            listing = item.get('observation', item)
+            default_question = ('Verify the held PDF postcode.' if 'published_postcode' in item
+                                else 'Please review this listing.')
+            lines.append(f"- {listing_label(listing)}: {item.get('question', default_question)}")
             context = item.get("context")
             if context:
                 context = context.split(" Google address:", 1)[0]
                 context = re.sub(r"https?://\S+", "", context).strip()
                 if context:
                     lines.append(f"  {context}")
+            if item.get("case_url"):
+                lines.append(f"  Owner case: {item['case_url']}")
     elif include_empty_questions:
         lines.extend(["", "There are no outstanding owner decisions."])
 

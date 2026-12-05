@@ -12,7 +12,12 @@ permissions:
 
 jobs:
   approve:
-    if: github.event.issue.number == 5 && github.event.comment.user.login == github.repository_owner && github.event.comment.user.type == 'User' && startsWith(github.event.comment.body, '/verify-location ')
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.issue.number != 5 &&
+      !github.event.issue.pull_request && github.event.issue.state == 'open' &&
+      github.event.comment.user.login == github.repository_owner && github.event.comment.user.type == 'User' &&
+      (startsWith(github.event.comment.body, '/verify-location ') ||
+       startsWith(github.event.comment.body, '/review-venue '))
     concurrency:
       group: directory-data
       queue: max
@@ -23,20 +28,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - run: pip install -r requirements.txt
-      - run: python -m unittest tests.test_approve_location -v
+        if: startsWith(github.event.comment.body, '/verify-location ')
       - name: Validate evidence and stage the owner-reviewed location
+        id: decision
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python approve_location.py
+      - run: python -m unittest tests.test_approve_location -v
+        if: steps.decision.outputs.state == 'staged'
       - name: Test the candidate map before publication
+        if: steps.decision.outputs.state == 'staged'
         env:
           RUN_BROWSER_TESTS: '1'
           DIRECTORY_TEST_ROOT: candidate-approval
         run: python -m unittest discover -s tests -p test_frontend_smoke.py -v
       - name: Publish the validated review
         id: publication
+        if: steps.decision.outputs.state == 'staged'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -75,7 +88,7 @@ jobs:
             if (existing) await github.rest.issues.update({...context.repo, issue_number: existing.number, body});
             else await github.rest.issues.create({...context.repo, title, body});
       - name: Close recovered Pages deployment failures
-        if: steps.pages_release.outcome == 'success'
+        if: steps.publication.outputs.state == 'published' && steps.pages_release.outcome == 'success'
         uses: actions/github-script@v7
         with:
           script: |
@@ -83,17 +96,23 @@ jobs:
             for (const issue of issues.filter(i => i.title === 'BassBeerMap Pages deployment failed')) {
               await github.rest.issues.update({...context.repo, issue_number: issue.number, state: 'closed', state_reason: 'completed'});
             }
-      - name: Report approval result in the review issue
-        if: always()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const published = '${{ steps.publication.outputs.state }}' === 'published';
-            const pagesFailed = '${{ steps.pages_release.outcome }}' === 'failure';
-            const result = pagesFailed ? `The reviewed location was committed to main, but Pages deployment/readback failed for ${{ steps.publication.outputs.commit }}; inspect the workflow run and deployment issue.` : '${{ job.status }}' === 'success' ? 'Approved location published after fresh evidence checks and browser tests.' : published ? 'The repository correction was committed, but the release workflow failed after publication. Inspect the workflow run.' : 'Approval rejected before publication; the existing published map was retained. Inspect the failed step for the reason.';
-            await github.rest.issues.createComment({...context.repo, issue_number:5, body:`${result}\n\nRun: https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`});
+      - name: Report approval result in the venue case
+        if: always() && !cancelled() && steps.decision.outputs.state == 'staged'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLICATION_STATE: ${{ steps.publication.outputs.state }}
+          PAGES_OUTCOME: ${{ steps.pages_release.outcome }}
+        run: |
+          result=failed
+          if [ "$PUBLICATION_STATE" = published ]; then
+            result=unconfirmed
+            if [ "$PAGES_OUTCOME" = success ]; then result=published; fi
+          elif [ "$PUBLICATION_STATE" = unchanged ]; then
+            result=unchanged
+          fi
+          python approve_location.py --result "$result"
       - name: Retain approval evidence
-        if: always()
+        if: always() && steps.decision.outputs.state == 'staged'
         uses: actions/upload-artifact@v4
         with:
           name: location-approval

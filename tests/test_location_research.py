@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from approve_location import approve, approved_commands
+from approve_location import approve, parse_location_commands
 from directory_release import permanent_id, read_json, reconcile, venue_key, write_release
 from research_locations import candidate_score, research
 from coordinate_sources import camra_reference
@@ -24,9 +24,8 @@ class ResearchAndApprovalTests(unittest.TestCase):
         write_release(self.root, [self.listing], self.registry, {}, {'BS1 1AA': {'lat': 51.45, 'lng': -2.59}})
         (self.root / 'latest-bass-directory.pdf').write_bytes(b'test source')
         self.url = 'https://camra.org.uk/pubs/example-inn-123'
-        self.event = {'issue': {'number': 5}, 'comment': {'id': 123, 'user': {'login': 'owner', 'type': 'User'},
-                                                       'body': f'/verify-location {self.identifier} {self.url}',
-                                                       'html_url': 'https://github.com/example/repo/issues/5#issuecomment-123'}}
+        self.command = f'/verify-location {self.identifier} {self.url}'
+        self.comment = {'id': 123, 'html_url': 'https://github.com/owner/repo/issues/21#issuecomment-123'}
         self.source = dict(lat=51.45, lng=-2.59, name='Example Inn, Bristol', postcode='BS1 1AA', address='1 High Street')
 
     def test_targeted_research_preserves_existing_reference_coordinates(self):
@@ -40,29 +39,21 @@ class ResearchAndApprovalTests(unittest.TestCase):
         self.assertEqual(read_json(self.stage / 'venue-registry.json')['venues'][self.identifier]['verified_pin'], ref)
         resolve.assert_not_called()
 
-    def test_only_owner_human_commands_are_accepted(self):
-        self.assertEqual(approved_commands(self.event, 'owner'), [{'kind': 'camra', 'venue_id': self.identifier, 'url': self.url}])
-        for field, value in [('login', 'outsider'), ('type', 'Bot')]:
-            event = copy.deepcopy(self.event)
-            event['comment']['user'][field] = value
-            with self.assertRaises(ValueError):
-                approved_commands(event, 'owner')
+    def stage_approval(self):
+        approve(self.root, self.stage, parse_location_commands(self.command), self.comment, 'owner')
 
     def test_host_injection_and_duplicate_venue_commands_are_rejected(self):
-        for body in [self.event['comment']['body'].replace('camra.org.uk', 'evil.test'),
-                     self.event['comment']['body'] + '\n' + self.event['comment']['body'],
-                     self.event['comment']['body'] + '; echo unsafe']:
-            event = copy.deepcopy(self.event)
-            event['comment']['body'] = body
+        for body in [self.command.replace('camra.org.uk', 'evil.test'),
+                     self.command + '\n' + self.command, self.command + '; echo unsafe']:
             with self.assertRaises(ValueError):
-                approved_commands(event, 'owner')
+                parse_location_commands(body)
 
     def test_approval_stages_fresh_evidence_and_retains_permanent_id(self):
         before = (self.root / 'venue-registry.json').read_bytes()
         with patch('approve_location.fetch_text'), patch('approve_location.parse_camra', return_value=self.source):
-            approve(self.root, self.stage, self.event, 'owner')
+            self.stage_approval()
         entry = read_json(self.stage / 'venue-registry.json')['venues'][self.identifier]
-        self.assertEqual(entry['verified_pin']['evidence'][0]['review_url'], self.event['comment']['html_url'])
+        self.assertEqual(entry['verified_pin']['evidence'][0]['review_url'], self.comment['html_url'])
         self.assertEqual(read_json(self.stage / 'location-review.json')['unverified_count'], 0)
         self.assertEqual((self.root / 'venue-registry.json').read_bytes(), before)
 
@@ -70,13 +61,13 @@ class ResearchAndApprovalTests(unittest.TestCase):
         for source in [dict(self.source, name='Unrelated Hotel, Bristol'), dict(self.source, lat=52.0)]:
             with patch('approve_location.fetch_text'), patch('approve_location.parse_camra', return_value=source):
                 with self.assertRaises(ValueError):
-                    approve(self.root, self.stage, self.event, 'owner')
+                    self.stage_approval()
         self.assertFalse((self.stage / 'directory-release.json').exists())
 
     def test_reviewed_postcode_correction_is_remembered_for_the_next_pdf(self):
         source = dict(self.source, postcode='BS1 1AB')
         with patch('approve_location.fetch_text'), patch('approve_location.parse_camra', return_value=source):
-            approve(self.root, self.stage, self.event, 'owner')
+            self.stage_approval()
         corrected = dict(self.listing, postcode='BS1 1AB')
         rows, registry, report = reconcile([corrected], read_json(self.stage / 'venue-registry.json'), {})
         self.assertEqual(report['errors'], [])
@@ -88,14 +79,14 @@ class ResearchAndApprovalTests(unittest.TestCase):
         self.registry['venues'][self.identifier]['location_research'] = {'proposals': [dict(source, url=self.url)]}
         write_release(self.root, [self.listing], self.registry, {}, {'BS1 1AA': {'lat': 51.45, 'lng': -2.59}})
         with patch('approve_location.fetch_text'), patch('approve_location.parse_camra', return_value=source):
-            approve(self.root, self.stage, self.event, 'owner')
+            self.stage_approval()
         self.assertEqual(read_json(self.stage / 'location-review.json')['unverified_count'], 0)
 
     def test_owner_can_approve_camra_with_matching_locality_but_no_street_address(self):
         source = dict(self.source, name='Example Inn at Bristol, Bristol - Local Pub',
                       address='', locality='Bristol')
         with patch('approve_location.fetch_text'), patch('approve_location.parse_camra', return_value=source):
-            approve(self.root, self.stage, self.event, 'owner')
+            self.stage_approval()
         entry = read_json(self.stage / 'venue-registry.json')['venues'][self.identifier]
         evidence = entry['verified_pin']['evidence'][0]
         self.assertEqual(evidence['reference_address'], '')
@@ -108,7 +99,7 @@ class ResearchAndApprovalTests(unittest.TestCase):
         write_release(self.root, [self.listing], self.registry, {}, {'BS1 1AA': {'lat': 51.45, 'lng': -2.59}})
         with patch('approve_location.fetch_text'), patch('approve_location.parse_camra', return_value=dict(self.source, lat=51.451)):
             with self.assertRaisesRegex(ValueError, 'changed since research'):
-                approve(self.root, self.stage, self.event, 'owner')
+                self.stage_approval()
         self.assertFalse((self.stage / 'directory-release.json').exists())
 
     def test_fsa_outage_does_not_prevent_independent_candidate_research(self):

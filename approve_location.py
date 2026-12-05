@@ -17,6 +17,7 @@ from directory_release import (
     distance_metres, point_valid, read_json, read_rows, validate_release,
     venue_key, write_json, write_release,
 )
+from owner_location_review import listing_snapshot, pending_building_review, source_identity_title
 
 
 VENUE_ID = r"v-[0-9a-f-]{36}"
@@ -44,12 +45,9 @@ MANUAL_CHECK_FIELDS = [
 ]
 
 
-def approved_commands(event, owner):
-    comment = event.get("comment", {})
-    user = comment.get("user", {})
-    if user.get("login") != owner or user.get("type") != "User" or event.get("issue", {}).get("number") != 5:
-        raise ValueError("Only the repository owner can approve locations in the coordinate review issue")
-    lines = comment.get("body", "").strip().splitlines()
+def parse_location_commands(text):
+    """Parse existing location evidence syntax after case authorization."""
+    lines = text.strip().splitlines()
     commands = []
     for line in lines:
         line = line.strip()
@@ -445,11 +443,11 @@ def stage_manual_checks(root, staging, reviews):
             "corroborating_source_url": review.get("corroborating_source_url", ""),
             "checked_at": review["checked_at"],
             "review_note": (
-                "Repository owner confirmed the named-place marker and full address in issue #5; "
+                f"Repository owner confirmed the named-place marker and full address in {review['review_url']}. "
                 "CAMRA corroborated the primary name, documented alias or co-located venue label, "
                 "postcode, and nearby point."
                 if review.get("corroborating_source_url")
-                else "Repository owner confirmed the named-place marker and full address in issue #5."
+                else f"Repository owner confirmed the named-place marker and full address in {review['review_url']}."
             ),
         }
         existing = next((index for index, row in enumerate(rows) if row.get("venue_key") == key), None)
@@ -493,8 +491,7 @@ def stage_manual_checks(root, staging, reviews):
         writer.writerows(rows)
 
 
-def approve(root, staging, event, owner, google=False):
-    commands = approved_commands(event, owner)
+def approve(root, staging, commands, comment, owner, google=False):
     root, staging = Path(root), Path(staging)
     errors = validate_release(root)
     if errors:
@@ -512,10 +509,10 @@ def approve(root, staging, event, owner, google=False):
         if identifier not in active:
             raise ValueError("Venue ID is absent from the current directory")
         row, entry = active[identifier], registry["venues"][identifier]
-        if any(r.get("comment_id") == event["comment"]["id"] for r in entry.get("location_approvals", [])):
+        if any(r.get("comment_id") == comment["id"] for r in entry.get("location_approvals", [])):
             continue
         changed_ids.add(identifier)
-        if ledger["records"][entry["current_key"]]["display_precision"] == "venue":
+        if ledger["records"][entry["current_key"]]["display_precision"] == "venue" and command["kind"] != "retain":
             raise ValueError("Only an unverified location can be approved; verified relocations require a dedicated review")
         centre = read_json(root / "pub-coordinates.json")["coordinates"][row["postcode"]]
 
@@ -547,7 +544,22 @@ def approve(root, staging, event, owner, google=False):
                 match='owner_confirmed_saved_point_corroborated_by_named_camra_venue',
                 reference_coordinate={'lat': source['lat'], 'lng': source['lng']},
                 reference_name=source['name'], reference_address=source['address'],
-                reference_postcode=source['postcode'], reviewed_by=owner, review_url=event['comment']['html_url']))
+                reference_postcode=source['postcode'], reviewed_by=owner, review_url=comment['html_url']))
+            previous_confirmation = pin.get('owner_confirmation') or {}
+            resolved = list(previous_confirmation.get('resolved_review_request_ids', []))
+            request = pending_building_review(row, pin) or {}
+            if request.get('id') and request['id'] not in resolved:
+                resolved.append(request['id'])
+            pin['owner_confirmation'] = {
+                'schema_version': 1, 'scope': 'displayed_venue_building',
+                'listing': listing_snapshot(row), 'approved_coordinate': {k: pin[k] for k in ('lat', 'lng')},
+                'checked_at': date.today().isoformat(), 'reviewed_by': owner,
+                'owner_instruction': comment['html_url'], 'resolved_review_request_ids': resolved,
+                'source_snapshots': [
+                    {'url': url, **{k: source.get(k, '') for k in ('name', 'address', 'postcode')}},
+                    *[item for item in previous_confirmation.get('source_snapshots', []) if item.get('url') != url],
+                ],
+            }
             approval_url = url
         elif command["kind"] == "camra":
             url = command["url"]
@@ -560,7 +572,11 @@ def approve(root, staging, event, owner, google=False):
                 heading_alias = bool(exact_postcode and camra_heading_matches_listing(row['pub_name'], camra_page))
                 if not heading_alias and (not proposed or not (proposed["name"] == source["name"] or name_matches(proposed["name"], source["name"], row.get("place_name", "")))):
                     raise ValueError("Source name does not identify this pub or a recorded research candidate")
-            if proposed and (distance_metres(source, proposed) > 50 or (proposed["postcode"] and source["postcode"] != proposed["postcode"])):
+            normalize = lambda value: ' '.join(str(value or '').casefold().split())
+            if proposed and (distance_metres(source, proposed) > 50
+                    or any(normalize(source.get(field)) != normalize(proposed.get(field))
+                           for field in ('postcode', 'address', 'locality'))
+                    or source_identity_title(source.get('name')) != source_identity_title(proposed.get('name'))):
                 raise ValueError("Source address/coordinate changed since research; refresh the candidate before approving")
             if distance_metres(source, centre) > 6000:
                 raise ValueError("Source is more than 6 km from the listed area; requires a dedicated relocation/address review")
@@ -575,7 +591,7 @@ def approve(root, staging, event, owner, google=False):
                 reference_coordinate=dict(lat=source["lat"], lng=source["lng"]), reference_name=source["name"],
                 reference_address=source.get("address", ""), reference_locality=locality,
                 reference_postcode=source["postcode"],
-                reviewed_by=owner, review_url=event["comment"]["html_url"])])
+                reviewed_by=owner, review_url=comment["html_url"])])
             if row["postcode"].replace(" ", "").upper() != source["postcode"].replace(" ", "").upper():
                 pin["metadata_issue"] = dict(field="postcode", listed=row["postcode"], reference=source["postcode"], source_url=url)
             source_name = source["name"].split(",")[0].split(" - ")[0].strip()
@@ -610,7 +626,7 @@ def approve(root, staging, event, owner, google=False):
                     reference_address=command["reference_address"],
                     reference_postcode=row["postcode"],
                     reviewed_by=owner,
-                    review_url=event["comment"]["html_url"],
+                    review_url=comment["html_url"],
                 )],
             )
             if camra_source is not None:
@@ -630,7 +646,7 @@ def approve(root, staging, event, owner, google=False):
                     reference_locality=camra_source.get("locality", ""),
                     reference_postcode=camra_source["postcode"],
                     reviewed_by=owner,
-                    review_url=event["comment"]["html_url"],
+                    review_url=comment["html_url"],
                 ))
             approval_url = command["url"]
             manual_reviews.append({
@@ -642,6 +658,7 @@ def approve(root, staging, event, owner, google=False):
                 "source_url": command["url"],
                 "corroborating_source_url": corroborating_url,
                 "checked_at": checked_at,
+                "review_url": comment["html_url"],
             })
 
         previous = copy.deepcopy(entry.get("verified_pin"))
@@ -649,8 +666,8 @@ def approve(root, staging, event, owner, google=False):
             pin['premises_review'] = copy.deepcopy(previous['premises_review'])
         entry["verified_pin"] = pin
         entry.setdefault("location_approvals", []).append(dict(
-            comment_id=event["comment"]["id"],
-            review_url=event["comment"]["html_url"],
+            comment_id=comment["id"],
+            review_url=comment["html_url"],
             reviewed_by=owner,
             checked_at=date.today().isoformat(),
             source_url=approval_url,
@@ -686,12 +703,65 @@ def approve(root, staging, event, owner, google=False):
         raise ValueError("; ".join(errors))
 
 
+def handle_case_response(root, staging, event, api, cases, *, google=False):
+    from venue_postcode_review import postcode_decision
+    from venue_review_cases import bind_response, safe_text
+
+    case, action, text = bind_response(api, event, cases)
+    if action == '/review-venue':
+        if text.startswith('hold ') and text[5:].strip() and len(text) <= 500:
+            message = f'Hold acknowledged. {safe_text(text[5:].strip())}\n\nThe case stays open and the published pin stays in place.'
+        elif case['kind'] == 'pdf-postcode':
+            message = postcode_decision(text, case, api.owner, api.repository)
+        else:
+            raise ValueError('Use the hold or location approval command shown in this coordinate case')
+        return 'recorded', message
+    if case['kind'] != 'coordinate':
+        raise ValueError('Location commands apply only to coordinate cases')
+    commands = parse_location_commands(f"/verify-location {case['venue_id']} {text}")
+    if commands[0]['kind'] != 'retain' and not case['can_place']:
+        raise ValueError('An already verified pin can only be retained by this workflow')
+    approve(root, staging, commands, event['comment'], api.owner, google=google)
+    return 'staged', ''
+
+
 if __name__ == "__main__":
+    from venue_review_cases import VenueIssues, acknowledge, head_commit, verified_cases
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", default=".")
     parser.add_argument("--staging", default="candidate-approval")
+    parser.add_argument("--result", choices=('published', 'unconfirmed', 'failed', 'unchanged'))
     args = parser.parse_args()
-    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    approve(args.root, args.staging, event, os.environ["GITHUB_REPOSITORY_OWNER"], google=True)
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding='utf-8'))
+    api = VenueIssues.from_env(os.environ)
+    receipt_path = Path(os.environ['RUNNER_TEMP']) / 'venue-case-approval.json'
+    if args.result:
+        receipt = read_json(receipt_path, {})
+        if receipt:
+            result = {
+                'published': 'The checked location decision is visible on the published release. Verify the case question '
+                             'is resolved before closing. An outstanding address or trading question may still need evidence.',
+                'unconfirmed': 'The repository correction was committed. Pages readback did not confirm publication. '
+                               'Keep this case open and check the linked workflow and deployment failure.',
+                'failed': 'The reviewed location did not pass staging or promotion. Keep this case open and inspect the linked run.',
+                'unchanged': 'This decision produced no new release. Check the current published result before closing this case.',
+            }[args.result]
+            run = os.environ['GITHUB_RUN_ID']
+            if not run.isdecimal():
+                raise ValueError('Invalid workflow run ID')
+            acknowledge(api, receipt['number'], receipt['comment_id'],
+                        f'{result}\n\nRun https://github.com/{api.repository}/actions/runs/{run}', args.result)
+    else:
+        commit = head_commit()
+        _, cases = verified_cases(commit)
+        state, message = handle_case_response(args.root, args.staging, event, api, cases)
+        number, comment_id = event['issue']['number'], event['comment']['id']
+        if state == 'recorded':
+            acknowledge(api, number, comment_id, message)
+        else:
+            write_json(receipt_path, {'number': number, 'comment_id': comment_id})
+        with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+            output.write(f'state={state}\n')
 
 

@@ -15,7 +15,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 from directory_release import read_json, write_json
-from location_review import (PDF_DUPLICATE_PREFIX, PDF_IDENTITY_PREFIX, PDF_POSTCODE_PREFIX, format_notification,
+from location_review import (PDF_DUPLICATE_PREFIX, PDF_IDENTITY_PREFIX, PDF_POSTCODE_PREFIX, format_case_index, format_notification,
                              format_pdf_duplicate_review, format_pdf_identity_review, format_pdf_postcode_review, format_report,
                              legacy_notification_fingerprint, notification_items)
 
@@ -131,7 +131,7 @@ def issue_body(report_text, state):
 
 
 class GitHubIssueStateStore:
-    """Persist reservations and acknowledgements in the existing review issue."""
+    """Persist reservations and acknowledgements in the legacy ledger."""
 
     def __init__(self, repository, token, issue_number=5, opener=urllib.request.urlopen):
         if not repository or not token:
@@ -165,10 +165,16 @@ class GitHubIssueStateStore:
         # Read again immediately before the update so an unrelated issue edit is
         # not silently overwritten with a stale body snapshot.
         latest = self._request('GET')
+        if report_text is None:
+            # Failed PDF imports still record delivery without replacing the
+            # last verified index with an unverified review report.
+            previous = STATE_MARKER.split(latest.get('body') or '', maxsplit=1)[0]
+            report_text = previous.partition('\n\n## Notification delivery status\n\n')[0]
         rendered = issue_body(report_text, state)
-        desired_state = 'open' if should_open else 'closed'
-        if latest.get('body') != rendered or latest.get('state') != desired_state:
-            saved = self._request('PATCH', {'body':rendered, 'state':desired_state})
+        # The ledger's historical issue state is independent of open cases.
+        del should_open
+        if latest.get('body') != rendered:
+            saved = self._request('PATCH', {'body':rendered})
         else:
             saved = latest
         if decode_state(saved.get('body') or '') != normalize_state(state):
@@ -187,7 +193,12 @@ def _persist(state, report, state_path, state_store):
     state = normalize_state(state)
     if state_store:
         current = notification_items(report)
-        state_store.save(format_report(report), state,
+        index = None
+        if 'case_urls' in report:
+            index = format_case_index(report)
+        elif not report.get('preserve_case_index'):
+            index = format_report(report)
+        state_store.save(index, state,
                          bool(current or active_reservations(state)))
     else:
         if not state_path:
@@ -257,6 +268,9 @@ def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
     environ = os.environ if environ is None else environ
     state = _read_state(state_path, state_store)
     items = notification_items(report)
+    routes = report.get('case_urls', {})
+    routed_items = {key: dict(item, case_url=routes[key]) if key in routes else item
+                    for key, item in items.items()}
     pdf_reviews = {key: item for key, item in items.items() if key.startswith(PDF_REVIEW_PREFIXES)}
     questions = {key: item for key, item in items.items() if key not in pdf_reviews}
     current = dict(questions)
@@ -270,7 +284,7 @@ def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
         current[release_key] = revision
     if upload_outcome is not None:
         return _notify_upload(upload_outcome, state, report, state_path, state_store,
-                              smtp_factory, environ, items, current, resolution)
+                              smtp_factory, environ, routed_items, current, resolution)
 
     state['items'] = {key: item for key, item in state['items'].items()
                       if key in current or key.startswith(('pdf:', 'upload:', RETIRED_NOTICE_PREFIX, *PDF_REVIEW_PREFIXES))}
@@ -300,10 +314,14 @@ def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
     smtp_env = _smtp_settings(environ, state, report, state_path, state_store)
     regular = {key: value for key, value in changed.items() if key not in pdf_reviews}
     if regular:
-        message = _message_for(regular, smtp_env, publication if release_key in regular else None, questions)
+        regular_items = {key: routed_items[key] for key in regular if key in questions}
+        publication_questions = {key: item for key, item in routed_items.items()
+                                 if key in questions or key.startswith(PDF_POSTCODE_PREFIX)}
+        message = _message_for(regular_items, smtp_env, publication if release_key in regular else None,
+                               publication_questions)
         _deliver(message, regular, state, report, state_path, state_store, smtp_factory, smtp_env, environ)
     for key in sorted(pdf_reviews.keys() & changed.keys()):
-        message = _pdf_review_message(key, pdf_reviews[key], smtp_env)
+        message = _pdf_review_message(key, routed_items[key], smtp_env)
         _deliver(message, {key: changed[key]}, state, report, state_path, state_store, smtp_factory, smtp_env, environ)
     if active_reservations(state):
         set_workflow_result('uncertain')
@@ -481,15 +499,25 @@ def read_publication(commit, previous, published_on, repository, token):
 
 
 if __name__ == '__main__':
+    from venue_review_cases import VenueIssues, head_commit, sync_cases, verified_cases
+
     parser = argparse.ArgumentParser()
     parser.add_argument('--report', default='notification-report.json')
     parser.add_argument('--state-seed', default='location-alert-state.json')
     parser.add_argument('--resolution', choices=sorted(UNCERTAIN_RESOLUTIONS), default='none')
     parser.add_argument('--issue', type=int, default=5)
+    parser.add_argument('--index-output', type=Path)
     args = parser.parse_args()
     store = GitHubIssueStateStore(os.environ.get('GITHUB_REPOSITORY', ''),
                                   os.environ.get('GH_TOKEN', ''), args.issue)
     refs = [os.environ.get(k,'') for k in ('PUBLICATION_COMMIT','PREVIOUS_COMMIT','PUBLISHED_ON')]
     publication = read_publication(*refs, store.repository, store.token) if any(refs) else None
-    notify(read_json(args.report), Path(args.state_seed), state_store=store,
+    commit = head_commit()
+    report, cases = verified_cases(commit)
+    if report != read_json(args.report):
+        raise ValueError('Notification report differs from the verified release')
+    report['case_urls'] = sync_cases(VenueIssues.from_env(os.environ), cases, commit)
+    if args.index_output:
+        args.index_output.write_text(format_report(report), encoding='utf-8')
+    notify(report, Path(args.state_seed), state_store=store,
            resolution=args.resolution, publication=publication)

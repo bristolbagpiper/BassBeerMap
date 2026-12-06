@@ -32,8 +32,13 @@ jobs:
           python -B - <<'PY'
           import hashlib
           import http.client
+          import json
           import os
+          import re
           import subprocess
+          from collections import Counter
+          from html.parser import HTMLParser
+          from urllib.parse import urlsplit
 
           from request_pages_release import (
               ASSET_PATHS,
@@ -62,6 +67,202 @@ jobs:
                   f'crlf_lf_only={str(line_endings_only).lower()} '
                   f'added_trailing_newline={added_trailing_newline}'
               )
+
+
+
+          MAX_HOMEPAGE_BYTES = 512 * 1024
+          SAFE_TAGS = frozenset(
+              'a article aside body button div embed footer form head header html iframe img input '
+              'label link main meta nav noscript object p script section span style svg template title'.split()
+          )
+          SAFE_ATTRIBUTES = frozenset(
+              'async charset class crossorigin data-cf-beacon data-cf-settings data-cfasync data-cfemail '
+              'defer href http-equiv id integrity name nonce onerror onload referrerpolicy rel src style type'.split()
+          )
+          SAFE_SCRIPT_HOSTS = frozenset({
+              'ajax.cloudflare.com', 'bassbeermap.com', 'cdn.jsdelivr.net', 'cdnjs.cloudflare.com',
+              'challenges.cloudflare.com', 'static.cloudflareinsights.com', 'unpkg.com',
+          })
+          CHALLENGE_JS = '/cdn-cgi/challenge-platform/scripts/jsd/main.js'
+          INLINE_FINGERPRINTS = {
+              'cloudflare_insights': ('cloudflareinsights.com/beacon.min.js', 'data-cf-beacon'),
+              'cloudflare_email_decode': ('email-decode.min.js', '__cf_email__', 'data-cfemail'),
+              'cloudflare_js_challenge': ('__cf$cv$params', '_cf_chl_opt', '/cdn-cgi/challenge-platform/'),
+              'cloudflare_rocket_loader': ('rocket-loader.min.js', 'data-cf-settings', 'data-cfasync'),
+              'creates_script_element': ("createelement('script')", 'createelement("script")'),
+              'appends_dom_node': ('.appendchild(',),
+              'registers_event_listener': ('.addeventlistener(',),
+          }
+
+
+          def safe_script_endpoint(src):
+              try:
+                  parts = urlsplit(src)
+                  host = parts.hostname
+              except ValueError:
+                  return 'invalid_url'
+              if parts.scheme not in ('', 'http', 'https'):
+                  return 'non_http_url'
+              if host is None and not parts.netloc and not parts.scheme:
+                  host = 'bassbeermap.com'
+              if host not in SAFE_SCRIPT_HOSTS:
+                  return 'other_external_host'
+
+              # Only fixed host and path labels can reach the log.
+              path = parts.path
+              if host == 'static.cloudflareinsights.com' and (
+                  path == '/beacon.min.js' or path.startswith('/beacon.min.js/')
+              ):
+                  return 'cloudflare_insights@static.cloudflareinsights.com/beacon.min.js'
+              for vendor, filename in (
+                  ('cloudflare_email_decode', 'email-decode.min.js'),
+                  ('cloudflare_rocket_loader', 'rocket-loader.min.js'),
+              ):
+                  pattern = r'/cdn-cgi/scripts/(?:[^/]+/)?cloudflare-static/' + re.escape(filename)
+                  if re.fullmatch(pattern, path):
+                      return f'{vendor}@{host}/cdn-cgi/scripts/[redacted]/cloudflare-static/{filename}'
+              if path.startswith('/cdn-cgi/challenge-platform/'):
+                  route = CHALLENGE_JS if path == CHALLENGE_JS else '/cdn-cgi/challenge-platform/[redacted]'
+                  return f'cloudflare_js_challenge@{host}{route}'
+              if host == 'challenges.cloudflare.com' and path.startswith('/turnstile/'):
+                  return 'cloudflare_turnstile@challenges.cloudflare.com/turnstile/[redacted]'
+              if host == 'unpkg.com' and path in (
+                  '/leaflet@1.9.4/dist/leaflet.js',
+                  '/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js',
+              ):
+                  return 'leaflet@unpkg.com' + path
+              return f'{host}/[redacted]'
+
+
+          class HomepageStructure(HTMLParser):
+              def __init__(self, source):
+                  super().__init__(convert_charrefs=True)
+                  self.source = source
+                  self.line_starts = [0, *(match.end() for match in re.finditer('\n', source))]
+                  self.boundaries = {}
+                  self.counts = {
+                      name: Counter() for name in ('tags', 'attributes', 'script_endpoints', 'inline_behaviors')
+                  }
+                  self.inline_script = False
+                  self.feed(source)
+                  self.close()
+
+              def _offset(self):
+                  line, column = self.getpos()
+                  return self.line_starts[line - 1] + column
+
+              def handle_starttag(self, tag, attrs):
+                  safe_tag = tag if tag in SAFE_TAGS else 'other'
+                  self.counts['tags'][safe_tag] += 1
+                  for name, _ in attrs:
+                      safe_name = name if name in SAFE_ATTRIBUTES else 'other'
+                      self.counts['attributes'][f'{safe_tag}.{safe_name}'] += 1
+                  if tag in ('head', 'body'):
+                      start = self._offset()
+                      self.boundaries.setdefault(f'{tag}_open', (start, start + len(self.get_starttag_text())))
+                  if tag == 'script':
+                      src = next((value or '' for name, value in attrs if name == 'src'), None)
+                      self.inline_script = src is None
+                      if src is not None:
+                          self.counts['script_endpoints'][safe_script_endpoint(src)] += 1
+
+              def handle_startendtag(self, tag, attrs):
+                  self.handle_starttag(tag, attrs)
+                  if tag == 'script':
+                      self.inline_script = False
+
+              def handle_endtag(self, tag):
+                  if tag == 'script':
+                      self.inline_script = False
+                  if tag in ('head', 'body'):
+                      start = self._offset()
+                      self.boundaries.setdefault(f'{tag}_close', (start, self.source.index('>', start) + 1))
+
+              def handle_data(self, data):
+                  if self.inline_script:
+                      code = data.lower()
+                      for label, needles in INLINE_FINGERPRINTS.items():
+                          if any(needle in code for needle in needles):
+                              self.counts['inline_behaviors'][label] += 1
+                      if CHALLENGE_JS in code:
+                          endpoint = 'inline_cloudflare_js_challenge:' + CHALLENGE_JS
+                          self.counts['script_endpoints'][endpoint] += 1
+
+              def region(self, offset):
+                  if any(boundary not in self.boundaries for boundary in (
+                      'head_open', 'head_close', 'body_open', 'body_close',
+                  )):
+                      return 'unknown'
+                  for boundary, preceding, within in (
+                      ('head_open', 'before_head', 'head_open_tag'),
+                      ('head_close', 'in_head', 'head_close_tag'),
+                      ('body_open', 'between_head_and_body', 'body_open_tag'),
+                      ('body_close', 'in_body', 'body_close_tag'),
+                  ):
+                      start, end = self.boundaries[boundary]
+                      if offset <= start:
+                          return preceding
+                      if offset < end:
+                          return within
+                  return 'after_body'
+
+
+          def common_prefix_length(left, right):
+              limit = min(len(left), len(right))
+              return next((offset for offset, (a, b) in enumerate(zip(left, right)) if a != b), limit)
+
+
+          def report_homepage_structure(expected, observed):
+              if max(len(expected), len(observed)) > MAX_HOMEPAGE_BYTES:
+                  print(f'PAGES_READBACK_HOMEPAGE status=skipped reason=size_limit limit_bytes={MAX_HOMEPAGE_BYTES}')
+                  return
+
+              prefix = common_prefix_length(expected, observed)
+              suffix = common_prefix_length(expected[::-1], observed[::-1])
+              growth = len(observed) - len(expected)
+              single_insertion = growth > 0 and prefix + suffix >= len(expected)
+              if single_insertion:
+                  restored = observed[:prefix] + observed[prefix + growth:]
+                  restored_sha = hashlib.sha256(restored).hexdigest()
+                  expected_sha = hashlib.sha256(expected).hexdigest()
+                  single_insertion = restored == expected and restored_sha == expected_sha
+
+              if single_insertion:
+                  earliest = len(expected) - suffix
+                  print(
+                      f'PAGES_READBACK_HOMEPAGE status=single_insertion prefix_bytes={prefix} suffix_bytes={suffix} '
+                      f'split_suffix_bytes={len(expected) - prefix} inserted_bytes={growth} '
+                      f'offset_min={earliest} offset_max={prefix} remove_at={prefix} '
+                      f'restored_sha256={restored_sha} expected_sha256={expected_sha} restored_matches=true'
+                  )
+              else:
+                  split_suffix = min(suffix, min(len(expected), len(observed)) - prefix)
+                  print(
+                      f'PAGES_READBACK_HOMEPAGE status=other_difference prefix_bytes={prefix} suffix_bytes={suffix} '
+                      f'expected_changed_bytes={len(expected) - prefix - split_suffix} '
+                      f'observed_changed_bytes={len(observed) - prefix - split_suffix}'
+                  )
+
+              before = HomepageStructure(expected.decode('utf-8', errors='replace'))
+              after = HomepageStructure(observed.decode('utf-8', errors='replace'))
+              if single_insertion:
+                  earliest_character = len(expected[:earliest].decode('utf-8', errors='replace'))
+                  removal_character = len(expected[:prefix].decode('utf-8', errors='replace'))
+                  print(
+                      'PAGES_READBACK_HOMEPAGE_POSITION '
+                      f'region_at_offset_min={before.region(earliest_character)} '
+                      f'region_at_removal_offset={before.region(removal_character)}'
+                  )
+
+              for kind, before_counts in before.counts.items():
+                  after_counts = after.counts[kind]
+                  changes = {
+                      label: {'expected': before_counts[label], 'observed': after_counts[label]}
+                      for label in before_counts.keys() | after_counts.keys()
+                      if before_counts[label] != after_counts[label]
+                  }
+                  evidence = json.dumps(changes, sort_keys=True, separators=(',', ':'))
+                  print(f'PAGES_READBACK_HOMEPAGE_STRUCTURE kind={kind} changes={evidence}')
 
 
           def compare_asset(commit, path):
@@ -98,6 +299,11 @@ jobs:
               )
               if expected is not None and observed is not None and expected != observed:
                   report_newline_differences(path, expected, observed)
+                  if path == 'index.html':
+                      try:
+                          report_homepage_structure(expected, observed)
+                      except Exception:
+                          print('PAGES_READBACK_HOMEPAGE status=unavailable reason=structural_diagnostic_error')
               return result == 'match'
 
 

@@ -198,22 +198,52 @@ resolver. A missing or expired sign-in produces a diagnostic without a login
 attempt or token refresh. Failure output contains a stage and reason, with an
 HTTP status or child exit code when available.
 
-Provision a dedicated GitHub identity with a fine-grained credential scoped to
-this repository with Actions write and Issues read permissions. Put the credential in a private
-file readable by the Hermes scheduler account. Set `BASS_HERMES_ACTOR_ID` to
-the GitHub dispatch identity's numeric ID and `BASS_GOOGLE_PLACES_KEY` to the
-Actions-only Places API (New) secret. Use the existing SMTP settings and
-recipient. The local adapter uses its credential only for GitHub. The model
-subprocess uses the installed Hermes provider sign-in and receives the reply,
-case type and current postcode. Match the supported Hermes interpreter to
-the one used by the installed native runtime.
+Use the dedicated `bassbeermap-owner-replies` GitHub App and installation
+`190597798` for `bristolbagpiper/BassBeerMap`. The exact grant is Actions write,
+Contents read, Issues read, and Metadata read. Set `$bassAppId` to the numeric
+**App ID** from the approved App's settings. Use `$bassAppKeyFile` for the
+absolute path to its existing PEM in a private local directory outside any
+repository, the Hermes scripts directory and the worker state directory.
+On Windows, confirm the NTFS ACL limits access to the scheduler account and
+the system or administrators managing its credentials. Pass the key path and
+keep the PEM itself out of command lines and environment variables. Old
+`--dispatch-token-file` launchers fail closed during migration.
+
+The scheduler Python must be able to import `cryptography` with its native RSA
+support. Use the pinned version in `requirements-hermes-owner.txt`. On a
+managed Windows installation, provision that dependency in the scheduler's
+venv or its selected pinned `site-packages`. Use the same
+`--hermes-site-packages` option for readback and installation if using the
+standalone runtime. The installer verifies the import with the selected
+interpreter before creating a launcher.
+
+```powershell
+# For a scheduler venv managed with pip
+& $hermesPython -m pip install -r requirements-hermes-owner.txt
+
+& $hermesPython -B hermes_owner_decisions.py --github-app-readback --hermes-home $hermesRoot --github-app-id $bassAppId --github-app-key-file $bassAppKeyFile
+```
+
+This diagnostic signs a short-lived App JWT and uses authenticated GETs to
+check the installation and the named repository's association. It also
+reports the public App bot user ID for `BASS_HERMES_ACTOR_ID`. It performs no
+installation-token exchange or workflow dispatch. During daily runs, the
+adapter requests a token bound to the one named repository and exact
+permissions, then reads back its repository inventory before use. The token
+stays in the adapter's memory. The model subprocess uses its own installed
+Hermes sign-in and receives the reply, case type and current postcode.
+
+Set `BASS_HERMES_ACTOR_ID` to the diagnostic's `github_actor_id` and
+`BASS_GOOGLE_PLACES_KEY` to the Actions-only Places API (New) secret. Retain the
+existing SMTP settings and recipient.
 
 Install from the full reviewed commit SHA after it is available locally, then
 create the script-only native job once. For a later revision rerun the
 installer with the same state and credential paths.
 
 ```powershell
-python -B install_hermes_owner_decisions.py --revision $reviewedSha --hermes-home $hermesRoot --state-dir $bassDecisionState --hermes-python $hermesPython --dispatch-token-file $bassDispatchFile
+python -B install_hermes_owner_decisions.py --revision $reviewedSha --hermes-home $hermesRoot --state-dir $bassDecisionState --hermes-python $hermesPython --github-app-id $bassAppId --github-app-key-file $bassAppKeyFile
+# Run only if the dedicated job does not exist yet
 hermes cron create '20 6 * * *' --name 'BassBeerMap owner decisions' --no-agent --script bass_owner_decisions_daily.py --interpreter $hermesPython --deliver local
 ```
 

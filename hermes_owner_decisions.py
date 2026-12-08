@@ -9,6 +9,7 @@ import urllib.error
 from pathlib import Path
 
 from directory_release import read_json
+from github_owner_app import AppInstallationError, OwnerReplyApp, app_id, check_key_path, checked_site_packages, open_exact
 from hermes_file_lock import acquire_file_lock, release_file_lock
 from hermes_owner_interpreter import InterpreterFailure
 from venue_owner_intent import (body_hash, bound_case, check_payload, identity, latest_owner, original, provenance,
@@ -145,27 +146,53 @@ def main(argv=None):
     modes.add_argument('--dry-run', action='store_true', help='Read live metadata and bytes without inference or dispatch')
     modes.add_argument('--interpreter-smoke', action='store_true', help='Classify one synthetic reply without GitHub access')
     modes.add_argument('--interpreter-preflight', action='store_true', help='Check runtime imports without sign-in or inference')
+    modes.add_argument('--github-app-readback', action='store_true', help='Verify the approved installation with authenticated GETs only')
     parser.add_argument('--hermes-home', type=Path)
     parser.add_argument('--hermes-python', type=Path)
     parser.add_argument('--hermes-site-packages', type=Path, help='Pinned Hermes packages for a standalone scheduler Python')
     parser.add_argument('--state-dir', type=Path)
-    parser.add_argument('--dispatch-token-file', type=Path)
+    parser.add_argument('--github-app-id')
+    parser.add_argument('--github-app-key-file', type=Path)
+    parser.add_argument('--dispatch-token-file', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.dispatch_token_file is not None:
+        parser.error('The static dispatch token input was retired. Use the dedicated GitHub App.')
+    github_args = (args.github_app_id, args.github_app_key_file)
     if args.interpreter_smoke or args.interpreter_preflight:
-        if not args.hermes_home or not args.hermes_python or args.dispatch_token_file or args.state_dir:
+        if not args.hermes_home or not args.hermes_python or any(github_args) or args.state_dir:
             parser.error('Interpreter checks need Hermes home and Python, with no dispatch credential or state directory')
         return interpreter_check(args.hermes_home.absolute(), args.hermes_python, args.hermes_site_packages,
                                  preflight=args.interpreter_preflight)
-    if not args.dry_run and not all((args.hermes_home, args.hermes_python, args.state_dir, args.dispatch_token_file)):
-        parser.error('The daily run needs Hermes home, Hermes Python, a state directory and the dispatch credential file')
-    token = '' if args.dry_run else args.dispatch_token_file.read_text(encoding='utf-8').strip()
-    if not args.dry_run and not token:
-        parser.error('The dispatch credential file is empty')
-    api = BassGitHub(token)
+    provider = None
+    if args.dry_run:
+        if any(github_args):
+            parser.error('The public census takes no GitHub App arguments. Use --github-app-readback for authenticated checks.')
+    else:
+        if not args.hermes_home or not all(github_args):
+            parser.error('Supply Hermes home, the App ID and its private key file path')
+        if not args.github_app_readback and not all((args.hermes_python, args.state_dir)):
+            parser.error('The daily run needs Hermes Python and a state directory')
+        try:
+            app_id(args.github_app_id)
+        except ValueError as error:
+            parser.error(str(error))
+        try:
+            key_file = check_key_path(args.github_app_key_file, repo=Path(__file__).resolve().parent,
+                                      home=args.hermes_home, state=args.state_dir)
+            packages = checked_site_packages(args.hermes_site_packages, args.hermes_home)
+            provider = OwnerReplyApp(args.github_app_id, key_file, packages)
+            if args.github_app_readback:
+                print(json.dumps(provider.readback()))
+                return 0
+        except AppInstallationError as error:
+            print(json.dumps({'state': 'failed', 'diagnostic': str(error)}))
+            return 1
     lock = None if args.dry_run else acquire_file_lock(args.state_dir / 'daily.lock')
     if not args.dry_run and lock is None:
         return 0
+    api = None
     try:
+        api = BassGitHub(provider.installation_token(), opener=open_exact) if provider else BassGitHub()
         with tempfile.TemporaryDirectory(prefix='bass-owner-census-') as directory:
             root = Path(directory)
             head = api.head()
@@ -175,7 +202,12 @@ def main(argv=None):
             cases = run(api, root, head, public, interpreter=interpreter)
             print(json.dumps({'main': head, 'exact_public_assets': public, 'cases': cases}))
             return int(any(case['state'] in ('interpreter-unavailable', 'invalid-interpretation') for case in cases))
+    except AppInstallationError as error:
+        print(json.dumps({'state': 'failed', 'diagnostic': str(error)}))
+        return 1
     finally:
+        if api is not None:
+            api.token = ''
         if lock:
             release_file_lock(lock)
 

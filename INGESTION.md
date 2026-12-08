@@ -178,6 +178,26 @@ Run the read-only census from the checkout before enabling the job.
 python -B hermes_owner_decisions.py --dry-run
 ```
 
+Use the exact Python executable path configured for the scheduler. Keep the
+venv's executable path if it is a symlink. The import check reads no sign-in
+and makes no provider request. The smoke check uses one synthetic reply and
+succeeds only for `{"action":"postcode","postcode":"DE1 2DG"}`. Both checks
+skip GitHub and SMTP and require no dispatch credential.
+
+```powershell
+python -B hermes_owner_decisions.py --interpreter-preflight --hermes-home $hermesRoot --hermes-python $hermesPython
+python -B hermes_owner_decisions.py --interpreter-smoke --hermes-home $hermesRoot --hermes-python $hermesPython
+```
+
+If the scheduler uses a standalone Python and preflight reports a missing
+package such as `ruamel`, pass `--hermes-site-packages $hermesSitePackages` to
+both checks and the installer. Use the selected Hermes installation's pinned
+`Lib/site-packages` directory under `$hermesRoot` for the same Python ABI.
+The interpreter reads the existing Hermes Codex sign-in through its read-only
+resolver. A missing or expired sign-in produces a diagnostic without a login
+attempt or token refresh. Failure output contains a stage and reason, with an
+HTTP status or child exit code when available.
+
 Provision a dedicated GitHub identity with a fine-grained credential scoped to
 this repository with Actions write and Issues read permissions. Put the credential in a private
 file readable by the Hermes scheduler account. Set `BASS_HERMES_ACTOR_ID` to

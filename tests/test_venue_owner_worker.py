@@ -1,10 +1,10 @@
 import base64
+import contextlib
 import io
 import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from datetime import date
@@ -15,7 +15,7 @@ from urllib.error import HTTPError
 
 from directory_release import RELEASE_FILES, read_json, read_rows, write_json, write_release
 from hermes_owner_decisions import collect, run
-from hermes_owner_interpreter import interpret
+from hermes_owner_interpreter import BASE_URL, MODEL, InterpreterFailure, interpret
 from tests.test_venue_review_cases import CARDIGAN, ROOT, THREE_CROWNS, TIGER, Transports
 from venue_owner_candidate import EXTRAS, stage
 from venue_owner_evidence import Evidence, TIGER as TIGER_SOURCE, TIGER_BUILDING
@@ -122,45 +122,43 @@ class LocalApi(BassGitHub):
 class InterpreterTests(unittest.TestCase):
     def test_native_responses_gets_only_the_quoted_reply_and_no_tools(self):
         wire = []
-        exposed_tools = []
+        events = [{'type': 'response.output_text.done', 'text': '{"action":"clarify"}'},
+                  {'type': 'response.completed', 'response': {'model': MODEL, 'status': 'completed', 'output': None}}]
 
-        class Responses:
-            def create(self, **kwargs):
-                wire.append(kwargs)
+        def create(**kwargs):
+            wire.append(kwargs)
+            return contextlib.nullcontext(events)
 
-        class Agent:
-            def __init__(self, **kwargs):
-                self.model = kwargs['model']
-                self.tools = exposed_tools
+        def resolver(*, read_only):
+            self.assertIs(read_only, True)
+            return {'provider': 'openai-codex', 'base_url': BASE_URL, 'api_key': 'fixture-transport-auth'}
 
-            def run_conversation(self, *_args, **_kwargs):
-                Responses().create(model=self.model, tools=[], input=['unrelated Hermes context'],
-                                   instructions='unrelated context', reasoning={'effort': 'medium'})
-                return {'completed': True, 'final_response': '{"action":"clarify"}'}
+        def transport(**kwargs):
+            self.assertEqual(kwargs, {'follow_redirects': False, 'trust_env': False})
+            return contextlib.nullcontext('fixture-http')
 
-            def close(self):
-                pass
+        def client(**kwargs):
+            self.assertEqual(kwargs['max_retries'], 0)
+            self.assertEqual(kwargs['base_url'], BASE_URL)
+            return contextlib.nullcontext(SimpleNamespace(responses=SimpleNamespace(create=create)))
 
-        runtime = {'api_mode': 'codex_responses', 'provider': 'openai-codex',
-                   'base_url': 'https://chatgpt.com/backend-api/codex', 'api_key': 'fixture-transport-auth'}
-        db = SimpleNamespace(create_session=lambda *args, **kwargs: None, close=lambda: None)
-        modules = {'hermes_cli.runtime_provider': SimpleNamespace(resolve_runtime_provider=lambda **_: runtime),
-                   'openai.resources.responses': SimpleNamespace(Responses=Responses),
-                   'hermes_state': SimpleNamespace(SessionDB=lambda path: db), 'run_agent': SimpleNamespace(AIAgent=Agent)}
+        def headers(access, *, base_url):
+            self.assertEqual(base_url, BASE_URL)
+            return {}
+
         reply = {'kind': 'coordinate', 'current_postcode': 'SA43 1PH', 'owner_reply': 'A fixture owner reply.'}
-        with (patch.dict(sys.modules, modules), patch.dict(os.environ, {'HERMES_HOME': str(ROOT)}),
-              patch.object(sys, 'path', sys.path.copy())):
+        with patch('hermes_owner_interpreter.load_runtime', return_value=(resolver, headers, transport, client)):
             self.assertEqual(interpret(reply), {'action': 'clarify'})
-            exposed_tools.append({'type': 'function'})
-            with self.assertRaisesRegex(RuntimeError, 'exposed tools'):
+            events.insert(0, {'type': 'response.output_item.added', 'item': {'type': 'function_call'}})
+            with self.assertRaisesRegex(InterpreterFailure, 'tool-output-rejected'):
                 interpret(reply)
-        self.assertEqual(len(wire), 1)
-        self.assertEqual(wire[0]['model'], 'gpt-6.2-sol')
-        self.assertEqual(wire[0]['tools'], [])
+        self.assertEqual(len(wire), 2)
+        self.assertEqual(wire[0]['model'], MODEL)
+        self.assertNotIn('tools', wire[0])
+        self.assertNotIn('tool_choice', wire[0])
         self.assertFalse(wire[0]['store'])
         self.assertEqual(json.loads(wire[0]['input'][0]['content'][0]['text']), reply)
         self.assertNotIn('fixture-transport-auth', json.dumps(wire))
-        self.assertNotIn('unrelated', json.dumps(wire))
 
 
 class VenueWorkerTests(unittest.TestCase):

@@ -12,7 +12,7 @@ DATA_PATHS = {
     'latest-bass-directory.pdf', 'pubs.csv', 'directory-meta.json', 'pub-coordinates.json',
     'venue-coordinates.json', 'coordinate-verification.json', 'venue-registry.json',
     'directory-release.json', 'location-review.json', 'venue-coordinate-overrides.json',
-    'audit/manual-place-checks.csv',
+    'audit/manual-place-checks.csv', 'trading-notices.json',
 }
 
 
@@ -62,7 +62,7 @@ def _await_validation(url, token, sha, branch, *, request, sleep, monotonic, tim
 
 
 def promote(repository, token, execution, *, run=git, request=_json_request,
-            sleep=time.sleep, monotonic=time.monotonic, timeout=1200):
+            sleep=time.sleep, monotonic=time.monotonic, timeout=1200, before_publish=None):
     if not re.fullmatch(r'[0-9]+-[0-9]+', execution) or not token:
         raise ValueError('The workflow run, attempt and repository token are required.')
     sha = run('rev-parse', 'HEAD')
@@ -70,6 +70,10 @@ def promote(repository, token, execution, *, run=git, request=_json_request,
     paths = set(run('diff', '--name-only', '-z', parent, sha).rstrip('\0').split('\0'))
     if not paths or not paths <= DATA_PATHS:
         raise ValueError('Automatic promotion can only publish recognised data files.')
+    if 'trading-notices.json' in paths and paths != {'trading-notices.json', 'directory-release.json'}:
+        raise ValueError('A reviewed trading candidate must contain only the notice manifest and its public bundle.')
+    if 'trading-notices.json' in paths and before_publish is None:
+        raise ValueError('Trading candidates require a current owner decision check before publication.')
     main = 'refs/heads/main'
     live = remote_head(main, run)
     if live == sha:
@@ -93,6 +97,8 @@ def promote(repository, token, execution, *, run=git, request=_json_request,
         print(f'Checking {sha} in https://github.com/{repository}/actions/runs/{run_id}', flush=True)
         _await_validation(f'{api}/runs/{run_id}', token, sha, branch,
                           request=request, sleep=sleep, monotonic=monotonic, timeout=timeout)
+        if before_publish is not None:
+            before_publish()
         if remote_head(main, run) != parent:
             raise ValueError('main advanced while the candidate was being validated.')
         try:

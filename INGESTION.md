@@ -273,33 +273,28 @@ notice wording through the review date, then prompts visitors to check before
 travelling. On rollout, notices that are still due and were mailed through the
 coordinate queue receive the same one-time case and reminder as other due notices.
 
-Follow the issue link in the reminder and post one of the commands under
-**Owner response** using the repository owner account. The case records the
-decision and its evidence. A `cannot-verify` response keeps the case open for
-evidence. Amendments, withdrawals and date extensions stay queued in the case
-until the exact change is visible in the public release. Assess the source and
-what it establishes before applying a change.
+Follow the issue link and post a new comment from the repository owner account
+using a command under **Owner response**. Check the source and explain what it
+establishes. The workflow stages renewals, amendments and withdrawals through
+checked-candidate promotion. The candidate changes the notice manifest and the
+notice data in the public bundle. Its validation must succeed on the exact
+candidate before the normal protected update to `main`.
 
-For a queued change, use a pull request to apply the exact notice record shown
-in the issue, or remove its record for a withdrawal. Rebuild the public bundle
-from the existing release inputs and run the usual validation on the pull request.
+The case shows whether it is waiting for evidence, staged for validation or
+Pages, or publicly verified. It closes after the exact approved result is in
+the current source and verified public bundle. The daily scan also recovers
+missed comments and incomplete publication. Promotion and Pages recovery each
+try at most once per UTC day and three times per decision, through the seven-day
+follow-up deadline. After that, the case names the blocker and the owner follow-up.
 
-```python
-from directory_release import build_bundle, read_json, read_rows, write_json
-
-bundle = build_bundle(
-    read_rows('pubs.csv'), read_json('directory-meta.json'),
-    read_json('pub-coordinates.json')['coordinates'],
-    read_json('coordinate-verification.json'), read_json('trading-notices.json'),
-    read_json('venue-registry.json'),
-)
-write_json('directory-release.json', bundle)
-```
-
-After Pages serves the new bundle, the next scheduled scan or a main-branch
-manual dispatch verifies the effect and closes the case. If a reminder shows a
-held delivery, check the original mail outcome. The owner can dispatch the
-workflow with the case number and `confirm_sent` or `confirm_not_sent`.
+Plain-English replies and `cannot-verify` leave a trading case open for a fresh
+command with evidence. A newer owner reply holds an earlier pending command
+until clarified. Marked coordinate and held-postcode cases keep their existing
+evidence and approval procedure. The review workflow acknowledges plain-English
+replies there and posts one overdue reminder per outstanding reply after seven
+UTC days. Those cases stay open for the owner to check against the published
+result. If a reminder shows held SMTP delivery, check its original outcome and
+dispatch with the case number and `confirm_sent` or `confirm_not_sent`.
 
 ## Location tracking and alerts
 

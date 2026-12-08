@@ -12,6 +12,7 @@ import urllib.request
 import zlib
 from datetime import date, datetime, timezone
 from email.message import EmailMessage
+from functools import partial
 from pathlib import Path
 
 from directory_release import read_json, write_json
@@ -92,7 +93,7 @@ def decode_state(body):
     else:
         value = json.loads(zlib.decompress(raw).decode('utf-8'))
     if not isinstance(value, dict) or value.get('schema_version') not in (3, 4):
-        raise ValueError('Issue #5 notification state is malformed or unsupported.')
+        raise ValueError('Notification receipt state is malformed or unsupported.')
     return normalize_state(value)
 
 
@@ -100,7 +101,7 @@ def active_reservations(state):
     return {key: value for key, value in state['pending'].items() if not key.startswith(RETIRED_NOTICE_PREFIX)}
 
 
-def issue_body(report_text, state):
+def issue_body(report_text, state, *, resolution_input='uncertain_resolution'):
     state = normalize_state(state)
     pending = active_reservations(state)
     report = report_text.rstrip()
@@ -112,8 +113,8 @@ def issue_body(report_text, state):
             status.append(f'{uncertain} item(s) have an uncertain SMTP outcome. Automatic resend is suppressed.')
         if reserved:
             status.append(f'{reserved} item(s) were reserved before a notification attempt; automatic resend is suppressed.')
-        status += ['', 'After checking the mail outcome, manually dispatch the notification workflow with '
-                   '`confirm_sent` or `confirm_not_sent` to resolve the held item(s).']
+        status += ['', 'After checking the mail outcome, manually dispatch Location review notifications with '
+                   f'`{resolution_input}` set to `confirm_sent` or `confirm_not_sent` to resolve the held item(s).']
         status_text = '\n\n' + '\n'.join(status)
     else:
         status_text = ''
@@ -222,34 +223,41 @@ def _resolve_pending(state, current, resolution):
     return resolved
 
 
-def _message_for(changed, smtp_env, publication=None, questions=None):
+def _message_for(changed, smtp_env, publication=None, questions=None, homepage=None):
+    from request_pages_release import homepage_note
+
     message = EmailMessage()
     count = len(changed)
     message['From'] = smtp_env.get('ALERT_FROM') or smtp_env['SMTP_USERNAME']
     message['To'] = smtp_env['ALERT_TO']
     if publication is None:
         message['Subject'] = f"BassBeerMap: {count} changed review question{'s' if count != 1 else ''}"
-        message.set_content(format_notification(changed))
+        note = homepage_note(homepage)
+        message.set_content((note + '\n\n' if note else '') + format_notification(changed))
     else:
         from send_change_report_email import format_publication
         message['Subject'] = f"BassBeerMap: {publication['edition']} published"
-        message.set_content(format_publication(publication, questions))
+        message.set_content(format_publication(publication, questions, homepage=homepage))
     return message
 
 
-def _pdf_review_message(key, item, smtp_env):
+def _pdf_review_message(key, item, smtp_env, homepage=None):
+    from request_pages_release import homepage_note
+
     message = EmailMessage()
     message['From'] = smtp_env.get('ALERT_FROM') or smtp_env['SMTP_USERNAME']
     message['To'] = smtp_env['ALERT_TO']
     if key.startswith(PDF_POSTCODE_PREFIX):
         message['Subject'] = 'BassBeerMap: verify a held PDF postcode'
-        message.set_content(format_pdf_postcode_review(item))
+        body = format_pdf_postcode_review(item)
     elif key.startswith(PDF_IDENTITY_PREFIX):
         message['Subject'] = 'BassBeerMap: verify a held PDF venue identity'
-        message.set_content(format_pdf_identity_review(item))
+        body = format_pdf_identity_review(item)
     else:
         message['Subject'] = 'BassBeerMap: conflicting PDF listings need a decision'
-        message.set_content(format_pdf_duplicate_review(item))
+        body = format_pdf_duplicate_review(item)
+    note = homepage_note(homepage)
+    message.set_content((note + '\n\n' if note else '') + body)
     return message
 
 
@@ -262,7 +270,7 @@ def outcome_recorded(state, event_id, success):
 
 def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
            state_store=None, resolution='none', environ=None, publication=None,
-           upload_outcome=None):
+           upload_outcome=None, homepage=None):
     """Send changed questions once; uncertain sends are held for human resolution."""
     del failure_url  # Rejected imports have their own source workflow issue.
     environ = os.environ if environ is None else environ
@@ -312,17 +320,18 @@ def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
         return False
 
     smtp_env = _smtp_settings(environ, state, report, state_path, state_store)
+    persist = partial(_persist, report=report, state_path=state_path, state_store=state_store)
     regular = {key: value for key, value in changed.items() if key not in pdf_reviews}
     if regular:
         regular_items = {key: routed_items[key] for key in regular if key in questions}
         publication_questions = {key: item for key, item in routed_items.items()
                                  if key in questions or key.startswith(PDF_POSTCODE_PREFIX)}
         message = _message_for(regular_items, smtp_env, publication if release_key in regular else None,
-                               publication_questions)
-        _deliver(message, regular, state, report, state_path, state_store, smtp_factory, smtp_env, environ)
+                               publication_questions, homepage)
+        _deliver(message, regular, state, persist, smtp_factory, smtp_env, environ)
     for key in sorted(pdf_reviews.keys() & changed.keys()):
-        message = _pdf_review_message(key, routed_items[key], smtp_env)
-        _deliver(message, {key: changed[key]}, state, report, state_path, state_store, smtp_factory, smtp_env, environ)
+        message = _pdf_review_message(key, routed_items[key], smtp_env, homepage)
+        _deliver(message, {key: changed[key]}, state, persist, smtp_factory, smtp_env, environ)
     if active_reservations(state):
         set_workflow_result('uncertain')
         print('SMTP accepted new questions; older held reservations still need manual resolution.')
@@ -333,7 +342,7 @@ def notify(report, state_path=None, failure_url='', smtp_factory=smtplib.SMTP,
 
 
 
-def _smtp_settings(environ, state, report, state_path, state_store):
+def _smtp_settings(environ, state=None, report=None, state_path=None, state_store=None):
     required = ('SMTP_HOST', 'SMTP_USERNAME', 'SMTP_PASSWORD', 'ALERT_TO')
     missing = [key for key in required if not environ.get(key)]
     if missing:
@@ -382,13 +391,15 @@ def _notify_upload(outcome, state, report, state_path, state_store, smtp_factory
     message['To'] = smtp_env['ALERT_TO']
     message['Subject'] = subject
     message.set_content(body)
-    _deliver(message, changed, state, report, state_path, state_store, smtp_factory, smtp_env, environ)
+    persist = partial(_persist, report=report, state_path=state_path, state_store=state_store)
+    _deliver(message, changed, state, persist, smtp_factory, smtp_env, environ)
     set_workflow_result('uncertain' if active_reservations(state) else 'accepted')
     print('SMTP accepted the PDF outcome; inbox delivery is unconfirmed.')
     return True
 
 
-def _deliver(message, changed, state, report, state_path, state_store, smtp_factory, smtp_env, environ):
+def _deliver(message, changed, state, persist, smtp_factory, smtp_env, environ,
+             *, workflow_result=set_workflow_result):
     now = datetime.now(timezone.utc).isoformat()
     run_id = environ.get('GITHUB_RUN_ID', '')
     for key, item in changed.items():
@@ -398,7 +409,7 @@ def _deliver(message, changed, state, report, state_path, state_store, smtp_fact
         state['pending'][key] = {'item_hash':item_fingerprint(item), 'status':'reserved', 'reserved_at':now, 'run_id':run_id}
     # The issue write is the send boundary: no SMTP operation happens until the
     # reservation has been read back successfully.
-    _persist(state, report, state_path, state_store)
+    persist(state)
 
     stage = 'pre_send'
     accepted = False
@@ -417,33 +428,33 @@ def _deliver(message, changed, state, report, state_path, state_store, smtp_fact
         elif stage == 'pre_send':
             for reservation_id in changed:
                 state['pending'].pop(reservation_id, None)
-            _persist(state, report, state_path, state_store)
-            set_workflow_result('failed_pre_send')
+            persist(state)
+            workflow_result('failed_pre_send')
             raise
         else:
             for reservation_id in changed:
                 if reservation_id in state['pending']:
                     state['pending'][reservation_id]['status'] = 'uncertain'
             try:
-                _persist(state, report, state_path, state_store)
+                persist(state)
             finally:
-                set_workflow_result('uncertain')
+                workflow_result('uncertain')
             raise RuntimeError('SMTP outcome is uncertain; automatic resend is suppressed until manually resolved.')
     except Exception:
         if stage == 'pre_send':
             for reservation_id in changed:
                 state['pending'].pop(reservation_id, None)
-            _persist(state, report, state_path, state_store)
-            set_workflow_result('failed_pre_send')
+            persist(state)
+            workflow_result('failed_pre_send')
             raise
         if not accepted:
             for reservation_id in changed:
                 if reservation_id in state['pending']:
                     state['pending'][reservation_id]['status'] = 'uncertain'
             try:
-                _persist(state, report, state_path, state_store)
+                persist(state)
             finally:
-                set_workflow_result('uncertain')
+                workflow_result('uncertain')
             raise RuntimeError('SMTP outcome is uncertain; automatic resend is suppressed until manually resolved.')
 
     for key, item in changed.items():
@@ -451,13 +462,13 @@ def _deliver(message, changed, state, report, state_path, state_store, smtp_fact
     for reservation_id in changed:
         state['pending'].pop(reservation_id, None)
     state['emailed_at'] = datetime.now(timezone.utc).isoformat()
-    _persist(state, report, state_path, state_store)
+    persist(state)
 
 
-def read_publication(commit, previous, published_on, repository, token):
+def read_publication(commit, previous, published_on, repository, token, *, readback, opener, environ):
     """Bind a dispatched report to exact source bytes and a successful Pages deployment."""
     from build_change_report import published_report
-    from request_pages_release import ASSET_PATHS, _check_public_assets, _git_bytes, _json_request
+    from request_pages_release import _json_request, require_directory, verify_directory_at
     if not all(re.fullmatch(r'[0-9a-f]{40}', sha) for sha in (commit, previous)):
         raise ValueError('Both publication references must be full Git commit IDs')
     publication_date = date.fromisoformat(published_on).isoformat()
@@ -469,18 +480,22 @@ def read_publication(commit, previous, published_on, repository, token):
         return subprocess.check_output(['git','rev-parse',rev+':latest-bass-directory.pdf']).strip()
     if blob(commit) == blob(previous):
         raise ValueError('Published and previous PDF bytes are identical')
-    # The import workflow dispatches from its repo token only after matching
-    # the live PDF, CSV, HTML and directory bundle to this exact commit.
-    if (os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch'
-            and os.environ.get('GITHUB_ACTOR') == 'github-actions[bot]'):
+    if readback['commit'] == commit:
+        require_directory(readback)
+    else:
+        verify_directory_at(commit, opener=opener)
+    # The repository bot dispatch follows publication. A manual dispatch also
+    # needs existing deployment evidence for this revision.
+    if (environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch'
+            and environ.get('GITHUB_ACTOR') == 'github-actions[bot]'):
         return dict(published_report(commit, previous, publication_date), pdf_revision=revision)
     # An operator can also replay a publication explicitly. Check an actual
     # successful deployment before treating manual inputs as a release.
     api = f'https://api.github.com/repos/{repository}/deployments'
-    for deployment in _json_request(f'{api}?environment=github-pages&sha={commit}', token=token):
+    for deployment in _json_request(f'{api}?environment=github-pages&sha={commit}', token=token, opener=opener):
         if deployment.get('sha') != commit:
             continue
-        statuses = _json_request(f"{api}/{deployment['id']}/statuses",token=token)
+        statuses = _json_request(f"{api}/{deployment['id']}/statuses", token=token, opener=opener)
         for status in statuses:
             if status['state'] == 'success':
                 report = published_report(commit, previous, status['created_at'])
@@ -489,35 +504,53 @@ def read_publication(commit, previous, published_on, repository, token):
                 report['pdf_revision'] = revision
                 return report
     # Some branch-based Pages builds have no Deployments API record.
-    build = _json_request(f'https://api.github.com/repos/{repository}/pages/builds/latest', token=token)
+    build = _json_request(f'https://api.github.com/repos/{repository}/pages/builds/latest', token=token, opener=opener)
     if (build.get('commit'), build.get('status')) == (commit, 'built'):
-        expected = {path: _git_bytes(commit, path) for path in ASSET_PATHS}
-        matches, _ = _check_public_assets(expected, base_url='https://bassbeermap.com',opener=urllib.request.urlopen)
-        if matches:
-            return dict(published_report(commit, previous, build['updated_at']), pdf_revision=revision)
+        return dict(published_report(commit, previous, build['updated_at']), pdf_revision=revision)
     raise ValueError('Cannot verify live publication of the requested commit')
 
 
+def notify_live_review(commit, expected_report, store, case_api, *, state_path=None, resolution='none',
+                       homepage_resolution='none', environ=None, index_output=None,
+                       opener=urllib.request.urlopen, smtp_factory=smtplib.SMTP):
+    from homepage_health import notify_homepage, run_channels
+    from request_pages_release import readback_at, require_directory
+    from venue_review_cases import cases_at_revision, sync_cases
+
+    environ = os.environ if environ is None else environ
+    readback = readback_at(commit, opener=opener)
+
+    def venue_mail():
+        require_directory(readback)
+        report, cases = cases_at_revision(commit)
+        if report != expected_report:
+            raise ValueError('Notification report differs from the verified release')
+        refs = [environ.get(key, '') for key in ('PUBLICATION_COMMIT', 'PREVIOUS_COMMIT', 'PUBLISHED_ON')]
+        publication = read_publication(*refs, store.repository, store.token, readback=readback,
+                                       opener=opener, environ=environ) if any(refs) else None
+        report['case_urls'] = sync_cases(case_api, cases, commit)
+        if index_output:
+            index_output.write_text(format_report(report), encoding='utf-8')
+        return notify(report, state_path, state_store=store, resolution=resolution, environ=environ,
+                      publication=publication, homepage=readback['homepage'], smtp_factory=smtp_factory)
+
+    return run_channels(venue_mail, lambda: notify_homepage(readback, case_api, environ, smtp_factory=smtp_factory,
+                                                          resolution=homepage_resolution))
+
+
 if __name__ == '__main__':
-    from venue_review_cases import VenueIssues, head_commit, sync_cases, verified_cases
+    from venue_review_cases import VenueIssues, head_commit
 
     parser = argparse.ArgumentParser()
     parser.add_argument('--report', default='notification-report.json')
     parser.add_argument('--state-seed', default='location-alert-state.json')
     parser.add_argument('--resolution', choices=sorted(UNCERTAIN_RESOLUTIONS), default='none')
+    parser.add_argument('--homepage-resolution', choices=sorted(UNCERTAIN_RESOLUTIONS), default='none')
     parser.add_argument('--issue', type=int, default=5)
     parser.add_argument('--index-output', type=Path)
     args = parser.parse_args()
     store = GitHubIssueStateStore(os.environ.get('GITHUB_REPOSITORY', ''),
                                   os.environ.get('GH_TOKEN', ''), args.issue)
-    refs = [os.environ.get(k,'') for k in ('PUBLICATION_COMMIT','PREVIOUS_COMMIT','PUBLISHED_ON')]
-    publication = read_publication(*refs, store.repository, store.token) if any(refs) else None
-    commit = head_commit()
-    report, cases = verified_cases(commit)
-    if report != read_json(args.report):
-        raise ValueError('Notification report differs from the verified release')
-    report['case_urls'] = sync_cases(VenueIssues.from_env(os.environ), cases, commit)
-    if args.index_output:
-        args.index_output.write_text(format_report(report), encoding='utf-8')
-    notify(report, Path(args.state_seed), state_store=store,
-           resolution=args.resolution, publication=publication)
+    notify_live_review(head_commit(), read_json(args.report), store, VenueIssues.from_env(os.environ),
+                       state_path=Path(args.state_seed), resolution=args.resolution,
+                       homepage_resolution=args.homepage_resolution, index_output=args.index_output)

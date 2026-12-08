@@ -740,7 +740,7 @@ if __name__ == "__main__":
         receipt = read_json(receipt_path, {})
         if receipt:
             result = {
-                'published': 'The checked location decision is visible on the published release. Verify the case question '
+                'published': 'The published directory files contain the checked location decision. Verify the case question '
                              'is resolved before closing. An outstanding address or trading question may still need evidence.',
                 'unconfirmed': 'The repository correction was committed. Pages readback did not confirm publication. '
                                'Keep this case open and check the linked workflow and deployment failure.',

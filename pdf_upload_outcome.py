@@ -13,10 +13,10 @@ from pathlib import Path
 
 from directory_release import read_json, write_json
 from pdf_source_selector import CANONICAL_PDF
-from request_pages_release import ASSET_PATHS, PagesReleaseError, _check_public_assets, _git_bytes
+from request_pages_release import (ASSET_PATHS, DIRECTORY_PATHS, LIVE_URL, PagesReleaseError, _git_bytes,
+                                   check_readback, homepage_note, require_directory, warn_health)
 
 
-LIVE_URL = 'https://bassbeermap.com'
 MARKER = 'Bass-Import-Outcome: '
 COMMIT = re.compile(r'[0-9a-f]{40}\Z')
 EVENT = re.compile(r'(?:push:[0-9]+|source:[0-9a-f]{64})\Z')
@@ -72,7 +72,7 @@ def snapshot(commit):
 
 
 def readback(commit, opener):
-    return _check_public_assets(assets_at(commit), base_url=LIVE_URL, opener=opener)
+    return check_readback(commit, assets_at(commit), base_url=LIVE_URL, opener=opener)
 
 
 class ImportRun:
@@ -222,17 +222,19 @@ class ImportRun:
         return MARKER + base64.urlsafe_b64encode(json.dumps(payload, ensure_ascii=True).encode()).decode('ascii')
 
     def record_pages(self, result):
-        # The publishing code only returns this result after a successful build
-        # and full visitor readback. Keep the hashes as a binding to the commit.
+        # Keep the exact directory file hashes as a binding to the built commit.
         self.save(pages=result, published_on=datetime.now(timezone.utc).date().isoformat())
 
     def verify_pages(self, commit, **kwargs):
         from request_pages_release import publish_and_verify
 
+        self.save(pages_commit=commit)
         try:
             result = publish_and_verify(repository=self.env['GITHUB_REPOSITORY'], expected_commit=commit,
                                         token=self.env['GH_TOKEN'], **kwargs)
         except PagesReleaseError as error:
+            if error.readback is not None:
+                self.save(readback=error.readback)
             self.fail('Pages deployment/readback', error)
             raise
         self.record_pages(result)
@@ -255,24 +257,26 @@ class ImportRun:
         pages = d.get('pages')
         if pages:
             commit = pages['commit']
-            verified = assets_at(commit)
-            if (pages['build_status'] != 'built' or digest(verified[CANONICAL_PDF]) != d.get('sha256')
-                    or pages['asset_sha256'] != {path: digest(data) for path, data in verified.items()}):
+            require_directory(pages)
+            hashes = {path: digest(_git_bytes(commit, path)) for path in DIRECTORY_PATHS}
+            if (pages['build_status'] != 'built' or hashes[CANONICAL_PDF] != d.get('sha256')
+                    or pages['asset_sha256'] != hashes):
                 raise RuntimeError('The recorded Pages readback does not bind to the selected directory.')
             from build_change_report import published_report
             report = published_report(commit, baseline_commit, d['published_on'])
-            d.update(status='published', publication=report,
+            d.update(status='published', publication=report, readback=pages,
                      pdf_revision=git('log', '-1', '--format=%H', commit, '--', CANONICAL_PDF))
             return d
 
         if (baseline_commit and d.get('unchanged') and not d.get('failure')
                 and d.get('mode') in ('upload', 'canonical_release')):
             try:
-                matched, path = readback(baseline_commit, opener)
-                if matched:
-                    d['status'] = 'already_live'
-                    return d
-                reason = f'The existing release did not match the public copy of {path}.'
+                d['readback'] = readback(baseline_commit, opener)
+                require_directory(d['readback'])
+                if d['readback']['asset_sha256'][CANONICAL_PDF] != d.get('sha256'):
+                    raise PagesReleaseError('The verified baseline PDF differs from the submitted bytes.')
+                d['status'] = 'already_live'
+                return d
             except PagesReleaseError as error:
                 reason = str(error)
             d['failure'] = {'phase': 'identical-file readback', 'reason': safe_reason(reason)}
@@ -281,8 +285,16 @@ class ImportRun:
             return None
         unverified_phases = ('Pages deployment/readback', 'identical-file readback', VALIDATION_CONFIRMATION_PHASE)
         d['status'] = 'unverified' if d['failure']['phase'] in unverified_phases else 'rejected'
+        d['baseline_live'] = False
         try:
-            d['baseline_live'] = bool(baseline_commit and readback(baseline_commit, opener)[0])
+            if baseline_commit:
+                observed = d.get('readback')
+                baseline_readback = (observed if observed and observed['commit'] == baseline_commit
+                                     else readback(baseline_commit, opener))
+                d.setdefault('readback', baseline_readback)
+                require_directory(baseline_readback)
+                d['baseline_live'] = True
+                d['baseline_homepage'] = baseline_readback['homepage']
         except PagesReleaseError:
             d['baseline_live'] = False
         if not d['baseline_live'] and d['failure']['phase'] == 'source selection':
@@ -291,9 +303,12 @@ class ImportRun:
             try:
                 head = git('rev-parse', 'HEAD')
                 current = snapshot(head)
-                if (head != baseline_commit and current['sha256'] not in d['inputs'].values()
-                        and readback(head, opener)[0]):
-                    d.update(baseline=current, baseline_live=True, baseline_commit=head)
+                if head != baseline_commit and current['sha256'] not in d['inputs'].values():
+                    current_readback = readback(head, opener)
+                    d['readback'] = current_readback
+                    require_directory(current_readback)
+                    d.update(baseline=current, baseline_live=True, baseline_commit=head,
+                             baseline_homepage=current_readback['homepage'])
             except (PagesReleaseError, subprocess.SubprocessError):
                 pass
         candidate = read_json(staging / 'validation-report.json', {})
@@ -317,6 +332,8 @@ def format_outcome(outcome, new_questions, previous_questions):
     edition = line(baseline.get('edition', 'Previous directory edition'))
     count = baseline.get('listings', 0)
     listings = f"{count:,} {'listing' if count == 1 else 'listings'}"
+    homepage = outcome.get('readback', {}).get('homepage')
+    home_note = homepage_note(homepage) if status in ('published', 'already_live') else ''
     lines = []
     if status == 'published':
         report = outcome['publication']
@@ -325,13 +342,14 @@ def format_outcome(outcome, new_questions, previous_questions):
         holds = [held_summary(item) for key, item in sorted({**new_questions, **previous_questions}.items())
                  if key.startswith(PDF_REVIEW_PREFIXES)]
         if outcome.get('recovered_commit') not in (None, report['commit']):
-            lines.extend(['Readback verified the current release of this source, including changes since its original promotion.', ''])
+            lines.extend(['Readback verified the current directory files, including changes since the original promotion.', ''])
         outstanding = len(new_questions) + len(previous_questions)
         notes = [f'Outstanding owner decisions: {outstanding}.'] if outstanding else []
         if holds:
             notes.extend(['PDF disputes still held:', *('- ' + item for item in holds)])
-        lines.append(format_publication(report, ordinary, include_empty_questions=False, summary_notes=notes))
-        lines.append(f"Verified release commit: {report['commit']}")
+        lines.append(format_publication(report, ordinary, include_empty_questions=False, summary_notes=notes,
+                                        homepage=homepage))
+        lines.append(f"Verified directory files for commit {report['commit']}.")
         for key, item in sorted(new_questions.items()):
             for prefix, formatter in ((PDF_DUPLICATE_PREFIX, format_pdf_duplicate_review),
                                       (PDF_IDENTITY_PREFIX, format_pdf_identity_review),
@@ -342,11 +360,13 @@ def format_outcome(outcome, new_questions, previous_questions):
     elif status == 'already_live':
         lines.extend(['These PDF bytes already match the live directory. No listings or locations changed.',
                       f'Live edition: {edition} ({listings}).'])
+        if home_note:
+            lines.extend(['', home_note])
     else:
         failure = outcome['failure']
         lines.extend([
             'The PDF import was rejected before verified publication.' if status == 'rejected'
-            else 'The workflow could not confirm this edition on the live map.',
+            else 'The workflow could not verify the public directory files for this edition.',
             f"Failed stage: {failure['phase']}.",
             f"Reason: {failure['reason']}",
         ])
@@ -357,6 +377,8 @@ def format_outcome(outcome, new_questions, previous_questions):
                          f"{summary['updated_count']} changed in the listing file).")
         if outcome.get('baseline_live'):
             lines.append(f'Still live on readback: {edition} ({listings}).')
+            if note := homepage_note(outcome.get('baseline_homepage')):
+                lines.append(note)
         elif baseline:
             lines.append(f'Previous repository release: {edition} ({listings}). '
                          'The current public release could not be independently confirmed.')
@@ -409,7 +431,7 @@ def format_outcome(outcome, new_questions, previous_questions):
     if outcome.get('origin_url'):
         lines.append(f"Original detection or submission: {outcome['origin_url']}")
     if status != 'published':
-        lines.append(f'Live directory: {LIVE_URL}/')
+        lines.append(f'Homepage: {LIVE_URL}/')
     return subject, '\n'.join(lines)
 
 
@@ -460,6 +482,7 @@ def owner_report(commit):
 
 
 def finalize(run, store, *, opener=urllib.request.urlopen, smtp_factory=None, case_api=None):
+    from homepage_health import notify_homepage, run_channels
     from notify_location_review import notify
 
     if not run.data.get('failure'):
@@ -474,32 +497,50 @@ def finalize(run, store, *, opener=urllib.request.urlopen, smtp_factory=None, ca
                     reason = ' | '.join(map(safe_reason, errors[:5]))
             run.fail(phase, reason)
             break
-    outcome = run.outcome(opener=opener)
-    if outcome is None:
-        return None
-    repo = run.env.get('GITHUB_REPOSITORY', '')
-    run_id = run.env.get('GITHUB_RUN_ID', '')
-    if re.fullmatch(r'[\w.-]+/[\w.-]+', repo) and run_id.isdecimal():
-        outcome['run_url'] = f'https://github.com/{repo}/actions/runs/{run_id}'
-        origin = outcome.get('run_id', '')
-        if origin.isdecimal() and origin != run_id:
-            outcome['origin_url'] = f'https://github.com/{repo}/actions/runs/{origin}'
-    commit = (outcome.get('pages', {}).get('commit')
-              or outcome.get('baseline_commit') or outcome.get('baseline_ref') or 'HEAD')
-    if case_api and outcome['status'] in ('published', 'already_live'):
-        # ImportRun.outcome already binds the successful Pages readback to this commit.
-        from venue_review_cases import cases_at_revision, sync_cases
-        report, cases = cases_at_revision(commit)
-        report['case_urls'] = sync_cases(case_api, cases, commit)
-    else:
-        report = owner_report(commit)
-        if case_api:
-            report['preserve_case_index'] = True
     kwargs = {'smtp_factory': smtp_factory} if smtp_factory is not None else {}
-    notify(report, Path('location-alert-state.json'), state_store=store,
-           environ=run.env, upload_outcome=outcome, **kwargs)
-    print(f"Owner PDF outcome: {outcome['status']}.")
-    return outcome
+    observation = run.data.get('pages') or run.data.get('readback')
+
+    def pdf_mail():
+        nonlocal observation
+        outcome = run.outcome(opener=opener)
+        if outcome is None:
+            return None
+        observation = outcome.get('readback', observation)
+        repo = run.env.get('GITHUB_REPOSITORY', '')
+        run_id = run.env.get('GITHUB_RUN_ID', '')
+        if re.fullmatch(r'[\w.-]+/[\w.-]+', repo) and run_id.isdecimal():
+            outcome['run_url'] = f'https://github.com/{repo}/actions/runs/{run_id}'
+            origin = outcome.get('run_id', '')
+            if origin.isdecimal() and origin != run_id:
+                outcome['origin_url'] = f'https://github.com/{repo}/actions/runs/{origin}'
+        commit = (outcome.get('pages', {}).get('commit') or outcome.get('baseline_commit')
+                  or outcome.get('baseline_ref') or 'HEAD')
+        if case_api and outcome['status'] in ('published', 'already_live'):
+            # A successful outcome needs directory evidence bound to this exact commit.
+            from venue_review_cases import cases_at_revision, sync_cases
+            require_directory(outcome['readback'])
+            commit = outcome['readback']['commit']
+            report, cases = cases_at_revision(commit)
+            report['case_urls'] = sync_cases(case_api, cases, commit)
+        else:
+            report = owner_report(commit)
+            if case_api:
+                report['preserve_case_index'] = True
+        notify(report, Path('location-alert-state.json'), state_store=store,
+               environ=run.env, upload_outcome=outcome, **kwargs)
+        print(f"Owner PDF outcome: {outcome['status']}.")
+        return outcome
+
+    def homepage_mail():
+        if case_api is None:
+            return
+        current = observation
+        if current is None and (run.data.get('already_recorded') or run.data.get('unchanged')):
+            # A rerun may have a PDF receipt already while the homepage alert still needs delivery.
+            current = readback(git('rev-parse', 'HEAD'), opener)
+        notify_homepage(current, case_api, run.env, **kwargs)
+
+    return run_channels(pdf_mail, homepage_mail)
 
 
 def main():
@@ -568,10 +609,14 @@ def main():
         try:
             result = run.verify_pages(run.env['EXPECTED_PAGES_COMMIT'])
         except PagesReleaseError as error:
+            if error.readback is not None:
+                health = 'failed' if error.readback['homepage']['problems'] else 'passed'
+                workflow_output(run.env, homepage_health=health)
             raise SystemExit(safe_reason(error)) from None
+        health = 'failed' if result['homepage']['problems'] else 'passed'
+        workflow_output(run.env, homepage_health=health)
         print(json.dumps(result, sort_keys=True))
-        if not result['feedback_endpoint_configured']:
-            print('::warning::The public feedback endpoint configuration could not be verified.')
+        warn_health(result)
     else:
         from venue_review_cases import VenueIssues
         store = GitHubIssueStateStore(run.env['GITHUB_REPOSITORY'], run.env['GH_TOKEN'])

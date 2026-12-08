@@ -1,9 +1,13 @@
 import json
+import os
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.request import Request
 
-from request_pages_release import PagesReleaseError, publish_and_verify
+from request_pages_release import (DIRECTORY_PATHS, PagesReleaseError, check_readback, main,
+                                   publish_and_verify, require_directory)
 
 
 COMMIT = 'a' * 40
@@ -113,6 +117,48 @@ class PagesReleaseTests(unittest.TestCase):
                                     sleep=lambda _seconds: None, timeout_seconds=10, monotonic=lambda: 0)
         self.assertFalse(result['build_requested'])
         self.assertEqual(self.posts, 0)
+
+    def test_exact_but_incomplete_homepage_fails_visitor_markers_only(self):
+        assets = dict(ASSETS, **{'index.html': b'<html>Incomplete page</html>'})
+
+        def opener(request, timeout):
+            path = request.full_url.rsplit('/', 1)[-1] or 'index.html'
+            return Response(assets[path])
+
+        result = check_readback(COMMIT, assets, base_url='https://bassbeermap.com', opener=opener)
+        require_directory(result)
+        home = result['homepage']
+        self.assertEqual(home['expected_sha256'], home['served_sha256'])
+        self.assertEqual(len(home['problems']), 1)
+        self.assertIn('Missing visitor markers: problem report form', home['problems'][0])
+        self.assertIn('problem report endpoint', home['problems'][0])
+
+    def test_homepage_redirect_and_missing_csv_cannot_verify_directory(self):
+        def responses(request, timeout):
+            if request.full_url.endswith('/pubs.csv'):
+                return Response(b'', status=503)
+            response = self.fake_opener(request, timeout)
+            if request.full_url == 'https://bassbeermap.com/':
+                response.geturl = lambda: 'http://bassbeermap.com/'
+            return response
+
+        result = check_readback(COMMIT, ASSETS, base_url='https://bassbeermap.com', opener=responses)
+        self.assertIn('redirected away', result['homepage']['problems'][0])
+        self.assertEqual(set(result['asset_sha256']), set(DIRECTORY_PATHS) - {'pubs.csv'})
+        with self.assertRaisesRegex(PagesReleaseError, 'HTTP 503.*pubs.csv'):
+            require_directory(result)
+
+    def test_pages_cli_exposes_homepage_evidence_on_failed_directory_readback(self):
+        observation = {'homepage': {'problems': ['Homepage returned HTTP 503']},
+                       'directory_errors': ['pubs.csv unavailable']}
+        failure = PagesReleaseError('Directory readback failed', readback=observation)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'output.txt'
+            with (patch.dict(os.environ, {'GITHUB_OUTPUT': str(output)}, clear=True),
+                  patch('request_pages_release.publish_and_verify', side_effect=failure)):
+                with self.assertRaisesRegex(PagesReleaseError, 'Directory readback failed'):
+                    main()
+            self.assertEqual(json.loads(output.read_text(encoding='utf-8').removeprefix('readback=')), observation)
 
     def test_matching_queued_build_is_waited_on_without_duplicate_request(self):
         latest_calls = 0

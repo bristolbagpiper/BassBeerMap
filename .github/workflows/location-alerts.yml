@@ -17,7 +17,12 @@ on:
         description: UTC time of successful live readback
         type: string
       uncertain_resolution:
-        description: Resolve held delivery only after checking the mail outcome
+        description: Resolve held venue or PDF delivery after checking the mail outcome
+        type: choice
+        options: [none, confirm_sent, confirm_not_sent]
+        default: none
+      homepage_resolution:
+        description: Resolve held homepage alert delivery after checking the mail outcome
         type: choice
         options: [none, confirm_sent, confirm_not_sent]
         default: none
@@ -26,6 +31,8 @@ on:
     paths:
       - '.github/workflows/location-alerts.yml'
       - 'notify_location_review.py'
+      - 'homepage_health.py'
+      - 'request_pages_release.py'
       - 'location_review.py'
       - 'venue_review_cases.py'
       - 'venue_postcode_review.py'
@@ -83,10 +90,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           UNCERTAIN_RESOLUTION: ${{ inputs.uncertain_resolution || 'none' }}
+          HOMEPAGE_RESOLUTION: ${{ inputs.homepage_resolution || 'none' }}
           PUBLICATION_COMMIT: ${{ inputs.publication_commit }}
           PREVIOUS_COMMIT: ${{ inputs.previous_commit }}
           PUBLISHED_ON: ${{ inputs.published_on }}
-        run: python notify_location_review.py --report notification-report.json --state-seed location-alert-state.json --resolution "$UNCERTAIN_RESOLUTION" --index-output location-review-report.md
+        run: python notify_location_review.py --report notification-report.json --state-seed location-alert-state.json --resolution "$UNCERTAIN_RESOLUTION" --homepage-resolution "$HOMEPAGE_RESOLUTION" --index-output location-review-report.md
       - name: Upload review report
         if: always()
         uses: actions/upload-artifact@v4
@@ -100,13 +108,13 @@ jobs:
         with:
           script: |
             const title = 'BassBeerMap location notification failed';
-            const body = `The location notification workflow did not complete. Check the delivery status on issue #5. If it shows a reserved or uncertain item, automatic resend is suppressed; check the actual mail outcome before resolving it with a manual dispatch using confirm_sent or confirm_not_sent. If no item is held, fix the reported workflow failure before dispatching again.\n\nRun: https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const body = `The notification workflow reported a failure. Check the failing channel in the linked run. Issue #5 records venue and PDF delivery. The homepage alert keeps its receipt in the separate homepage health ticket. For a held receipt, check the actual mail outcome and use the matching uncertain_resolution or homepage_resolution input on manual dispatch. For a failure before delivery was attempted, fix the failure and dispatch again.\n\nRun: https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const issues = await github.paginate(github.rest.issues.listForRepo, {...context.repo, state:'open'});
             const existing = issues.find(i => i.title === title);
             if (existing) await github.rest.issues.update({...context.repo, issue_number:existing.number, body});
             else await github.rest.issues.create({...context.repo, title, body});
       - name: Close recovered notification failures
-        if: success() && steps.email.outputs.result != 'uncertain'
+        if: success() && steps.email.outputs.result != 'uncertain' && steps.email.outputs.homepage_delivery != 'held'
         uses: actions/github-script@v7
         with:
           script: |

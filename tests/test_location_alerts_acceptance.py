@@ -72,6 +72,16 @@ class WorkflowStructureTests(unittest.TestCase):
         self.assertIn('name: Report rejected import', source)
         self.assertIn("if: failure() && steps.canonical_event.outputs.current != 'false'", source)
 
+    def test_approved_location_homepage_alert_runs_even_if_directory_readback_fails(self):
+        approval = self.read('approve-location.yml')
+        block = approval.split('name: Send independent homepage alert', 1)[1].split('\n      - name:', 1)[0]
+        self.assertIn("always() && !cancelled() && steps.pages_release.outputs.readback != ''", block)
+        self.assertIn('continue-on-error: true', block)
+        self.assertIn('run: python homepage_health.py', block)
+        alerts = self.read('location-alerts.yml')
+        self.assertIn("github.event.workflow_run.conclusion == 'success'", alerts)
+        self.assertIn("steps.email.outputs.homepage_delivery != 'held'", alerts)
+
     def test_unchanged_source_routes_pdf_disputes_to_the_existing_notifier(self):
         source = self.read('update-csv-from-pdf.yml')
         scan = source.split('id: pdf_review', 1)[1].split('\n      - name:', 1)[0]

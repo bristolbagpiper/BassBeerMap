@@ -8,13 +8,17 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from approve_location import handle_case_response
 from directory_release import read_json, write_json, write_release
 from location_review import notification_items
-from notify_location_review import GitHubIssueStateStore, decode_state, issue_body, item_fingerprint, notify
+from homepage_health import MARKER
+from notify_location_review import (GitHubIssueStateStore, decode_state, issue_body, item_fingerprint,
+                                    notify, notify_live_review)
 from pdf_upload_outcome import finalize, format_outcome
+from request_pages_release import DIRECTORY_PATHS, PagesReleaseError, readback_at
 from venue_review_cases import (BOT, VenueIssues, acknowledge, bind_response, case_marker,
                                 case_token, load_cases, sync_cases, verified_cases)
 
@@ -27,7 +31,8 @@ OTHER = {'login': 'stranger', 'type': 'User', 'id': 78}
 THREE_CROWNS = ('coordinate', 'v-496bfe9a-990f-5c92-acfd-6083e7c05044')
 CARDIGAN = ('coordinate', 'v-53d704e0-339c-5b14-b516-596b0a126f50')
 TIGER = ('pdf-postcode', 'v-de948283-fe31-5f55-b16a-547c37e592ce')
-NUMBERS = {THREE_CROWNS: 101, CARDIGAN: 102, TIGER: 103}
+NUMBERS = {THREE_CROWNS: 27, CARDIGAN: 28, TIGER: 29}
+BEACON = b'<script defer src="https://static.cloudflareinsights.com/beacon.min.js"></script>'
 SMTP = dict(SMTP_HOST='smtp.example.test', SMTP_USERNAME='owner', SMTP_PASSWORD='dummy',
             ALERT_TO='owner@example.test')
 
@@ -40,6 +45,8 @@ class Transports:
         self.writes = []
         self.public_reads = []
         self.bad_asset = ''
+        self.unavailable = ''
+        self.home_insertion = b''
 
     def issue(self, number, body, user=OWNER, **changes):
         self.issues[number] = dict(number=number, title=f'Original title #{number}', body=body,
@@ -51,7 +58,13 @@ class Transports:
         if parsed.hostname == 'bassbeermap.com':
             name = parsed.path.lstrip('/') or 'index.html'
             self.public_reads.append(name)
-            return io.BytesIO(b'wrong bytes' if name == self.bad_asset else (self.root / name).read_bytes())
+            if self.unavailable == name:
+                raise HTTPError(address, 503, 'Unavailable', None, None)
+            body = b'wrong bytes' if name == self.bad_asset else (self.root / name).read_bytes()
+            if name == 'index.html' and self.home_insertion:
+                assert b'</body>' in body
+                body = body.replace(b'</body>', self.home_insertion + b'</body>', 1)
+            return io.BytesIO(body)
         assert parsed.hostname == 'api.github.com'
         path = parsed.path.removeprefix(f'/repos/{REPO}/issues')
         method = request.get_method()
@@ -139,6 +152,18 @@ class VenueCaseTests(unittest.TestCase):
         send = self.smtp.return_value.__enter__.return_value.send_message
         return [call.args[0].get_content() for call in send.call_args_list]
 
+    def notify_live(self, *, homepage_resolution='none'):
+        with self.mock_git_snapshot():
+            return notify_live_review(REVISION, self.report, self.store, self.api,
+                                      opener=self.services.open, smtp_factory=self.smtp,
+                                      environ=dict(SMTP, GITHUB_RUN_ID='12345'),
+                                      homepage_resolution=homepage_resolution)
+
+    def homepage_issue(self):
+        issues = [issue for issue in self.services.issues.values() if issue['body'].startswith(MARKER)]
+        self.assertEqual(len(issues), 1)
+        return issues[0]
+
     def git_bytes(self, revision, name):
         self.assertEqual(revision, REVISION)
         return (self.root / name).read_bytes()
@@ -158,30 +183,29 @@ class VenueCaseTests(unittest.TestCase):
         before = copy.deepcopy(self.services.issues)
         with self.mock_git_snapshot():
             report, cases = verified_cases(REVISION, opener=self.services.open)
-        self.assertEqual(set(self.services.public_reads), {'directory-release.json', 'index.html',
-                                                           'latest-bass-directory.pdf', 'pubs.csv'})
+        self.assertEqual(self.services.public_reads, list(DIRECTORY_PATHS))
         routes = self.sync(cases)
         self.assertEqual(routes, {case['item_key']: self.api.url(NUMBERS[key]) for key, case in cases.items()})
         self.assertEqual([(method, path) for method, path, _ in self.services.writes],
-                         [('PATCH', '/101'), ('PATCH', '/102'), ('PATCH', '/103')])
+                         [('PATCH', '/27'), ('PATCH', '/28'), ('PATCH', '/29')])
         for number in NUMBERS.values():
             self.assertIn(f'Original owner evidence for #{number}', self.services.issues[number]['body'])
             self.assertEqual(self.services.issues[number]['title'], before[number]['title'])
         for number in (95, 96, 97, 98):
             self.assertEqual(self.services.issues[number], before[number])
-        self.assertIn('WV13 1RT', self.services.issues[101]['body'])
-        self.assertIn('business/863929', self.services.issues[102]['body'])
-        self.assertIn('DE1 2DG', self.services.issues[103]['body'])
-        self.assertIn('DE1 2DQ', self.services.issues[103]['body'])
+        self.assertIn('WV13 1RT', self.services.issues[27]['body'])
+        self.assertIn('business/863929', self.services.issues[28]['body'])
+        self.assertIn('DE1 2DG', self.services.issues[29]['body'])
+        self.assertIn('DE1 2DQ', self.services.issues[29]['body'])
         report['case_urls'] = routes
         self.assertTrue(notify(report, state_store=self.store, environ=SMTP, smtp_factory=self.smtp))
         self.assertEqual(len(self.messages()), 2)
-        for number in (102, 103):
+        for number in (28, 29):
             self.assertEqual(sum(self.api.url(number) in text for text in self.messages()), 1)
-        self.assertTrue(all(self.api.url(101) not in text and self.api.url(5) not in text for text in self.messages()))
+        self.assertTrue(all(self.api.url(27) not in text and self.api.url(5) not in text for text in self.messages()))
         ledger = self.services.issues[5]
         self.assertEqual('closed', ledger['state'])
-        self.assertIn(self.api.url(101), ledger['body'])
+        self.assertIn(self.api.url(27), ledger['body'])
         self.assertEqual(decode_state(ledger['body'])['items'][cases[THREE_CROWNS]['item_key']],
                          item_fingerprint(notification_items(report)[cases[THREE_CROWNS]['item_key']]))
         writes = list(self.services.writes)
@@ -208,8 +232,8 @@ class VenueCaseTests(unittest.TestCase):
             self.assertIn('bristolbagpiper owns the request', message)
             self.assertIn('DE1 2TQ', message)
             self.assertFalse((Path(directory) / 'untouched').exists())
-            acknowledge(self.api, 103, postcode_event['comment']['id'], message)
-            acknowledge(self.api, 103, postcode_event['comment']['id'], message)
+            acknowledge(self.api, 29, postcode_event['comment']['id'], message)
+            acknowledge(self.api, 29, postcode_event['comment']['id'], message)
             self.assertEqual(len([write for write in self.services.writes if write[0] == 'POST']), 1)
             incoming = self.event(TIGER, 'postcode incoming https://example.test/tiger Lockup Yard, Derby DE1 2DG')
             _, apply = handle_case_response(self.root, stage, incoming, self.api, self.cases)
@@ -228,7 +252,7 @@ class VenueCaseTests(unittest.TestCase):
         foreign_issue = self.event(THREE_CROWNS, text, number=98)
         pull_request = self.event(THREE_CROWNS, text, number=97)
         ledger = self.event(THREE_CROWNS, text, number=5)
-        wrong_ticket = self.event(THREE_CROWNS, text, number=102)
+        wrong_ticket = self.event(THREE_CROWNS, text, number=28)
         edited = self.event(THREE_CROWNS, text)
         self.services.comments[edited['comment']['id']]['updated_at'] = '2026-12-03T20:01:00Z'
         for event in (wrong_user, forged_author, foreign_issue, pull_request, ledger, wrong_ticket, edited):
@@ -264,21 +288,131 @@ class VenueCaseTests(unittest.TestCase):
         _, text = format_outcome(outcome, {k: v for k, v in routed.items() if k != key}, {key: routed[key]})
         self.assertTrue(all(self.api.url(number) in text for number in NUMBERS.values()))
         self.assertNotIn(self.api.url(5), text)
+        self.services.home_insertion = BEACON
         run = SimpleNamespace(data={}, env=dict(SMTP, GITHUB_REPOSITORY=REPO, GITHUB_RUN_ID='123'),
-                              outcome=lambda *, opener: dict(outcome))
+                              outcome=lambda *, opener: dict(outcome, readback=readback_at(REVISION, opener=opener)))
         with self.mock_git_snapshot():
             for _ in range(2):
                 self.assertEqual(finalize(run, self.store, opener=self.services.open,
                                           smtp_factory=self.smtp, case_api=self.api)['status'], 'published')
-        self.assertEqual(len(self.messages()), 1)
+        publication, alert = self.messages()
+        self.assertTrue(all(self.api.url(number) in publication for number in NUMBERS.values()))
+        self.assertIn('The homepage failed its separate health check', publication)
+        self.assertIn(self.api.url(self.homepage_issue()['number']), alert)
 
     def test_unverified_revision_fails_before_github_writes(self):
         self.services.bad_asset = 'directory-release.json'
         with self.mock_git_snapshot():
             with self.assertRaisesRegex(ValueError, 'current verified Pages release'):
                 verified_cases(REVISION, opener=self.services.open)
-        self.assertEqual(self.services.public_reads, ['index.html', 'directory-release.json'])
+        self.assertEqual(self.services.public_reads, list(DIRECTORY_PATHS))
         self.assertEqual(self.services.writes, [])
+
+    def test_beacon_sends_changed_venue_links_and_a_separate_deduped_homepage_alert(self):
+        self.services.home_insertion = BEACON
+        self.assertTrue(self.notify_live())
+        regular, postcode, alert = self.messages()
+        self.assertIn(self.api.url(28), regular)
+        self.assertIn(self.api.url(29), postcode)
+        self.assertTrue(all(self.api.url(27) not in body for body in self.messages()))
+        self.assertTrue(all('The homepage failed its separate health check' in body for body in (regular, postcode)))
+        ticket = self.homepage_issue()
+        self.assertIn('differs from the exact committed index.html bytes', alert)
+        self.assertIn(self.api.url(ticket['number']), alert)
+        self.assertIn(REVISION, alert)
+        self.assertIn('/actions/runs/12345', alert)
+        self.assertIn('Visitors may have trouble', alert)
+        self.assertEqual(self.services.issues[5]['state'], 'closed')
+        self.assertNotIn(MARKER, self.services.issues[5]['body'])
+        writes = list(self.services.writes)
+        self.assertFalse(self.notify_live())
+        self.assertEqual(self.services.writes, writes)
+        self.assertEqual(len(self.messages()), 3)
+
+    def test_bad_data_blocks_venue_mail_and_case_sync_with_perfect_or_unavailable_home(self):
+        self.services.bad_asset = 'latest-bass-directory.pdf'
+        with self.assertRaisesRegex(PagesReleaseError, 'latest-bass-directory.pdf differs'):
+            self.notify_live()
+        self.assertEqual(self.services.writes, [])
+        self.assertEqual(self.messages(), [])
+        self.services.unavailable = 'index.html'
+        with self.assertRaisesRegex(PagesReleaseError, 'latest-bass-directory.pdf differs'):
+            self.notify_live()
+        self.assertTrue(all(path not in {'/5', '/27', '/28', '/29'} for _, path, _ in self.services.writes))
+        alert, = self.messages()
+        self.assertIn('HTTP 503', alert)
+        self.assertIn('Directory data verification also failed', alert)
+        self.assertNotIn('matched the pinned release', alert)
+
+    def test_homepage_outage_alert_can_retry_and_recover_on_the_same_ticket(self):
+        self.services.unavailable = 'index.html'
+        smtp = self.smtp.return_value.__enter__.return_value
+        smtp.login.side_effect = [None, None, TimeoutError('login did not complete')]
+        with self.assertRaises(TimeoutError):
+            self.notify_live()
+        self.assertEqual(len(self.messages()), 2)
+        ticket = self.homepage_issue()
+        self.assertEqual(ticket['state'], 'open')
+        self.assertFalse(decode_state(ticket['body'])['pending'])
+        smtp.login.side_effect = None
+        self.assertFalse(self.notify_live())
+        self.assertIn('HTTP 503', self.messages()[-1])
+        self.assertIn('matched the pinned release', self.messages()[-1])
+        self.services.unavailable = ''
+        self.assertFalse(self.notify_live())
+        self.assertEqual(ticket['state'], 'closed')
+        self.assertEqual(len(self.messages()), 3)
+        self.services.unavailable = 'index.html'
+        self.assertFalse(self.notify_live())
+        self.assertEqual(self.homepage_issue()['number'], ticket['number'])
+        self.assertIn(self.api.url(ticket['number']), self.messages()[-1])
+        self.assertEqual(len(self.messages()), 4)
+
+    def test_uncertain_homepage_delivery_needs_its_own_resolution(self):
+        self.services.home_insertion = BEACON
+        smtp = self.smtp.return_value.__enter__.return_value
+        smtp.send_message.side_effect = [{}, {}, TimeoutError('after DATA')]
+        with self.assertRaisesRegex(RuntimeError, 'SMTP outcome is uncertain'):
+            self.notify_live()
+        ticket = self.homepage_issue()
+        self.assertIn('homepage_resolution', ticket['body'])
+        self.assertEqual(decode_state(ticket['body'])['pending']['homepage']['status'], 'uncertain')
+        self.assertFalse(decode_state(self.services.issues[5]['body'])['pending'])
+        self.assertFalse(self.notify_live())
+        self.assertEqual(len(self.messages()), 3)
+        smtp.send_message.side_effect = None
+        self.assertFalse(self.notify_live(homepage_resolution='confirm_not_sent'))
+        self.assertEqual(len(self.messages()), 4)
+        self.assertFalse(decode_state(ticket['body'])['pending'])
+
+    def test_primary_mail_failure_still_sends_the_homepage_alert(self):
+        self.services.home_insertion = BEACON
+        smtp = self.smtp.return_value.__enter__.return_value
+        smtp.send_message.side_effect = [TimeoutError('after DATA'), {}]
+        with self.assertRaisesRegex(RuntimeError, 'SMTP outcome is uncertain'):
+            self.notify_live()
+        self.assertIn(self.api.url(self.homepage_issue()['number']), self.messages()[-1])
+        self.assertTrue(decode_state(self.services.issues[5]['body'])['pending'])
+
+    def test_homepage_receipt_write_failure_holds_accepted_smtp_attempt(self):
+        self.services.home_insertion = BEACON
+        request = self.api.request
+
+        def fail_acknowledgement(method, endpoint, payload=None):
+            if method == 'PATCH' and payload['body'].startswith(MARKER) and decode_state(payload['body'])['items']:
+                raise OSError('homepage receipt write failed')
+            return request(method, endpoint, payload)
+
+        with patch.object(self.api, 'request', side_effect=fail_acknowledgement):
+            with self.assertRaisesRegex(OSError, 'homepage receipt write failed'):
+                self.notify_live()
+        ticket = self.homepage_issue()
+        self.assertEqual(decode_state(ticket['body'])['pending']['homepage']['status'], 'reserved')
+        self.assertFalse(self.notify_live())
+        self.assertFalse(self.notify_live(homepage_resolution='confirm_sent'))
+        self.assertIn('homepage', decode_state(ticket['body'])['items'])
+        self.assertFalse(decode_state(ticket['body'])['pending'])
+        self.assertEqual(len(self.messages()), 3)
 
     def test_rejected_upload_keeps_verified_index_and_records_outcome(self):
         report = dict(self.report, case_urls=self.sync())
@@ -295,6 +429,28 @@ class VenueCaseTests(unittest.TestCase):
         self.assertTrue(after.startswith(index))
         self.assertIn('upload:push:321:failure', decode_state(after)['items'])
 
+    def test_recorded_pdf_rerun_retries_homepage_delivery_only(self):
+        self.services.home_insertion = BEACON
+        with self.mock_git_snapshot():
+            outcome = {'status': 'already_live', 'event_id': 'push:123', 'kind': 'push',
+                       'readback': readback_at(REVISION, opener=self.services.open)}
+            run = SimpleNamespace(data={}, env=SMTP, outcome=lambda **kwargs: outcome)
+            pending = self.smtp.return_value.__enter__.return_value
+            pending.login.side_effect = [None, TimeoutError('homepage SMTP login failed')]
+            with self.assertRaises(TimeoutError):
+                finalize(run, self.store, opener=self.services.open, smtp_factory=self.smtp, case_api=self.api)
+            self.assertEqual(len(self.messages()), 1)
+            self.assertIn('upload:push:123:success', decode_state(self.services.issues[5]['body'])['items'])
+            run.data['already_recorded'] = True
+            run.outcome = lambda **kwargs: None
+            pending.login.side_effect = None
+            with patch('pdf_upload_outcome.git', return_value=REVISION):
+                for _ in range(2):
+                    self.assertIsNone(finalize(run, self.store, opener=self.services.open,
+                                               smtp_factory=self.smtp, case_api=self.api))
+        self.assertEqual(len(self.messages()), 2)
+        self.assertIn(self.api.url(self.homepage_issue()['number']), self.messages()[-1])
+
     def test_mere_source_warning_does_not_get_a_case(self):
         report = copy.deepcopy(self.report)
         report['records'][CARDIGAN[1]].update(review_category='source_warning',
@@ -304,12 +460,12 @@ class VenueCaseTests(unittest.TestCase):
         self.assertNotIn(CARDIGAN, cases)
         self.assertNotIn(self.cases[CARDIGAN]['item_key'], notification_items(report))
         self.assertNotIn(self.cases[CARDIGAN]['item_key'], self.sync(cases))
-        self.assertFalse(any(path == '/102' for _, path, _ in self.services.writes))
+        self.assertFalse(any(path == '/28' for _, path, _ in self.services.writes))
 
     def test_new_case_can_be_created_once_and_ambiguous_owner_cases_stop(self):
-        del self.services.issues[102]
+        del self.services.issues[28]
         routes = self.sync()
-        self.assertNotEqual(routes[self.cases[CARDIGAN]['item_key']], self.api.url(102))
+        self.assertNotEqual(routes[self.cases[CARDIGAN]['item_key']], self.api.url(28))
         self.assertEqual(sum(write[0] == 'POST' for write in self.services.writes), 1)
         self.assertEqual(self.sync(), routes)
         self.assertEqual(sum(write[0] == 'POST' for write in self.services.writes), 1)

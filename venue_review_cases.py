@@ -126,14 +126,15 @@ def head_commit():
 
 
 def verified_cases(commit, *, opener=urllib.request.urlopen):
-    """Check public bytes, then validate the exact Git snapshot used as evidence."""
-    from pdf_upload_outcome import readback
+    """Check the public directory files before accepting venue evidence."""
+    from request_pages_release import PagesReleaseError, verify_directory_at
 
     if not re.fullmatch(SHA, commit):
         raise ValueError('Use a full Git revision for venue cases')
-    matches, _ = readback(commit, opener)
-    if not matches:
-        raise ValueError('Venue case evidence requires the current verified Pages release')
+    try:
+        verify_directory_at(commit, opener=opener)
+    except PagesReleaseError as error:
+        raise ValueError(f'Venue case evidence requires the current verified Pages release. {error}') from error
     return cases_at_revision(commit)
 
 

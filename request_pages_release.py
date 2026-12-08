@@ -1,5 +1,6 @@
 """Request and verify the branch-based GitHub Pages release after workflow pushes."""
 import hashlib
+import http.client
 import json
 import os
 import subprocess
@@ -10,17 +11,22 @@ from pathlib import Path
 
 
 API_VERSION = '2026-03-10'
-ASSET_PATHS = ('index.html', 'directory-release.json', 'latest-bass-directory.pdf', 'pubs.csv')
+LIVE_URL = 'https://bassbeermap.com'
+DIRECTORY_PATHS = ('directory-release.json', 'latest-bass-directory.pdf', 'pubs.csv')
+ASSET_PATHS = (*DIRECTORY_PATHS, 'index.html')
 WORKER_CONFIG_URL = 'https://bassbeermap.bristolbagpiper.workers.dev/api/report-problem?config=1'
 VISITOR_CHECKS = {
-    'index.html': (b'id="problemReportForm"', b'directory-release.json',
-                   b'latest-bass-directory.pdf',
-                   b'https://bassbeermap.bristolbagpiper.workers.dev/api/report-problem'),
+    'problem report form': b'id="problemReportForm"',
+    'directory JSON reference': b'directory-release.json',
+    'original PDF reference': b'latest-bass-directory.pdf',
+    'problem report endpoint': b'https://bassbeermap.bristolbagpiper.workers.dev/api/report-problem',
 }
 
 
 class PagesReleaseError(RuntimeError):
-    pass
+    def __init__(self, message, *, readback=None):
+        super().__init__(message)
+        self.readback = readback
 
 
 class GitHubHTTPError(PagesReleaseError):
@@ -50,7 +56,7 @@ def _json_request(url, *, token, method='GET', data=None, opener=urllib.request.
         raise PagesReleaseError(f'GitHub API request failed: {type(error).__name__}') from None
 
 
-def _asset_bytes(path, *, opener=urllib.request.urlopen):
+def _asset_bytes(path, *, opener=urllib.request.urlopen, exact_url=False):
     request = urllib.request.Request(path, headers={'Cache-Control': 'no-cache',
                                                     'User-Agent': 'BassBeerMap-Pages-readback'})
     try:
@@ -58,10 +64,12 @@ def _asset_bytes(path, *, opener=urllib.request.urlopen):
             status = getattr(response, 'status', 200)
             if status != 200:
                 raise PagesReleaseError(f'Visitor readback returned HTTP {status} for {path}')
+            if exact_url and getattr(response, 'geturl', lambda: path)() != path:
+                raise PagesReleaseError(f'Visitor readback redirected away from {path}')
             return response.read()
     except urllib.error.HTTPError as error:
         raise PagesReleaseError(f'Visitor readback returned HTTP {error.code} for {path}') from None
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         raise PagesReleaseError(f'Visitor readback failed for {path}: {type(error).__name__}') from None
 
 
@@ -82,16 +90,65 @@ def _check_site_mode(site):
         raise PagesReleaseError('GitHub Pages custom domain no longer matches bassbeermap.com; stop and reassess.')
 
 
-def _check_public_assets(expected, *, base_url, opener):
-    for path, committed in expected.items():
-        url = base_url.rstrip('/') + ('/' if path == 'index.html' else '/' + path)
-        served = _asset_bytes(url, opener=opener)
-        if hashlib.sha256(served).digest() != hashlib.sha256(committed).digest():
-            return False, path
-        required = VISITOR_CHECKS.get(path, ())
-        if any(fragment not in served for fragment in required):
-            raise PagesReleaseError(f'Visitor path does not contain required {path} behavior.')
-    return True, None
+def _check_directory(expected, root, opener):
+    hashes, errors = {}, []
+    for path in DIRECTORY_PATHS:
+        try:
+            served = _asset_bytes(root + path, opener=opener)
+        except PagesReleaseError as error:
+            errors.append(str(error))
+            continue
+        if served != expected[path]:
+            errors.append(f'{path} differs from the exact committed bytes')
+        else:
+            hashes[path] = hashlib.sha256(served).hexdigest()
+
+    return {'asset_sha256': hashes, 'directory_errors': errors}
+
+
+def _check_homepage(expected, root, opener):
+    home = {'url': root, 'problems': [], 'expected_sha256': hashlib.sha256(expected).hexdigest()}
+    try:
+        served = _asset_bytes(root, opener=opener, exact_url=True)
+    except PagesReleaseError as error:
+        home['problems'].append(str(error))
+    else:
+        home['served_sha256'] = hashlib.sha256(served).hexdigest()
+        if served != expected:
+            home['problems'].append('Served HTML differs from the exact committed index.html bytes')
+        missing = [name for name, marker in VISITOR_CHECKS.items() if marker not in served]
+        if missing:
+            home['problems'].append('Missing visitor markers: ' + ', '.join(missing))
+    return home
+
+
+def check_readback(commit, expected, *, base_url, opener):
+    root = base_url.rstrip('/') + '/'
+    return dict(_check_directory(expected, root, opener), commit=commit,
+                homepage=_check_homepage(expected['index.html'], root, opener))
+
+
+def readback_at(commit, *, opener=urllib.request.urlopen):
+    expected = {path: _git_bytes(commit, path) for path in ASSET_PATHS}
+    return check_readback(commit, expected, base_url=LIVE_URL, opener=opener)
+
+
+def verify_directory_at(commit, *, opener=urllib.request.urlopen):
+    expected = {path: _git_bytes(commit, path) for path in DIRECTORY_PATHS}
+    require_directory(_check_directory(expected, LIVE_URL + '/', opener))
+
+
+def require_directory(readback):
+    if readback['directory_errors'] or set(readback['asset_sha256']) != set(DIRECTORY_PATHS):
+        problems = '; '.join(readback['directory_errors']) or 'missing directory file readback evidence'
+        raise PagesReleaseError(f'Directory data verification failed: {problems}', readback=readback)
+
+
+def homepage_note(homepage):
+    if homepage and homepage['problems']:
+        return ('The public PDF, directory JSON and CSV matched the release. The homepage failed its separate '
+                'health check. Visitors may have trouble opening or using the map.')
+    return ''
 
 
 def _feedback_configured(opener):
@@ -102,7 +159,7 @@ def _feedback_configured(opener):
         return False
 
 
-def publish_and_verify(*, repository, expected_commit, token, base_url='https://bassbeermap.com',
+def publish_and_verify(*, repository, expected_commit, token, base_url=LIVE_URL,
                        timeout_seconds=600, poll_seconds=10, opener=urllib.request.urlopen,
                        sleep=time.sleep, run=subprocess.run, monotonic=time.monotonic):
     if not repository or '/' not in repository or not expected_commit:
@@ -141,17 +198,14 @@ def publish_and_verify(*, repository, expected_commit, token, base_url='https://
         build = _json_request(latest_url, token=token, opener=opener)
 
     while True:
-        try:
-            matched, changed_path = _check_public_assets(expected, base_url=base_url, opener=opener)
-            if matched:
-                hashes = {path: hashlib.sha256(data).hexdigest() for path, data in expected.items()}
-                return {'commit': expected_commit, 'build_status': 'built', 'build_requested': requested,
-                        'asset_sha256': hashes, 'feedback_endpoint_configured': _feedback_configured(opener)}
-            last_mismatch = changed_path
-        except PagesReleaseError as error:
-            last_mismatch = str(error)
+        readback = check_readback(expected_commit, expected, base_url=base_url, opener=opener)
+        if not readback['directory_errors']:
+            return dict(readback, build_status='built', build_requested=requested,
+                        feedback_endpoint_configured=_feedback_configured(opener))
         if monotonic() >= deadline:
-            raise PagesReleaseError(f'Pages build completed but visitor readback did not match: {last_mismatch}')
+            problems = '; '.join(readback['directory_errors'])
+            raise PagesReleaseError(f'Pages build completed but directory visitor readback did not match: {problems}',
+                                    readback=readback)
         sleep(poll_seconds)
 
 
@@ -159,7 +213,13 @@ def main():
     repository = os.environ.get('GITHUB_REPOSITORY', '')
     expected_commit = os.environ.get('EXPECTED_PAGES_COMMIT', '')
     token = os.environ.get('GH_TOKEN', '')
-    result = publish_and_verify(repository=repository, expected_commit=expected_commit, token=token)
+    try:
+        result = publish_and_verify(repository=repository, expected_commit=expected_commit, token=token)
+    except PagesReleaseError as error:
+        if error.readback is not None:
+            _write_readback_output(error.readback)
+        raise
+    _write_readback_output(result)
     print(json.dumps(result, sort_keys=True))
     summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
     if summary_path:
@@ -170,10 +230,24 @@ def main():
             summary.write(f"- Build requested in this run: `{str(result['build_requested']).lower()}`\n")
             for path, digest in result['asset_sha256'].items():
                 summary.write(f'- Served `{path}` SHA-256: `{digest}`\n')
+            problems = result['homepage']['problems']
+            summary.write(f'- Homepage health: {"; ".join(problems) if problems else "passed"}\n')
             feedback = 'configured' if result['feedback_endpoint_configured'] else 'unavailable or unconfigured'
             summary.write(f'- Feedback endpoint config GET: {feedback}\n')
+    warn_health(result)
+
+
+def _write_readback_output(result):
+    if output := os.environ.get('GITHUB_OUTPUT'):
+        with open(output, 'a', encoding='utf-8') as stream:
+            stream.write(f'readback={json.dumps(result)}\n')
+
+
+def warn_health(result):
+    for reason in result['homepage']['problems']:
+        print(f'::warning::Homepage health check failed. {reason}.')
     if not result['feedback_endpoint_configured']:
-        print('::warning::The map is published. The public feedback endpoint configuration could not be verified.')
+        print('::warning::The public feedback endpoint configuration could not be verified.')
 
 
 if __name__ == '__main__':

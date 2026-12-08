@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import build_change_report
 import pdf_source_selector
 import pdf_upload_outcome as importer
-from notify_location_review import GitHubIssueStateStore, decode_state, notify
+from notify_location_review import GitHubIssueStateStore, decode_state, notify, read_publication
 from promote_checked_commit import ValidationUnconfirmed
 from request_pages_release import PagesReleaseError
 
@@ -232,6 +232,55 @@ class UploadOutcomeTests(unittest.TestCase):
         notify(ordinary_report, publication=publication, environ=ENV,
                state_store=self.store, smtp_factory=self.services.smtp)
         self.assertEqual(len(self.services.mail), 1)
+
+    def test_built_pdf_outcome_uses_exact_directory_data_when_homepage_is_unavailable(self):
+        run, source = self.select(self.upload('December.pdf', DECEMBER, 103))
+        run.compare(source, self.store)
+        commit = self.commit(DECEMBER, [ROW, NEW], 'December 2026', REVIEW, run.marker())
+        self.services.main = commit
+        self.services.build = {'commit': commit, 'status': 'built'}
+        self.services.assets = importer.assets_at(commit)
+
+        def homepage_unavailable(request, timeout):
+            if request.full_url == importer.LIVE_URL + '/':
+                raise TimeoutError('homepage timed out')
+            return self.services.open(request, timeout)
+
+        result = run.verify_pages(commit, opener=homepage_unavailable, timeout_seconds=0)
+        self.assertIn('TimeoutError', result['homepage']['problems'][0])
+        self.assertEqual(result['asset_sha256']['latest-bass-directory.pdf'], importer.digest(DECEMBER))
+        for _ in range(2):
+            self.assertEqual(self.finish(run)['status'], 'published')
+        self.assertEqual(len(self.services.mail), 1)
+        subject, body = self.body()
+        self.assertIn('December 2026 published', subject)
+        self.assertIn('Verified directory files for commit ' + commit, body)
+        self.assertIn('The homepage failed its separate health check', body)
+
+    def test_manual_publication_report_requires_build_and_current_exact_directory_files(self):
+        commit = self.commit(DECEMBER, [ROW, NEW], 'December 2026')
+        self.services.assets = importer.assets_at(commit)
+        self.services.assets['index.html'] += b'<script src="/analytics.js"></script>'
+        self.services.build = {'commit': commit, 'status': 'built', 'updated_at': '2026-12-01'}
+
+        def opener(request, timeout):
+            if urlsplit(request.full_url).path.endswith('/deployments'):
+                return Response(b'[]')
+            return self.services.open(request, timeout)
+
+        def replay():
+            return read_publication(commit, self.baseline, '2026-12-01', self.store.repository,
+                                    self.store.token, readback=importer.readback(commit, opener),
+                                    opener=opener, environ={})
+
+        self.assertEqual(replay()['pdf_revision'], commit)
+        self.services.assets['pubs.csv'] += b'corrupt bytes'
+        with self.assertRaisesRegex(PagesReleaseError, 'pubs.csv differs'):
+            replay()
+        self.services.assets = importer.assets_at(commit)
+        self.services.build['status'] = 'queued'
+        with self.assertRaisesRegex(ValueError, 'Cannot verify live publication'):
+            replay()
 
     def test_unconfirmed_actions_validation_is_reported_as_unconfirmed(self):
         env = dict(self.upload('December.pdf', DECEMBER, 101), GITHUB_RUN_ATTEMPT='1')

@@ -75,8 +75,11 @@ def _format_change(name, values):
     return f"{name}: {_clean(old)} → {_clean(new)}"
 
 
-def format_publication(report, items=None, *, include_empty_questions=True, summary_notes=()):
+def format_publication(report, items=None, *, include_empty_questions=True, summary_notes=(), homepage=None):
     """Render the published edition as a concise owner-facing email."""
+    from request_pages_release import homepage_note
+
+    note = homepage_note(homepage)
     publication = report.get("publication", {})
     pdf_changed = publication.get("pdf_changed", False)
     lines = [f"Bass directory — {report.get('edition', 'Published edition')}",
@@ -98,6 +101,8 @@ def format_publication(report, items=None, *, include_empty_questions=True, summ
         lines.append(f"Live changes: {len(added):,} added, {len(removed):,} removed, {len(changes):,} updated.")
     if summary_notes:
         lines.extend(["", *summary_notes])
+    if note:
+        lines.extend(["", note])
 
     if added:
         lines.extend(["", "Added listings:"])
@@ -162,7 +167,8 @@ def format_publication(report, items=None, *, include_empty_questions=True, summ
     elif include_empty_questions:
         lines.extend(["", "There are no outstanding owner decisions."])
 
-    lines.extend(["", f"Live directory: {report.get('live_url', 'https://bassbeermap.com/')}"])
+    link_label = 'Homepage (health check failed)' if note else 'Live directory'
+    lines.extend(["", f"{link_label}: {report.get('live_url', 'https://bassbeermap.com/')}"])
     return "\n".join(lines)
 
 

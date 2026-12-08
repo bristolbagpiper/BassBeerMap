@@ -76,6 +76,19 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           EXPECTED_PAGES_COMMIT: ${{ steps.publication.outputs.commit }}
         run: python request_pages_release.py
+      - name: Send independent homepage alert
+        if: always() && !cancelled() && steps.pages_release.outputs.readback != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          ALERT_FROM: ${{ secrets.ALERT_FROM }}
+          PAGES_READBACK: ${{ steps.pages_release.outputs.readback }}
+        run: python homepage_health.py
       - name: Report Pages deployment failure
         if: failure() && steps.pages_release.outcome == 'failure'
         uses: actions/github-script@v7

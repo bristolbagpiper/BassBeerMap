@@ -308,13 +308,15 @@ jobs:
           PUBLICATION_OUTCOME: ${{ steps.publication.outcome }}
           PUBLICATION_STATE: ${{ steps.publication.outputs.state }}
           PAGES_OUTCOME: ${{ steps.pages_release.outcome }}
+          HOMEPAGE_HEALTH: ${{ steps.pages_release.outputs.homepage_health }}
         run: |
           {
             echo "## Import outcome"
             echo "- Candidate ingestion: ${CANDIDATE_INGEST_OUTCOME:-not reached}"
             echo "- Candidate validation: ${CANDIDATE_VALIDATION_OUTCOME:-not reached}"
             echo "- Repository publication: ${PUBLICATION_STATE:-${PUBLICATION_OUTCOME:-not reached}}"
-            echo "- GitHub Pages deployment/readback: ${PAGES_OUTCOME:-not reached}"
+            echo "- GitHub Pages deployment and directory file readback: ${PAGES_OUTCOME:-not reached}"
+            echo "- Homepage health: ${HOMEPAGE_HEALTH:-not checked by the Pages step}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Send the owner PDF outcome

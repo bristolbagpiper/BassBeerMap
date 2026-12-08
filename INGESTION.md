@@ -23,7 +23,8 @@ The browser consumes `directory-release.json` alone, so cached versions of
 separate CSV/coordinate files cannot be combined into an incorrect pin.
 
 Each published PDF edition or revision generates one owner email after live
-readback. It compares the two published directories by permanent venue ID and
+readback verifies the exact original PDF, `directory-release.json`, and `pubs.csv`
+against the pinned release. It compares the two published directories by permanent venue ID and
 includes open owner questions, even when the revised PDF has identical listings.
 The notification workflow reserves the publication commit and changed questions
 on issue #5 before sending. A retry uses the original commit pair.
@@ -331,6 +332,34 @@ the latter releases the reservation for a new attempt. There is no automatic
 retry claim for ambiguous outcomes. A quiet run still prunes cleared questions
 from active receipt state, so a genuinely reappearing question can be sent
 again. Notification failures fail visibly and open a separate GitHub issue.
+
+The homepage must return successfully at `/`, match the pinned `index.html`
+byte for byte, and contain the directory JSON, original PDF and problem-report
+markers. If the homepage fails, the owner receives a separate email with the
+observed reason, likely visitor impact, workflow run and a link to the homepage
+health ticket. The venue and PDF channels use the verified directory files and
+describe degraded homepage health when it affects the release they checked.
+Corrupt or unavailable directory files prevent case synchronization and any
+mail claiming the directory was verified.
+
+Repeated observations of the same homepage fault stay quiet. The first healthy
+readback closes the homepage ticket once any held mail attempt is resolved. A
+recurring fault reuses the ticket. Resolve an ambiguous homepage send using
+`homepage_resolution` in **Location review notifications** after checking the
+mailbox. Use `uncertain_resolution` for delivery receipts on issue #5.
+
+On a GitHub runner with a checkout of the feature branch and commit `139e632`
+available, run the read-only acceptance from the repository root.
+
+```sh
+python -m tests.accept_live_readback
+```
+
+It uses real public GETs for the four visitor resources at that pinned
+deployment. The command exercises venue routing, a PDF outcome and quiet reruns
+with in-memory GitHub issues and SMTP. It requires no secrets and fails if the
+directory files served by the site no longer match the pinned deployment.
+
 The daily map check keeps its read-only integrity schedule, while
 Google comparisons and the full independent FSA audit remain manually usable;
 weekly research is manual-only.

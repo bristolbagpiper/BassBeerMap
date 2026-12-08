@@ -62,13 +62,18 @@ def _await_validation(url, token, sha, branch, *, request, sleep, monotonic, tim
 
 
 def promote(repository, token, execution, *, run=git, request=_json_request,
-            sleep=time.sleep, monotonic=time.monotonic, timeout=1200, before_publish=None):
+            sleep=time.sleep, monotonic=time.monotonic, timeout=1200, before_publish=None, owner_venue=False):
     if not re.fullmatch(r'[0-9]+-[0-9]+', execution) or not token:
         raise ValueError('The workflow run, attempt and repository token are required.')
     sha = run('rev-parse', 'HEAD')
     parent = run('rev-parse', 'HEAD^')
     paths = set(run('diff', '--name-only', '-z', parent, sha).rstrip('\0').split('\0'))
-    if not paths or not paths <= DATA_PATHS:
+    allowed = DATA_PATHS
+    if owner_venue:
+        if before_publish is None or 'latest-bass-directory.pdf' in paths:
+            raise ValueError('Owner venue promotion requires current authority and an unchanged PDF.')
+        allowed = DATA_PATHS | {'ingestion-decisions.json'}
+    if not paths or not paths <= allowed:
         raise ValueError('Automatic promotion can only publish recognised data files.')
     if 'trading-notices.json' in paths and paths != {'trading-notices.json', 'directory-release.json'}:
         raise ValueError('A reviewed trading candidate must contain only the notice manifest and its public bundle.')

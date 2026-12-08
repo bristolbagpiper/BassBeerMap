@@ -95,7 +95,8 @@ async function runWorkflow({ env, event, manifestBytes, bundleBytes, commit,
   function review(commit, manifestBytes, bundleBytes) {
     let publicReadback;
     return new ReviewRun({ github, source: JSON.parse(manifestBytes), bundle: JSON.parse(bundleBytes),
-      today: utcDay(now), commit, send: smtp, publicBundleMatches: () => publicReadback ??= checkPublicBundle(bundleBytes) });
+      today: utcDay(now), commit, send: smtp, publicBundleMatches: () => publicReadback ??= checkPublicBundle(bundleBytes),
+      ownerDecisionWorker: env.BASS_OWNER_DECISION_WORKER === '1' });
   }
   if (publisher) {
     publisher = { ...publisher,

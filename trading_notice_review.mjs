@@ -154,14 +154,14 @@ function parseDecision(body, state, today) {
 }
 
 class ReviewRun {
-  constructor({ github, source, bundle, today, commit, send, publicBundleMatches }) {
+  constructor({ github, source, bundle, today, commit, send, publicBundleMatches, ownerDecisionWorker = false }) {
     if (!validDay(today)) throw new Error('An ISO UTC date is required.');
     if (source.schema_version !== 1 || !Array.isArray(source.notices) || !Array.isArray(source.manual_hides) ||
         bundle.schema_version !== 1 || !Array.isArray(bundle.rows) || !bundle.trading_notices ||
         typeof bundle.trading_notices !== 'object' || Array.isArray(bundle.trading_notices)) {
       throw new Error('A curated notice manifest and its embedded production release are required.');
     }
-    Object.assign(this, { github, bundle, today, commit, send, publicBundleMatches });
+    Object.assign(this, { github, bundle, today, commit, send, publicBundleMatches, ownerDecisionWorker });
     this.notices = new Map(source.notices.map(notice => [notice.venue_id, notice]));
     if (this.notices.size !== source.notices.length) throw new Error('Duplicate curated trading notices.');
     this.hidden = new Set(source.manual_hides);
@@ -197,6 +197,7 @@ class ReviewRun {
         !ownerUser(comment?.user, owner) || !ownerUser(sender, owner)) return 'ignored';
     const actual = await this.github.get(issue.number);
     const state = readCase(actual);
+    if (this.ownerDecisionWorker && (!state || !comment.body?.startsWith(`${COMMAND} `))) return 'ignored';
     if (!state) return await venueReplies({ github: this.github, issue: actual, owner, today: this.today,
       bot, eventComment: comment }) ?? 'ignored';
     const issues = await this.github.issues();
@@ -213,13 +214,15 @@ class ReviewRun {
     const { state } = entry;
     if (!owner?.id || (entry.issue.state !== 'open' && !eventComment)) return 'ignored';
     const comments = await this.github.comments(entry.issue.number);
-    const replies = ownerComments(entry.issue, comments, owner);
+    const replies = ownerComments(entry.issue, comments, owner).filter(comment => !this.ownerDecisionWorker ||
+      !(comment.performed_via_github_app || /^(?:\s*\**)(?:owner (?:decision|reply) (?:received|recorded)|(?:automation|publication|workflow|bot) (?:receipt|result))/im.test(comment.body)));
     if (eventComment && !replies.some(c => c.id === eventComment.id && c.body === eventComment.body &&
       c.created_at === c.updated_at)) return 'ignored';
     entry.comments = comments;
     entry.replies = replies;
     let result = 'ignored';
     for (const comment of replies) {
+      if (this.ownerDecisionWorker && (comment !== replies.at(-1) || !comment.body.startsWith(`${COMMAND} `))) continue;
       const id = comment.id;
       let reply = 'replay';
       let message;
@@ -493,7 +496,7 @@ class ReviewRun {
     for (const entry of cases.values()) {
       await this.recoverReplies(entry, owner);
     }
-    for (const issue of issues.filter(item => venueMarker(item, owner, bot))) {
+    for (const issue of issues.filter(item => !this.ownerDecisionWorker && venueMarker(item, owner, bot))) {
       await venueReplies({ github: this.github, issue, owner, today: this.today, bot, issues });
     }
     const results = [];
@@ -519,12 +522,14 @@ class ReviewRun {
         cases.set(key, entry);
       }
       const { issue, state } = entry;
-      if (issue.state === 'open' && !state.decision && !state.manual && ['new', 'failed_pre_send'].includes(state.delivery)) {
+      if (issue.state === 'open' && !state.decision && !state.manual &&
+          !(this.ownerDecisionWorker && entry.replies?.length) && ['new', 'failed_pre_send'].includes(state.delivery)) {
         await this.github.assertMain(this.commit);
         await this.deliver(issue, state);
       }
       results.push({ issue: issue.number, key, delivery: state.delivery });
-      if (issue.state === 'open' && !state.decision && !state.manual && ['failed_pre_send', 'uncertain', 'reserved'].includes(state.delivery)) {
+      if (issue.state === 'open' && !state.decision && !state.manual &&
+          !(this.ownerDecisionWorker && entry.replies?.length) && ['failed_pre_send', 'uncertain', 'reserved'].includes(state.delivery)) {
         failures.push(issue.number);
       }
     }

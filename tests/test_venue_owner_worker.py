@@ -1,0 +1,344 @@
+import base64
+import io
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest.mock import patch
+
+from directory_release import RELEASE_FILES, read_json, read_rows, write_json, write_release
+from hermes_owner_decisions import collect, run
+from tests.test_venue_review_cases import CARDIGAN, ROOT, THREE_CROWNS, TIGER, Transports
+from venue_owner_candidate import EXTRAS, stage
+from venue_owner_evidence import Evidence, TIGER as TIGER_SOURCE
+from venue_owner_intent import OWNER_ID, REPOSITORY, body_hash, identity, owner_scope, provenance
+from venue_owner_transport import BassGitHub
+from venue_owner_workflow import Workflow
+from venue_review_cases import BOT, case_marker, load_cases, sync_cases
+
+
+HEAD = '1' * 40
+OWNER = {'id': OWNER_ID, 'type': 'User', 'login': 'bristolbagpiper'}
+DECISION = {
+    27: ('72-73 Stafford St, Willenhall WV13 1RT\n\nUse google maps pin as correct pin location - it\'s already linked correctly.',
+         {'action': 'pin', 'postcode': 'WV13 1RT'}),
+    28: ('Gwbert Rd, New Town, Cardigan SA43 1PH is correct.\n\nUse the google maps pin which is already linked correctly',
+         {'action': 'pin', 'postcode': 'SA43 1PH'}),
+    29: ('DE1 2DG is correct\n\n4 Lock Up Yard, Derby DE1 2DG', {'action': 'postcode', 'postcode': 'DE1 2DG'}),
+}
+POINTS = {27: (52.5858706, -2.056515), 28: (52.0873919, -4.6543211)}
+POSTAL_COORDS = {'WV13 1RT': {'lat': 52.5863, 'lng': -2.0568}, 'DE1 2DG': {'lat': 52.9225, 'lng': -1.4765}}
+
+
+def camra(name, street, locality, code):
+    return '<script type="application/ld+json">' + json.dumps({'@type': 'BarOrPub', 'name': name,
+        'geo': {'latitude': 52.58, 'longitude': -2.05},
+        'address': {'streetAddress': street, 'addressLocality': locality, 'postalCode': code}}) + '</script>'
+
+
+def mock_provider(request, timeout):
+    url = request.full_url
+    if url == 'https://camra.org.uk/pubs/119695':
+        body = camra('Three Crowns, Willenhall', '72-73 Stafford Street', 'Willenhall', 'WV13 1RT')
+    elif url == 'https://camra.org.uk/pubs/143461':
+        body = camra('Tiger', '4 Lock Up Yard', 'Derby', 'DE1 2DQ')
+    elif url == TIGER_SOURCE[1]:
+        body = '<dd>Tiger Bar, 4 Lock-Up Yard, Derby, DE1 2DG</dd>'
+    elif url == 'https://api.ratings.food.gov.uk/Establishments/863929':
+        body = json.dumps({'FHRSID': 863929, 'BusinessName': 'Cardigan Bowls Club',
+                           'AddressLine1': 'Gwbert Road', 'AddressLine2': 'New Town, Cardigan', 'PostCode': 'SA43 1PH'})
+    elif url == 'https://places.googleapis.com/v1/places:searchText':
+        assert request.headers['X-goog-api-key'] == 'fixture-key'
+        query = json.loads(request.data)['textQuery']
+        if 'Cardigan' in query:
+            number, name, address, cid = 28, 'Cardigan Bowls Club', 'Gwbert Road, New Town, Cardigan SA43 1PH', '4439654293868520770'
+        else:
+            number, name, address, cid = 27, 'The Three Crowns', '72-73 Stafford Street, Willenhall WV13 1RT', '16917013948016149685'
+        lat, lng = POINTS[number]
+        body = json.dumps({'places': [{'displayName': {'text': name}, 'formattedAddress': address,
+            'location': {'latitude': lat, 'longitude': lng}, 'id': f'ChIJfixtureplace{number}',
+            'googleMapsUri': f'https://maps.google.com/?cid={cid}', 'businessStatus': 'OPERATIONAL'}]})
+    else:
+        raise AssertionError(f'Unexpected provider attempt {url}')
+    return io.BytesIO(body.encode())
+
+
+class LocalApi(BassGitHub):
+    def __init__(self, root):
+        self.service = Transports(root)
+        super().__init__('fixture', self.open_fixture)
+        self.revision = HEAD
+        self.payloads = []
+        self.hidden_edit = set()
+
+    def open_fixture(self, request, timeout):
+        if request.full_url != 'https://api.github.com/graphql':
+            return self.service.open(request, timeout)
+        assert request.get_method() == 'POST'
+        query = json.loads(request.data)
+        assert 'mutation' not in query['query']
+        node = query['variables']['id']
+        reply = next(comment for comment in self.service.comments.values() if comment.get('node_id') == node)
+        body = {'data': {'node': {'id': node, 'url': reply['html_url'], 'body': reply['body'],
+            'createdAt': reply['created_at'], 'updatedAt': reply['updated_at'],
+            'lastEditedAt': reply['created_at'] if node in self.hidden_edit else None}}}
+        return io.BytesIO(json.dumps(body).encode())
+
+    def head(self):
+        return self.revision
+
+    def dispatch(self, payload):
+        self.payloads.append(payload)
+
+
+class VenueWorkerTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        fixture = read_json(ROOT / 'tests/fixtures/venue-review-cases.json')
+        registry = {key: fixture[key] for key in ('venues', 'pdf_postcode_holds')}
+        self.registry = registry
+        rows = [dict(entry['listing'], venue_id=identifier) for identifier, entry in registry['venues'].items()]
+        self.fixture_source = [next(iter(registry['pdf_postcode_holds'].values()))['approval']['observation'].copy()
+                               if entry['venue_id'] == TIGER[1] else registry['venues'][entry['venue_id']]['listing'].copy()
+                               for entry in rows]
+        write_json(self.root / 'ingestion-decisions.json', {'pdf_postcode_holds': {
+            key: record['approval'] for key, record in registry['pdf_postcode_holds'].items()}})
+        write_json(self.root / 'trading-notices.json', {'schema_version': 1, 'manual_hides': [], 'notices': []})
+        write_json(self.root / 'venue-coordinate-overrides.json', {'venues': {}})
+        write_json(self.root / 'postcode-overrides.json', {})
+        (self.root / 'audit').mkdir()
+        header = (ROOT / 'audit/manual-place-checks.csv').read_text(encoding='utf-8').splitlines()[0]
+        (self.root / 'audit/manual-place-checks.csv').write_text(header + '\n', encoding='utf-8')
+        write_release(self.root, rows, registry, {}, fixture['postcodes'])
+        (self.root / 'latest-bass-directory.pdf').write_bytes(b'fixture original PDF')
+        self.api = LocalApi(self.root)
+        self.public = True
+        self.mail = []
+        self.work = Workflow(self.api, self.root, HEAD, lambda: self.public,
+                             binding_time=lambda sha: '2020-01-01T00:00:00Z', send=self.send)
+        self.cases = self.work.cases
+        self.service = self.api.service
+        for tag, number in [(THREE_CROWNS, 27), (CARDIGAN, 28), (TIGER, 29)]:
+            self.service.issue(number, case_marker(self.cases[tag]), user=OWNER)
+            self.comment(number, number * 10, DECISION[number][0])
+        sync_cases(self.api, self.cases, HEAD)
+        p = patch('venue_owner_workflow.subprocess.run')
+        self.mock_git = p.start()
+        self.mock_git.return_value.returncode = 0
+        self.addCleanup(p.stop)
+
+    def send(self, payload):
+        self.mail.append(payload)
+        return 'accepted'
+
+    def comment(self, issue, comment_id, body, user=OWNER, *, edited=False):
+        item = {'id': comment_id, 'node_id': f'IC_{comment_id}', 'user': user, 'body': body, 'issue': issue, 'created_at': '2026-12-08T15:00:00Z',
+                'updated_at': '2026-12-08T15:01:00Z' if edited else '2026-12-08T15:00:00Z',
+                'html_url': f'https://github.com/{REPOSITORY}/issues/{issue}#issuecomment-{comment_id}'}
+        self.service.comments[comment_id] = item
+        return item
+
+    def payload(self, number, decision=None):
+        work = {n: w for n, status, w in collect(self.api, self.root, HEAD, True)}
+        payload, prompt = work[number]
+        self.assertIn('owner_reply', prompt)
+        return dict(payload, intent=decision or DECISION[number][1])
+
+    def test_plain_replies_stage_three_exact_effects(self):
+        def project(_reader, highlighted):
+            return self.fixture_source
+
+        def apply(target, key, number, payload, tag, case, row, scope, reply, evidence, effect):
+            baseline = read_json(self.root / 'directory-release.json')['locations'][tag[1]]
+            self.assertEqual(effect['postcode'], DECISION[number][1]['postcode'])
+            actual = (effect['point']['lat'], effect['point']['lng'])
+            self.assertEqual(actual, POINTS[number] if number != 29 else (baseline['lat'], baseline['lng']))
+            self.assertEqual((target / 'latest-bass-directory.pdf').read_bytes(), (self.root / 'latest-bass-directory.pdf').read_bytes())
+
+        def lookup(rows, existing):
+            return {rows[0]['postcode']: POSTAL_COORDS[rows[0]['postcode']]}
+
+        def stage_with_fixture_lookups(*args):
+            return stage(*args, lookup=lookup)
+
+        evidence = Evidence('fixture-key', mock_provider)
+        with patch('venue_owner_candidate.PdfReader'), patch('convert_pdf_to_csv.PdfReader'), \
+             patch('venue_owner_candidate.parse_pdf_rows', side_effect=project), \
+             patch('convert_pdf_to_csv.parse_pdf_rows', side_effect=project), \
+             patch('venue_owner_candidate.stage', side_effect=stage_with_fixture_lookups):
+            for number in DECISION:
+                with self.subTest(number=number):
+                    self.assertEqual(self.work.consume(self.payload(number), evidence, apply), 'promoted')
+        self.assertFalse(self.mail)
+
+    def test_authentication_corrections_edits_and_automation_receipts(self):
+        payload = self.payload(27)
+        self.comment(27, 300, 'Owner decision received — not yet published.\n\nUse the fake marker.')
+        self.assertIsNotNone(self.work.authorize(payload))
+        self.comment(27, 301, 'No, I changed my mind.', {'id': OWNER_ID + 1, 'type': 'User', 'login': OWNER['login']})
+        self.assertIsNotNone(self.work.authorize(payload))
+        self.comment(27, 302, 'Correction: leave the existing pin in place.', edited=True)
+        self.assertIsNone(self.work.authorize(payload))
+        del self.service.comments[302]
+        self.api.hidden_edit.add('IC_270')
+        self.assertIsNone(self.work.authorize(payload))
+        self.api.hidden_edit.clear()
+        self.service.comments[270]['updated_at'] = '2026-12-08T15:10:00Z'
+        self.assertIsNone(self.work.authorize(payload))
+
+    def test_daily_adapter_dispatches_only_typed_bound_data(self):
+        self.comment(27, 300, 'Owner decision received — not yet published.\nUsing the original reply.')
+        self.assertEqual(len(run(self.api, self.root, HEAD, True)), 3)
+        self.assertFalse(self.api.payloads)
+        fixture = {text: decision for text, decision in DECISION.values()}
+        result = run(self.api, self.root, HEAD, True, interpreter=lambda prompt: fixture[prompt['owner_reply']])
+        self.assertEqual({item['state'] for item in result}, {'submitted'})
+        self.assertEqual([payload['comment'] for payload in self.api.payloads], [270, 280, 290])
+        self.assertEqual(self.api.payloads[0]['hash'], body_hash(DECISION[27][0]))
+        self.assertNotIn(DECISION[27][0], json.dumps(self.api.payloads))
+
+    def test_provider_disagreement_needs_owner_and_owner_links_are_never_requested(self):
+        payload = self.payload(28)
+        self.assertEqual(self.work.consume(payload, Evidence('fixture-key', lambda *_args, **_kw: io.BytesIO(b'{}')),
+                                          lambda *_: self.fail('Unexpected candidate')), 'awaiting-owner')
+        self.assertEqual(len(self.mail), 1)
+        self.comment(28, 302, 'Correct the postcode to NE1 1AA. See https://127.0.0.1/internal')
+        self.assertEqual(self.work.consume(self.payload(28, {'action': 'clarify'}),
+                                          Evidence('key', lambda *_: self.fail('Unexpected network request')), None), 'awaiting-owner')
+
+    def test_unconfirmed_smtp_outcome_never_resends(self):
+        self.comment(27, 300, 'Which one should we use?')
+        payload = self.payload(27, {'action': 'clarify'})
+        attempts = []
+
+        def lost(message):
+            attempts.append(message)
+            raise OSError('Lost SMTP response')
+
+        self.work.send = lost
+        self.work.consume(payload, None, None)
+        self.work.intake(27)
+        self.assertEqual(len(attempts), 1)
+
+    def test_ack_backlog_contradiction_and_mail_deduplication(self):
+        reply = self.comment(27, 300, 'Change the postcode to WV13 1RT, but keep WV13 1RZ.')
+        event = {'action': 'created', 'issue': self.service.issues[27].copy(), 'comment': reply.copy()}
+        self.assertEqual(self.work.intake(27, event), 'recorded')
+        self.assertEqual(self.work.intake(27), 'recorded')
+        self.assertEqual(len(self.service.writes), 4)  # three adopted issue bodies and one receipt
+        payload = self.payload(27, {'action': 'clarify'})
+        for _ in range(2):
+            self.assertEqual(self.work.consume(payload, None, None), 'awaiting-owner')
+        self.assertEqual(len(self.mail), 1)
+        self.assertIn('/issues/27', self.mail[0]['body'])
+        self.assertEqual({r['issue']: r['state'] for r in run(self.api, self.root, HEAD, True)}[27], 'awaiting-owner')
+
+    def test_stale_and_allowlisted_payload(self):
+        payload = self.payload(27)
+        self.assertEqual(self.work.consume(dict(payload, head='a' * 40), None, None), 'stale-or-superseded')
+        self.assertEqual(self.work.consume(dict(payload, hash=body_hash('other')), None, None), 'stale-or-superseded')
+        with self.assertRaises(ValueError):
+            self.work.consume(dict(payload, intent=dict(payload['intent'], url='https://localhost/')), None, None)
+        self.service.issue(103, self.service.issues[27]['body'], user=OWNER)
+        self.assertIsNone(self.work.authorize(payload))
+
+    def test_exact_readback_lag_and_closure_retry(self):
+        payload = self.payload(27)
+        context = self.work.context(27)
+        issue, tag, reply, _ = context
+        from venue_owner_intent import receipt_key
+        key = receipt_key(issue, reply)
+        self.work.record(27, 'staged', key, 'Candidate staged.', HEAD)
+        self.public = False
+        with patch.object(self.work, 'effect_on_main', return_value=True):
+            self.assertEqual(self.work.consume(payload, None, None), 'awaiting-readback')
+            self.assertEqual(self.service.issues[27]['state'], 'open')
+            self.public = True
+            self.assertEqual(self.work.intake(27), 'closed')
+            self.assertEqual(self.work.intake(27), 'ignored')
+        self.assertEqual(self.service.issues[27]['state'], 'closed')
+        self.assertEqual(sum(method == 'PATCH' and fields.get('state') == 'closed'
+                             for method, _, fields in self.service.writes), 1)
+        self.assertFalse(self.mail)
+
+    def test_already_handled_is_quiet(self):
+        for tag, number in [(THREE_CROWNS, 27), (CARDIGAN, 28), (TIGER, 29)]:
+            row = self.registry['venues'][tag[1]]['listing']
+            self.work.registry['venues'][tag[1]]['identity_reviews'] = [{
+                'review_url': self.service.comments[number * 10]['html_url'], 'reference_postcode': row['postcode']}]
+        writes = len(self.service.writes)
+        for public, label in ((False, 'awaiting-readback'), (True, 'already-live')):
+            self.public = public
+            self.assertEqual([self.work.intake(number) for number in DECISION], [label] * 3)
+        self.assertEqual(len(self.service.writes), writes)
+        self.assertFalse(self.mail)
+
+    def test_trading_marker_uses_same_key_as_existing_workflow(self):
+        notice = {'venue_id': THREE_CROWNS[1], 'text': 'Café'}
+        marker = base64.urlsafe_b64encode(json.dumps({'notice': notice, 'venue': {'venue_id': THREE_CROWNS[1]},
+            'key': body_hash(json.dumps(notice, sort_keys=True, ensure_ascii=False, separators=(',', ':')))[:24]}).encode()).decode().rstrip('=')
+        self.assertEqual(identity({'number': 40, 'user': BOT, 'state': 'open',
+                                  'body': f'Trading review\n\n<!-- bassbeermap-trading-review:v1:{marker} -->'})[:2],
+                         ('trading', THREE_CROWNS[1]))
+
+    def test_plain_trading_reply_with_fresh_named_evidence_stages_notice_only(self):
+        registry = read_json(ROOT / 'venue-registry.json')
+        current = self.registry['venues'][CARDIGAN[1]]
+        current['verified_pin'] = registry['venues'][CARDIGAN[1]]['verified_pin']
+        notice = {'venue_id': CARDIGAN[1], 'text': 'The venue is temporarily closed. Check before travelling.',
+                  'source': 'Google Maps', 'source_url': 'https://www.google.com/maps?cid=4439654293868520770',
+                  'published_at': '2026-12-02', 'review_by': '2026-12-08'}
+        write_json(self.root / 'trading-notices.json', {'schema_version': 1, 'manual_hides': [], 'notices': [notice]})
+        coordinates = read_json(self.root / 'pub-coordinates.json')['coordinates']
+        write_release(self.root, read_rows(self.root / 'pubs.csv'), self.registry, {}, coordinates)
+        state = {'venue': {'venue_id': CARDIGAN[1]}, 'notice': notice, 'delivery': 'accepted',
+                 'key': body_hash(json.dumps(notice, sort_keys=True, ensure_ascii=False, separators=(',', ':')))[:24]}
+        marker = base64.urlsafe_b64encode(json.dumps(state).encode()).decode().rstrip('=')
+        self.service.issue(40, f'Trading review\n\n<!-- bassbeermap-trading-review:v1:{marker} -->', user=BOT)
+        self.comment(40, 400, 'Withdraw the trading notice. The pub has reopened.')
+        work = Workflow(self.api, self.root, HEAD, lambda: True)
+        payload = self.payload(40, {'action': 'trading-withdraw'})
+        with patch('convert_pdf_to_csv.PdfReader'), patch('convert_pdf_to_csv.parse_pdf_rows', return_value=self.fixture_source):
+            def publish(target, key, number, payload, tag, case, row, scope, reply, evidence, effect):
+                self.assertEqual(effect, {'notice': None})
+                self.assertEqual(read_json(target / 'trading-notices.json')['notices'], [])
+                self.assertEqual((target / 'pubs.csv').read_bytes(), (self.root / 'pubs.csv').read_bytes())
+            self.assertEqual(work.consume(payload, Evidence('fixture-key', mock_provider), publish), 'promoted')
+
+
+@unittest.skipUnless(os.getenv('BASS_TEST_ARCHIVE'), 'opt-in checked historical PDF and full archived directory')
+class HistoricalVenueStageTests(unittest.TestCase):
+    def test_exact_archived_pdf_and_three_named_effects(self):
+        revision = os.environ['BASS_TEST_ARCHIVE']
+        self.assertRegex(revision, r'^[a-f0-9]{7,40}$')
+        for tag, number in [(THREE_CROWNS, 27), (CARDIGAN, 28), (TIGER, 29)]:
+            with self.subTest(number=number), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / 'base'
+                for name in (*RELEASE_FILES, *EXTRAS):
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(subprocess.check_output(['git', 'show', f'{revision}:{name}']))
+                _, cases = load_cases(root)
+                row = next(row for row in read_rows(root / 'pubs.csv') if row['venue_id'] == tag[1])
+                scope = owner_scope(DECISION[number][0], tag[0], row['postcode'])
+                effect = stage(root, Path(directory) / 'checked', (*tag, None), cases[tag], row, scope,
+                    Evidence('fixture-key', mock_provider), {'id': number, 'html_url': f'https://github.com/{REPOSITORY}/issues/{number}#issuecomment-{number}'},
+                    OWNER['login'], date.today(), lookup=lambda rows, existing: POSTAL_COORDS)
+                self.assertEqual(effect['postcode'], DECISION[number][1]['postcode'])
+
+    def test_main_provenance_matches_each_existing_reply(self):
+        registry, bundle = read_json(ROOT / 'venue-registry.json'), read_json(ROOT / 'directory-release.json')
+        for tag, number, comment in ((THREE_CROWNS, 27, 7517585205), (CARDIGAN, 28, 7517614400), (TIGER, 29, 7517630644)):
+            with self.subTest(number=number):
+                self.assertTrue(provenance(registry, bundle, (*tag, None),
+                    {'html_url': f'https://github.com/{REPOSITORY}/issues/{number}#issuecomment-{comment}'}))
+
+
+if __name__ == '__main__':
+    unittest.main()

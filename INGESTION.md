@@ -159,6 +159,56 @@ National Bass Directory, records the handoff on the case and keeps the current
 hold. When the corrected PDF arrives, check that import and the public listing
 and pin before closing the issue.
 
+### Daily Hermes owner replies
+
+The existing Trading notice review workflow acknowledges eligible replies and
+recovers missed events and Pages readback. The Hermes daily job reads the open
+dedicated cases and uses the installed `gpt-6.2-sol` native Codex Responses
+route to interpret the latest original owner reply. Only the typed decision,
+comment ID and hash, evidence digest and main revision pass to Actions.
+GitHub checks the same original against the current case and independently
+fetches the evidence. It stages one venue or notice through Validate
+coordinates and closes its own case after exact directory, CSV and PDF
+readback. A decision already applied by the operator stays with the prior
+publication and closure path.
+
+Run the read-only census from the checkout before enabling the job.
+
+```powershell
+python -B hermes_owner_decisions.py --dry-run
+```
+
+Provision a dedicated GitHub identity with a fine-grained credential scoped to
+this repository with Actions write and Issues read permissions. Put the credential in a private
+file readable by the Hermes scheduler account. Set `BASS_HERMES_ACTOR_ID` to
+the GitHub dispatch identity's numeric ID and `BASS_GOOGLE_PLACES_KEY` to the
+Actions-only Places API (New) secret. Use the existing SMTP settings and
+recipient. The local adapter uses its credential only for GitHub. The model
+subprocess uses the installed Hermes provider sign-in and receives the reply,
+case type and current postcode. Match the supported Hermes interpreter to
+the one used by the installed native runtime.
+
+Install from the full reviewed commit SHA after it is available locally, then
+create the script-only native job once. For a later revision rerun the
+installer with the same state and credential paths.
+
+```powershell
+python -B install_hermes_owner_decisions.py --revision $reviewedSha --hermes-home $hermesRoot --state-dir $bassDecisionState --hermes-python $hermesPython --dispatch-token-file $bassDispatchFile
+hermes cron create '20 6 * * *' --name 'BassBeerMap owner decisions' --no-agent --script bass_owner_decisions_daily.py --interpreter $hermesPython --deliver local
+```
+
+Automatic coordinate publication covers a named Google marker with a matching
+full address from current, case-bound postal evidence. A postcode-only
+decision must preserve the displayed point and precision. Named closure,
+reopening and renewal of a simple closure notice use the corresponding Places
+business status. More complex trading facts, unverified address sources and
+physical relocations of already verified pins stay with the dedicated review.
+The GitHub API exposes App attribution and the original comment timestamps.
+Legacy receipts posted through the owner account are recognized by their
+receipt format. An unmarked automated comment posted through the same account
+with exactly the same language as a genuine decision has no separate identity
+in GitHub. Keep automated comments on the workflow or App identity.
+
 When the owner explicitly approves publishing a verified postcode ahead of a
 source correction, record a `pdf_postcode_corrections` decision under the
 original PDF venue key. Include the exact PDF SHA-256, original observation,

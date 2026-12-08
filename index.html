@@ -2116,8 +2116,8 @@
         const searchAliases = [item.alternateName, referencePostcode, ...(location.search_aliases || [])].filter(Boolean)
           .map(value => value.toLowerCase().replace(/[^a-z0-9]/g, ''));
         item.searchText = [item.searchText, ...searchAliases].join(' ');
-        if (precise && typeof address?.street === 'string' && address.street.trim()
-          && compact(address.postcode) === compact(issue?.use_reference_for_directions ? referencePostcode : item.postcode)
+        if ((precise || address?.owner_reviewed === true) && typeof address?.street === 'string' && address.street.trim()
+          && compact(address.postcode) === compact(issue?.use_reference_for_directions && !address.owner_reviewed ? referencePostcode : item.postcode)
           && Number.isFinite(Date.parse(address.checked_at))) {
           item.directionsStreet = address.street;
           item.directionsPostcode = address.postcode;

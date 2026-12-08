@@ -6,6 +6,9 @@ on:
     - cron: '23 5 * * *'
   workflow_dispatch:
     inputs:
+      owner_decision:
+        description: Typed BassBeerMap decision submitted by the Hermes adapter
+        type: string
       delivery_resolution:
         description: Resolve held SMTP delivery only after checking the original outcome
         type: choice
@@ -42,22 +45,55 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
-          fetch-depth: 2
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - run: python -m pip install pypdf==6.21.4
+        if: github.event_name == 'workflow_dispatch' && inputs.owner_decision != ''
+      - name: Consume the verified Hermes decision
+        if: github.event_name == 'workflow_dispatch' && inputs.owner_decision != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASS_HERMES_ACTOR_ID: ${{ vars.BASS_HERMES_ACTOR_ID }}
+          BASS_GOOGLE_PLACES_KEY: ${{ secrets.BASS_GOOGLE_PLACES_KEY }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          ALERT_FROM: ${{ secrets.ALERT_FROM }}
+        run: python venue_owner_workflow.py consume
+      - name: Acknowledge a new reply on its own case
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python venue_owner_workflow.py intake
       - name: Handle repository owner response
         if: github.event_name == 'issue_comment'
         env:
           GH_TOKEN: ${{ github.token }}
+          BASS_OWNER_DECISION_WORKER: '1'
         run: node trading_notice_workflow.mjs
-      - name: Check due notices and deliver reminders
-        if: github.event_name != 'issue_comment'
+      - name: Recover missed replies and exact public readbacks
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.owner_decision == '')
         env:
           GH_TOKEN: ${{ github.token }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          ALERT_FROM: ${{ secrets.ALERT_FROM }}
+        run: python venue_owner_workflow.py intake
+      - name: Check due notices and deliver reminders
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.owner_decision == '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASS_OWNER_DECISION_WORKER: '1'
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
           SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}

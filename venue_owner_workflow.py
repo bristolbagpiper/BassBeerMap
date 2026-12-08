@@ -1,0 +1,345 @@
+"""GitHub event intake, protected decision consumer, and exact readback recovery."""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from directory_release import read_json
+from promote_checked_commit import git, promote
+from request_pages_release import DIRECTORY_PATHS, PagesReleaseError, _git_bytes, publish_and_verify
+from send_trading_notice_email import deliver
+from venue_owner_evidence import Evidence, NeedsOwner
+from venue_owner_intent import (BINDING, OWNER_ID, QUESTIONS, RECEIPT, REPOSITORY, body_hash, bot, bound_case,
+                               check_payload, digest, identity, latest_owner, load_strict, original, owner_scope,
+                               provenance, receipt_key, receipts, typed_intent)
+from venue_owner_transport import BassGitHub, open_exact, public_assets_match
+from venue_review_cases import load_cases
+
+
+def today():
+    return datetime.now(timezone.utc).date()
+
+
+class Workflow:
+    def __init__(self, api, root, head, public, *, send=deliver, binding_time=None, pages_retry=None):
+        self.api, self.root, self.head = api, root, head
+        self.public, self.send = public, send
+        self.pages_retry = pages_retry
+        self.registry = read_json(root / 'venue-registry.json')
+        self.bundle = read_json(root / 'directory-release.json')
+        _, self.cases = load_cases(root)
+        self.binding_time = binding_time or (lambda sha: git('show', '-s', '--format=%cI', sha))
+
+    def assert_main(self):
+        if self.api.head() != self.head:
+            raise ValueError('Production main advanced')
+
+    def context(self, number):
+        issue = self.api.request('GET', f'/{number}')
+        tag = identity(issue)
+        if issue.get('number') != number or not tag:
+            return None
+        siblings = [item['number'] for item in self.api.pages(query='state=open&')
+                    if (marker := identity(item)) and marker[:2] == tag[:2]]
+        if siblings != [number]:
+            return None
+        comments = list(self.api.pages(f'/{number}/comments'))
+        reply = latest_owner(issue, comments)
+        if not original(reply):
+            return None
+        direct = self.api.request('GET', f"/comments/{reply['id']}")
+        fields = ('id', 'node_id', 'created_at', 'updated_at', 'body', 'html_url', 'user', 'performed_via_github_app')
+        if any(direct.get(key) != reply.get(key) for key in fields) or not self.api.unedited(direct):
+            return None
+        return issue, tag, reply, receipts(comments)
+
+    def bound(self, context):
+        issue, tag, reply, seen = context
+        evidence = bound_case(issue, tag, self.cases, self.bundle, self.head)
+        if not evidence:
+            return None
+        earlier = seen.get(('ack', receipt_key(issue, reply)))
+        if earlier and evidence != earlier:
+            return None
+        if tag[0] != 'trading':
+            revision = BINDING.findall(issue['body'])[0][0]
+            if subprocess.run(['git', 'merge-base', '--is-ancestor', revision, self.head], capture_output=True).returncode:
+                return None
+            replied = datetime.fromisoformat(reply['created_at'])
+            if replied < datetime.fromisoformat(self.binding_time(revision)):
+                return None
+        return evidence
+
+    def record(self, number, name, key, text, extra=''):
+        comments = list(self.api.pages(f'/{number}/comments'))
+        current = receipts(comments)
+        if (name, key) in current and (not extra or current[name, key] == extra):
+            return
+        marker = f"<!-- bass-owner-decision:v1:{name}:{key}{':' + extra if extra else ''} -->"
+        values = {'body': f'{text}\n\n{marker}'}
+        if name == 'staged' and (name, key) in current:
+            matches = [comment['id'] for comment in comments if bot(comment.get('user'))
+                       and any((stage, item) == (name, key) for stage, item, _ in RECEIPT.findall(comment.get('body') or ''))]
+            if len(matches) != 1:
+                raise ValueError('Expected one staged candidate receipt')
+            self.api.request('PATCH', f'/comments/{matches[0]}', values)
+        else:
+            self.api.request('POST', f'/{number}/comments', values)
+        current = receipts(self.api.pages(f'/{number}/comments'))
+        if current.get((name, key)) != extra:
+            raise RuntimeError('GitHub did not confirm the exact on-ticket receipt')
+
+    def recover(self, context):
+        issue, tag, reply, seen = context
+        number, key = issue['number'], receipt_key(issue, reply)
+        candidate = seen.get(('staged', key))
+        if candidate and self.effect_on_main(candidate, tag, key):
+            if not self.public():
+                day_key = digest([key, self.head, today().isoformat()])
+                if not self.pages_retry or ('pages', day_key) in seen:
+                    return 'awaiting-readback'
+                self.assert_main()
+                self.record(number, 'pages', day_key, 'Exact public asset readback is pending. Checking the existing Pages release.')
+                if not self.pages_retry(self.head):
+                    return 'awaiting-readback'
+            self.assert_main()
+            live = self.context(number)
+            if not live or receipt_key(live[0], live[2]) != key or live[0]['body'] != issue['body']:
+                return 'superseded'
+            self.record(number, 'public', key, f'The checked venue decision is verified in the public directory at `{self.head}`.', self.head)
+            live = self.context(number)
+            if not live or receipt_key(live[0], live[2]) != key or live[0]['body'] != issue['body']:
+                return 'superseded'
+            self.api.request('PATCH', f'/{number}', {'state': 'closed', 'state_reason': 'completed'})
+            closed = self.api.request('GET', f'/{number}')
+            if closed.get('state') != 'closed' or closed.get('state_reason') != 'completed':
+                raise RuntimeError('GitHub did not confirm case closure')
+            return 'closed'
+        if provenance(self.registry, self.bundle, tag, reply):
+            return 'already-live' if self.public() else 'awaiting-readback'
+        return None
+
+    def effect_on_main(self, candidate, tag, key):
+        if not re.fullmatch(r'[0-9a-f]{40}', candidate):
+            return False
+        if subprocess.run(['git', 'merge-base', '--is-ancestor', candidate, self.head], capture_output=True).returncode:
+            return False
+        if f'Bass-Owner-Decision: {key}' not in git('show', '-s', '--format=%B', candidate).splitlines():
+            return False
+        previous = json.loads(_git_bytes(candidate, 'directory-release.json'))
+        venue = tag[1]
+        if tag[0] == 'trading':
+            return previous['trading_notices'].get(venue) == self.bundle['trading_notices'].get(venue)
+        registry = json.loads(_git_bytes(candidate, 'venue-registry.json'))
+        return (previous['locations'].get(venue) == self.bundle['locations'].get(venue) and
+                registry['venues'][venue]['listing'] == self.registry['venues'][venue]['listing'])
+
+    def intake(self, number, event=None):
+        context = self.context(number)
+        if not context:
+            return 'ignored'
+        issue, tag, reply, seen = context
+        if event and (event.get('action') != 'created' or event['issue'].get('body') != issue['body'] or
+                      any(event['comment'].get(key) != reply.get(key) for key in ('id', 'body', 'created_at', 'updated_at'))):
+            return 'ignored'
+        self.assert_main()
+        existing = self.recover(context)
+        if existing:
+            return existing
+        key = receipt_key(issue, reply)
+        evidence = self.bound(context)
+        if not evidence or not self.public():
+            return 'stale-or-awaiting-readback'
+        self.record(number, 'ack', key, 'Owner reply received for checked review. This receipt records no publication.', evidence)
+        if not event and ('question', key) in seen:
+            for question in QUESTIONS:
+                if self.question_key(number, question) == seen['question', key]:
+                    self.mail(context, question)
+                    break
+        return 'recorded'
+
+    def question_key(self, number, question):
+        return digest([number, question])
+
+    def mail(self, context, question):
+        issue, _, reply, _ = context
+        number, key = issue['number'], receipt_key(issue, reply)
+        qid = self.question_key(number, question)
+        self.assert_main()
+        live = self.context(number)
+        if not live or receipt_key(live[0], live[2]) != key or not self.bound(live):
+            return
+        seen = live[3]
+        self.record(number, 'question', key, QUESTIONS[question], qid)
+        for attempt in range(3):
+            delivery_key = digest([qid, attempt])
+            outcome = seen.get(('mail', delivery_key))
+            if outcome in ('accepted', 'uncertain') or (('reserved', delivery_key) in seen and not outcome):
+                return
+            if not outcome:
+                break
+        else:
+            return
+        self.record(number, 'reserved', delivery_key, 'One targeted owner email reserved for this question.')
+        try:
+            result = self.send({'subject': f'BassBeerMap case #{number} needs a decision',
+                                'body': f"{QUESTIONS[question]}\n\n{self.api.url(number)}\n",
+                                'messageId': f'<bass-owner-{qid}@bassbeermap.com>'})
+        except (OSError, ValueError):
+            result = 'uncertain'
+        if result not in ('accepted', 'failed_pre_send'):
+            result = 'uncertain'
+        self.record(number, 'mail', delivery_key, f'Targeted email result: {result.replace("_", " ")}.', result)
+
+    def authorize(self, payload, *, require_public=True):
+        self.assert_main()
+        context = self.context(payload['issue'])
+        if not context:
+            return None
+        issue, tag, reply, seen = context
+        if reply['id'] != payload['comment'] or body_hash(reply['body']) != payload['hash']:
+            return None
+        if payload['head'] != self.head or self.bound(context) != payload['evidence']:
+            return None
+        row = dict(self.registry['venues'][tag[1]]['listing'], venue_id=tag[1])
+        scope = owner_scope(reply['body'], tag[0], row['postcode'])
+        if require_public and not self.public():
+            return None
+        return context, row, scope
+
+    def consume(self, payload, evidence, publish):
+        from venue_owner_candidate import stage
+
+        check_payload(payload)
+        authorization = self.authorize(payload, require_public=False)
+        if not authorization:
+            return 'stale-or-superseded'
+        context, row, scope = authorization
+        issue, tag, reply, seen = context
+        if result := self.recover(context):
+            return result
+        if not self.public():
+            return 'awaiting-readback'
+        number, key = issue['number'], receipt_key(issue, reply)
+        self.record(number, 'ack', key, 'Owner reply received for checked review. This receipt records no publication.', payload['evidence'])
+        if not scope:
+            self.mail(context, 'trading' if tag[0] == 'trading' else 'scope')
+            return 'awaiting-owner'
+        if payload['intent'] != typed_intent(scope):
+            return 'interpretation-disagrees-with-original'
+        case = self.cases.get(tag[:2])
+        try:
+            with tempfile.TemporaryDirectory(prefix='bass-owner-candidate-') as directory:
+                target = Path(directory)
+                effect = stage(self.root, target, tag, case, row, scope, evidence, reply, self.api.owner, today())
+                publish(target, key, number, payload, tag, case, row, scope, reply, evidence, effect)
+        except NeedsOwner as error:
+            self.mail(context, error.question)
+            return 'awaiting-owner'
+        return 'promoted'
+
+
+def production_publish(workflow, env, target, key, number, payload, tag, case, row, scope, reply, evidence, effect):
+    from venue_owner_candidate import EXTRAS, MUTABLE, RELEASE_FILES, stage
+
+    root = workflow.root
+    if git('status', '--porcelain', '--untracked-files=no'):
+        raise ValueError('Protected staging requires a clean checkout')
+    changed = sorted(path for path in MUTABLE if (target / path).read_bytes() != (root / path).read_bytes())
+    for path in changed:
+        shutil.copyfile(target / path, root / path)
+    git('add', '--', *changed)
+    git('-c', 'user.name=github-actions[bot]', '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com',
+        'commit', '-m', 'Apply checked BassBeerMap owner decision', '-m', f'Bass-Owner-Decision: {key}', '--', *changed)
+    candidate = git('rev-parse', 'HEAD')
+    workflow.record(number, 'staged', key, f'Candidate `{candidate}` is staged for protected validation.', candidate)
+
+    def recheck():
+        fresh = all(public_assets_match({path: _git_bytes(workflow.head, path) for path in DIRECTORY_PATHS}).values())
+        auth = workflow.authorize(payload, require_public=False) if fresh else None
+        if not auth or auth[2] != scope:
+            raise ValueError('The owner reply or its binding changed during protected validation')
+        # Re-run the canonical provider reads and exact stage from the parent,
+        # rather than trusting a previously fetched observation or dispatch data.
+        with tempfile.TemporaryDirectory(prefix='bass-owner-recheck-') as directory:
+            baseline, refreshed = Path(directory) / 'base', Path(directory) / 'checked'
+            for path in (*RELEASE_FILES, *EXTRAS):
+                file = baseline / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(_git_bytes(workflow.head, path))
+            current = stage(baseline, refreshed, tag, case, row, scope, evidence, reply, workflow.api.owner, today())
+            if current != effect or any((refreshed / name).read_bytes() != _git_bytes(candidate, name)
+                                        for name in (*RELEASE_FILES, *EXTRAS)):
+                raise ValueError('Fresh evidence or the exact permitted candidate diff changed')
+        latest = workflow.authorize(payload, require_public=False)
+        if not latest or latest[2] != scope or latest[0][0]['body'] != auth[0][0]['body']:
+            raise ValueError('The owner decision changed while refreshing evidence')
+
+    execution = env['GITHUB_RUN_ID'] + '-' + env['GITHUB_RUN_ATTEMPT']
+    promote(REPOSITORY, workflow.api.token, execution, before_publish=recheck, owner_venue=True)
+    try:
+        publish_and_verify(repository=REPOSITORY, expected_commit=candidate, token=workflow.api.token, opener=open_exact)
+    except PagesReleaseError:
+        print('::warning::The checked change is on main. Exact Pages readback is pending.')
+    after = workflow_at(workflow.api, candidate)
+    if context := after.context(number):
+        after.recover(context)
+
+
+def workflow_at(api, commit, *, recover_pages=False):
+    expected = {path: _git_bytes(commit, path) for path in DIRECTORY_PATHS}
+    result = None
+
+    def public():
+        nonlocal result
+        if result is None:
+            result = all(public_assets_match(expected).values())
+        return result
+
+    def pages_retry(head):
+        try:
+            publish_and_verify(repository=REPOSITORY, expected_commit=head, token=api.token,
+                               timeout_seconds=100, opener=open_exact)
+        except PagesReleaseError:
+            return False
+        return True
+
+    return Workflow(api, Path('.'), commit, public, pages_retry=pages_retry if recover_pages else None)
+
+
+def main(env=os.environ):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mode', choices=('intake', 'consume'))
+    args = parser.parse_args()
+    if (env['GITHUB_REPOSITORY'] != REPOSITORY or env['GITHUB_REF'] != 'refs/heads/main'
+            or env['GITHUB_REPOSITORY_OWNER_ID'] != str(OWNER_ID)):
+        raise ValueError('The protected BassBeerMap main workflow is required')
+    event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
+    api = BassGitHub(env['GH_TOKEN'])
+    workflow = workflow_at(api, git('rev-parse', 'HEAD'),
+                           recover_pages=args.mode == 'intake' and env['GITHUB_EVENT_NAME'] == 'schedule')
+    inputs = event.get('inputs') or {}
+    if args.mode == 'consume':
+        actor = env.get('BASS_HERMES_ACTOR_ID', '')
+        raw = inputs.get('owner_decision') or ''
+        if (env['GITHUB_EVENT_NAME'] != 'workflow_dispatch' or not re.fullmatch(r'[1-9]\d{0,15}', actor)
+                or str(event.get('sender', {}).get('id')) != actor or str(env.get('GITHUB_ACTOR_ID')) != actor
+                or event.get('repository', {}).get('full_name') != REPOSITORY or len(raw) > 1000):
+            raise ValueError('Rejecting dispatch outside the provisioned deterministic adapter')
+        result = workflow.consume(load_strict(raw), Evidence(env.get('BASS_GOOGLE_PLACES_KEY', '')),
+                                  lambda *values: production_publish(workflow, env, *values))
+        print(result)
+    elif env['GITHUB_EVENT_NAME'] == 'issue_comment' and event.get('repository', {}).get('full_name') == REPOSITORY:
+        print(workflow.intake(event['issue']['number'], event))
+    elif env['GITHUB_EVENT_NAME'] in ('schedule', 'workflow_dispatch') and not inputs.get('owner_decision'):
+        issues = [issue['number'] for issue in api.pages(query='state=open&') if identity(issue)]
+        print(json.dumps({number: workflow.intake(number) for number in issues}))
+
+
+if __name__ == '__main__':
+    main()

@@ -594,6 +594,23 @@ def directions_address(record):
     return max(candidates, key=lambda address: address['checked_at'], default=None)
 
 
+def reviewed_directions_address(row, entry):
+    """Publish an explicitly reviewed postal address independently of pin evidence."""
+    review = entry.get('reviewed_postal_address')
+    if not review or review.get('venue_key') != venue_key(row):
+        return None
+    source = urlsplit(review.get('source_url', ''))
+    comment = urlsplit(review.get('review_url', ''))
+    street = review.get('street')
+    checked = date.fromisoformat(review.get('checked_at', ''))
+    if (review.get('postcode') != row['postcode'] or checked.isoformat() != review['checked_at']
+            or checked > date.today() or not isinstance(street, str) or not 5 <= len(street) <= 300
+            or not review.get('reviewed_by') or source.scheme != 'https' or not source.hostname
+            or comment.scheme != 'https' or comment.netloc != 'github.com' or not comment.fragment.startswith('issuecomment-')):
+        raise ValueError('Invalid reviewed postal address evidence')
+    return {'street': street, 'postcode': row['postcode'], 'checked_at': review['checked_at'], 'owner_reviewed': True}
+
+
 def build_bundle(rows, metadata, postcodes, ledger, notices=None, registry=None):
     from google_listings import public_link, same_premises
     locations = {}
@@ -643,6 +660,8 @@ def build_bundle(rows, metadata, postcodes, ledger, notices=None, registry=None)
             address = directions_address(record)
             if address:
                 locations[row['venue_id']]['directions_address'] = address
+        if registry and (address := reviewed_directions_address(row, entry)):
+            locations[row['venue_id']]['directions_address'] = address
         if record.get('metadata_issue'):
             locations[row['venue_id']]['metadata_issue'] = record['metadata_issue']
         if record.get('alternate_name'):

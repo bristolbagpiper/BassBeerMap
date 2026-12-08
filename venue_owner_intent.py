@@ -17,6 +17,7 @@ QUESTIONS = {
     'scope': 'Can you confirm the exact change you want published, including whether the pin should move?',
     'address': 'Can you supply a current source that identifies the premises by name, street and full postcode?',
     'marker': 'Can you confirm the exact named Google Maps listing and full address for these premises?',
+    'postcode-pin': 'The new postcode would change the fallback map point. Can you confirm the existing point that must be retained?',
     'trading': 'Can you confirm the intended notice change, the current trading evidence and any next review date?',
 }
 
@@ -88,7 +89,7 @@ def receipts(comments):
             for stage, key, extra in RECEIPT.findall(comment.get('body') or '')}
 
 
-def bound_case(issue, tag, cases, bundle, commit):
+def bound_case(issue, tag, cases, bundle):
     kind, venue, state = tag
     if kind == 'trading':
         if state.get('decision') or state.get('attempt') or state.get('verified') or bundle['trading_notices'].get(venue) != state['notice']:
@@ -113,14 +114,21 @@ def provenance(root_registry, bundle, tag, comment):
         decision = state.get('decision') or {}
         return (decision.get('commentUrl') == url and 'expected' in decision
                 and bundle.get('trading_notices', {}).get(venue) == decision['expected'])
-    comparisons = [*entry.get('identity_reviews', []), *root_registry.get('pdf_postcode_corrections', {}).values()]
     postcode = entry.get('listing', {}).get('postcode')
+    applied_pin = any(item.get('review_url') == url and place.get('precision') == 'venue' and
+                      {key: place.get(key) for key in ('lat', 'lng')} == item.get('approved_point')
+                      for item in entry.get('location_approvals', []))
+    scope = owner_scope(comment.get('body', ''), kind, postcode)
+    if scope and scope['action'] == 'pin':
+        return scope['postcode'] == postcode and applied_pin
+    address = entry.get('reviewed_postal_address') or {}
+    if address.get('review_url') == url and place.get('directions_address', {}).get('street') == address.get('street'):
+        return True
+    comparisons = [*entry.get('identity_reviews', []), *root_registry.get('pdf_postcode_corrections', {}).values()]
     for record in comparisons:
         if record.get('review_url') == url and (record.get('reference_postcode') or record.get('postcode')) == postcode:
             return True
-    return any(item.get('review_url') == url and place.get('precision') == 'venue' and
-               {key: place.get(key) for key in ('lat', 'lng')} == item.get('approved_point')
-               for item in entry.get('location_approvals', []))
+    return applied_pin
 
 
 def postcode(value):

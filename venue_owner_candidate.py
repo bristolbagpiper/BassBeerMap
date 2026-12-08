@@ -34,9 +34,11 @@ def stage_postcode(root, baseline, case, row, scope, postal, reply, owner, today
     raw = parse_pdf_rows(PdfReader(str(pdf)), [])
     entry = registry['venues'][identifier]
     key = entry['current_key']
-    url, _ = postal
+    url, _, corroborating = postal
     review = dict(checked_at=today.isoformat(), reviewed_by=owner, source_url=url, review_url=reply['html_url'],
                   address=scope['address'], reason='Owner approved the corroborated postcode for the same premises.')
+    if corroborating:
+        review['corroborating_source_url'] = corroborating
     if case['kind'] == 'pdf-postcode':
         detail = case['detail']
         incoming_key = detail['venue_key']
@@ -145,6 +147,8 @@ def stage(root, target, tag, case, row, scope, evidence, reply, owner, today, *,
                 'venue_key': venue_key(row), 'street': scope['address'], 'postcode': row['postcode'],
                 'checked_at': today.isoformat(), 'reviewed_by': owner, 'source_url': postal[0],
                 'review_url': reply['html_url']}
+            if postal[2]:
+                updated['venues'][identifier]['reviewed_postal_address']['corroborating_source_url'] = postal[2]
             write_release(target, read_rows(target / 'pubs.csv'), updated, read_json(target / 'directory-meta.json'),
                           read_json(target / 'pub-coordinates.json')['coordinates'], source_root=root)
         point = read_json(target / 'directory-release.json')['locations'][identifier]
@@ -153,7 +157,7 @@ def stage(root, target, tag, case, row, scope, evidence, reply, owner, today, *,
             if coords != {'lat': google['lat'], 'lng': google['lng'], 'precision': 'venue'}:
                 raise ValueError('The candidate does not show the exact verified named pin')
         elif coords != {key: previous_point[key] for key in coords}:
-            raise NeedsOwner('marker')
+            raise NeedsOwner('postcode-pin')
         if not google and point['directions_address']['street'] != scope['address']:
             raise ValueError('The candidate does not show the approved street address')
         effect = {'postcode': row['postcode'], 'point': coords}
@@ -187,6 +191,16 @@ def verify_candidate(root, target, tag, action, identifier):
                 allowed_keys = ({venue_key(old_rows[identifier]), venue_key(new_rows[identifier])} if field == 'venues'
                                 else {old_rows[identifier]['postcode'], new_rows[identifier]['postcode']})
                 assert_only(new_values, old_values, allowed_keys, path)
+            previous_pin, updated_pin = ((read_json(base / 'venue-registry.json')['venues'][identifier].get('verified_pin') or {})
+                                         for base in (root, target))
+            assert_only(updated_pin, previous_pin, {'metadata_issue'}, 'saved pin field')
+        if 'ingestion-decisions.json' in changes:
+            prior, updated = (read_json(base / 'ingestion-decisions.json') for base in (root, target))
+            fields = {'pdf_postcode_corrections', 'pdf_postcode_holds', 'identity_aliases'}
+            assert_only(updated, prior, fields, 'PDF decision group')
+            for field in fields:
+                assert_only(updated.get(field, {}), prior.get(field, {}),
+                            {venue_key(old_rows[identifier]), venue_key(new_rows[identifier])}, 'PDF decision venue')
     errors = validate_release(target, root)
     errors += validate_pdf_listings(target / PDF, read_rows(target / 'pubs.csv'),
                                    read_json(target / 'directory-meta.json'), registry=read_json(target / 'venue-registry.json'))

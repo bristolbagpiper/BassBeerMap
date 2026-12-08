@@ -18,7 +18,7 @@ from venue_owner_intent import (BINDING, OWNER_ID, QUESTIONS, RECEIPT, REPOSITOR
                                check_payload, digest, identity, latest_owner, load_strict, original, owner_scope,
                                provenance, receipt_key, receipts, typed_intent)
 from venue_owner_transport import BassGitHub, open_exact, public_assets_match
-from venue_review_cases import load_cases
+from venue_review_cases import load_cases, owner_user
 
 
 def today():
@@ -60,7 +60,7 @@ class Workflow:
 
     def bound(self, context):
         issue, tag, reply, seen = context
-        evidence = bound_case(issue, tag, self.cases, self.bundle, self.head)
+        evidence = bound_case(issue, tag, self.cases, self.bundle)
         if not evidence:
             return None
         earlier = seen.get(('ack', receipt_key(issue, reply)))
@@ -100,21 +100,27 @@ class Workflow:
         candidate = seen.get(('staged', key))
         if candidate and self.effect_on_main(candidate, tag, key):
             if not self.public():
-                day_key = digest([key, self.head, today().isoformat()])
-                if not self.pages_retry or ('pages', day_key) in seen:
+                published_day = datetime.fromisoformat(self.binding_time(candidate)).date()
+                if not self.pages_retry or (today() - published_day).days > 3:
                     return 'awaiting-readback'
                 self.assert_main()
-                self.record(number, 'pages', day_key, 'Exact public asset readback is pending. Checking the existing Pages release.')
+                self.record(number, 'pages', key, 'Exact public asset readback is pending. Checking the existing Pages release.')
                 if not self.pages_retry(self.head):
                     return 'awaiting-readback'
             self.assert_main()
             live = self.context(number)
             if not live or receipt_key(live[0], live[2]) != key or live[0]['body'] != issue['body']:
                 return 'superseded'
-            self.record(number, 'public', key, f'The checked venue decision is verified in the public directory at `{self.head}`.', self.head)
+            outstanding = tag[0] != 'trading' and tag[:2] in self.cases
+            suffix = ' The case stays open for its remaining venue question.' if outstanding else ''
+            self.record(number, 'public', key,
+                        f'The checked venue decision is verified in the public directory at `{self.head}`.{suffix}', self.head)
+            if outstanding:
+                return 'published-case-open'
             live = self.context(number)
             if not live or receipt_key(live[0], live[2]) != key or live[0]['body'] != issue['body']:
                 return 'superseded'
+            self.assert_main()
             self.api.request('PATCH', f'/{number}', {'state': 'closed', 'state_reason': 'completed'})
             closed = self.api.request('GET', f'/{number}')
             if closed.get('state') != 'closed' or closed.get('state_reason') != 'completed':
@@ -144,7 +150,8 @@ class Workflow:
         if not context:
             return 'ignored'
         issue, tag, reply, seen = context
-        if event and (event.get('action') != 'created' or event['issue'].get('body') != issue['body'] or
+        if event and (event.get('action') != 'created' or not owner_user(event.get('sender') or {}, self.api.owner, OWNER_ID)
+                      or event['issue'].get('body') != issue['body'] or
                       any(event['comment'].get(key) != reply.get(key) for key in ('id', 'body', 'created_at', 'updated_at'))):
             return 'ignored'
         self.assert_main()

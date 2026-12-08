@@ -44,7 +44,7 @@ def collect(api, root, head, public):
             # The GitHub schedule owns recovery of reserved or unsent mail.
             yield number, 'awaiting-owner', None
             continue
-        evidence = bound_case(issue, tag, cases, bundle, head)
+        evidence = bound_case(issue, tag, cases, bundle)
         if not evidence or not public:
             yield number, 'stale-case' if not evidence else 'awaiting-readback', None
             continue

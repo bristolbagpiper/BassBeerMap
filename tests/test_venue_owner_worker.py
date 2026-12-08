@@ -4,17 +4,21 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from directory_release import RELEASE_FILES, read_json, read_rows, write_json, write_release
 from hermes_owner_decisions import collect, run
+from hermes_owner_interpreter import interpret
 from tests.test_venue_review_cases import CARDIGAN, ROOT, THREE_CROWNS, TIGER, Transports
 from venue_owner_candidate import EXTRAS, stage
-from venue_owner_evidence import Evidence, TIGER as TIGER_SOURCE
+from venue_owner_evidence import Evidence, TIGER as TIGER_SOURCE, TIGER_BUILDING
 from venue_owner_intent import OWNER_ID, REPOSITORY, body_hash, identity, owner_scope, provenance
 from venue_owner_transport import BassGitHub
 from venue_owner_workflow import Workflow
@@ -43,11 +47,31 @@ def camra(name, street, locality, code):
 def mock_provider(request, timeout):
     url = request.full_url
     if url == 'https://camra.org.uk/pubs/119695':
+        raise HTTPError(url, 301, 'Moved', {'Location': '/pubs/three-crowns-willenhall-119695'}, None)
+    if url == 'https://camra.org.uk/pubs/three-crowns-willenhall-119695':
         body = camra('Three Crowns, Willenhall', '72-73 Stafford Street', 'Willenhall', 'WV13 1RT')
     elif url == 'https://camra.org.uk/pubs/143461':
         body = camra('Tiger', '4 Lock Up Yard', 'Derby', 'DE1 2DQ')
     elif url == TIGER_SOURCE[1]:
-        body = '<dd>Tiger Bar, 4 Lock-Up Yard, Derby, DE1 2DG</dd>'
+        body = '<dd>The Tiger Bar, Lock -Up Yard, Derby, Derbyshire, United Kingdom, DE1 2DG</dd>'
+    elif url == TIGER_BUILDING:
+        from pypdf import PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        writer = PdfWriter()
+        for _ in range(25):
+            page = writer.add_blank_page(width=300, height=300)
+        stream = DecodedStreamObject()
+        stream.set_data(b'BT /F1 12 Tf 20 40 Td (Tiger Bar 4 Lock Up Yard, Cornmarket, Derby DE1 1QH) Tj ET')
+        page[NameObject('/Contents')] = stream
+        font = {NameObject(key): NameObject(value) for key, value in
+                {'/Type': '/Font', '/Subtype': '/Type1', '/BaseFont': '/Helvetica'}.items()}
+        page[NameObject('/Resources')] = DictionaryObject({NameObject('/Font'):
+            DictionaryObject({NameObject('/F1'): DictionaryObject(font)})})
+        data = io.BytesIO()
+        writer.write(data)
+        data.seek(0)
+        return data
     elif url == 'https://api.ratings.food.gov.uk/Establishments/863929':
         body = json.dumps({'FHRSID': 863929, 'BusinessName': 'Cardigan Bowls Club',
                            'AddressLine1': 'Gwbert Road', 'AddressLine2': 'New Town, Cardigan', 'PostCode': 'SA43 1PH'})
@@ -93,6 +117,50 @@ class LocalApi(BassGitHub):
 
     def dispatch(self, payload):
         self.payloads.append(payload)
+
+
+class InterpreterTests(unittest.TestCase):
+    def test_native_responses_gets_only_the_quoted_reply_and_no_tools(self):
+        wire = []
+        exposed_tools = []
+
+        class Responses:
+            def create(self, **kwargs):
+                wire.append(kwargs)
+
+        class Agent:
+            def __init__(self, **kwargs):
+                self.model = kwargs['model']
+                self.tools = exposed_tools
+
+            def run_conversation(self, *_args, **_kwargs):
+                Responses().create(model=self.model, tools=[], input=['unrelated Hermes context'],
+                                   instructions='unrelated context', reasoning={'effort': 'medium'})
+                return {'completed': True, 'final_response': '{"action":"clarify"}'}
+
+            def close(self):
+                pass
+
+        runtime = {'api_mode': 'codex_responses', 'provider': 'openai-codex',
+                   'base_url': 'https://chatgpt.com/backend-api/codex', 'api_key': 'fixture-transport-auth'}
+        db = SimpleNamespace(create_session=lambda *args, **kwargs: None, close=lambda: None)
+        modules = {'hermes_cli.runtime_provider': SimpleNamespace(resolve_runtime_provider=lambda **_: runtime),
+                   'openai.resources.responses': SimpleNamespace(Responses=Responses),
+                   'hermes_state': SimpleNamespace(SessionDB=lambda path: db), 'run_agent': SimpleNamespace(AIAgent=Agent)}
+        reply = {'kind': 'coordinate', 'current_postcode': 'SA43 1PH', 'owner_reply': 'A fixture owner reply.'}
+        with (patch.dict(sys.modules, modules), patch.dict(os.environ, {'HERMES_HOME': str(ROOT)}),
+              patch.object(sys, 'path', sys.path.copy())):
+            self.assertEqual(interpret(reply), {'action': 'clarify'})
+            exposed_tools.append({'type': 'function'})
+            with self.assertRaisesRegex(RuntimeError, 'exposed tools'):
+                interpret(reply)
+        self.assertEqual(len(wire), 1)
+        self.assertEqual(wire[0]['model'], 'gpt-6.2-sol')
+        self.assertEqual(wire[0]['tools'], [])
+        self.assertFalse(wire[0]['store'])
+        self.assertEqual(json.loads(wire[0]['input'][0]['content'][0]['text']), reply)
+        self.assertNotIn('fixture-transport-auth', json.dumps(wire))
+        self.assertNotIn('unrelated', json.dumps(wire))
 
 
 class VenueWorkerTests(unittest.TestCase):
@@ -212,6 +280,17 @@ class VenueWorkerTests(unittest.TestCase):
         self.assertEqual(self.work.consume(self.payload(28, {'action': 'clarify'}),
                                           Evidence('key', lambda *_: self.fail('Unexpected network request')), None), 'awaiting-owner')
 
+    def test_camra_redirect_is_limited_to_the_identical_venue_id_and_host(self):
+        asked = []
+
+        def redirect(request, timeout):
+            asked.append(request.full_url)
+            raise HTTPError(request.full_url, 302, 'Moved', {'Location': 'https://127.0.0.1/pubs/119695'}, None)
+
+        payload = self.payload(27)
+        self.assertEqual(self.work.consume(payload, Evidence('fixture-key', redirect), None), 'awaiting-owner')
+        self.assertEqual(asked, ['https://camra.org.uk/pubs/119695'])
+
     def test_unconfirmed_smtp_outcome_never_resends(self):
         self.comment(27, 300, 'Which one should we use?')
         payload = self.payload(27, {'action': 'clarify'})
@@ -228,7 +307,7 @@ class VenueWorkerTests(unittest.TestCase):
 
     def test_ack_backlog_contradiction_and_mail_deduplication(self):
         reply = self.comment(27, 300, 'Change the postcode to WV13 1RT, but keep WV13 1RZ.')
-        event = {'action': 'created', 'issue': self.service.issues[27].copy(), 'comment': reply.copy()}
+        event = {'action': 'created', 'sender': OWNER, 'issue': self.service.issues[27].copy(), 'comment': reply.copy()}
         self.assertEqual(self.work.intake(27, event), 'recorded')
         self.assertEqual(self.work.intake(27), 'recorded')
         self.assertEqual(len(self.service.writes), 4)  # three adopted issue bodies and one receipt
@@ -248,6 +327,22 @@ class VenueWorkerTests(unittest.TestCase):
         self.service.issue(103, self.service.issues[27]['body'], user=OWNER)
         self.assertIsNone(self.work.authorize(payload))
 
+    def test_same_postcode_address_releases_without_changing_the_pin(self):
+        address = 'Gwbert Road, New Town, Cardigan SA43 1PH'
+        self.comment(28, 302, 'Correct the address to ' + address)
+        baseline = self.work.bundle['locations'][CARDIGAN[1]]
+
+        def publish(target, key, number, payload, tag, case, row, scope, evidence, reply, effect):
+            public = read_json(target / 'directory-release.json')['locations'][CARDIGAN[1]]
+            self.assertEqual(public['directions_address']['street'], address)
+            self.assertTrue(public['directions_address']['owner_reviewed'])
+            self.assertEqual(effect['point'], {key: baseline[key] for key in ('lat', 'lng', 'precision')})
+            self.assertEqual((target / 'pubs.csv').read_bytes(), (self.root / 'pubs.csv').read_bytes())
+
+        with patch('convert_pdf_to_csv.PdfReader'), patch('convert_pdf_to_csv.parse_pdf_rows', return_value=self.fixture_source):
+            self.assertEqual(self.work.consume(self.payload(28, {'action': 'address', 'postcode': 'SA43 1PH'}),
+                                               Evidence('fixture-key', mock_provider), publish), 'promoted')
+
     def test_exact_readback_lag_and_closure_retry(self):
         payload = self.payload(27)
         context = self.work.context(27)
@@ -260,6 +355,7 @@ class VenueWorkerTests(unittest.TestCase):
             self.assertEqual(self.work.consume(payload, None, None), 'awaiting-readback')
             self.assertEqual(self.service.issues[27]['state'], 'open')
             self.public = True
+            del self.work.cases[THREE_CROWNS]
             self.assertEqual(self.work.intake(27), 'closed')
             self.assertEqual(self.work.intake(27), 'ignored')
         self.assertEqual(self.service.issues[27]['state'], 'closed')
@@ -269,9 +365,14 @@ class VenueWorkerTests(unittest.TestCase):
 
     def test_already_handled_is_quiet(self):
         for tag, number in [(THREE_CROWNS, 27), (CARDIGAN, 28), (TIGER, 29)]:
-            row = self.registry['venues'][tag[1]]['listing']
-            self.work.registry['venues'][tag[1]]['identity_reviews'] = [{
-                'review_url': self.service.comments[number * 10]['html_url'], 'reference_postcode': row['postcode']}]
+            current = self.work.registry['venues'][tag[1]]
+            place = self.work.bundle['locations'][tag[1]]
+            url = self.service.comments[number * 10]['html_url']
+            current['listing']['postcode'] = DECISION[number][1]['postcode']
+            current['identity_reviews'] = [{'review_url': url, 'reference_postcode': current['listing']['postcode']}]
+            if number in POINTS:
+                place['precision'] = 'venue'
+                current['location_approvals'] = [{'review_url': url, 'approved_point': {k: place[k] for k in ('lat', 'lng')}}]
         writes = len(self.service.writes)
         for public, label in ((False, 'awaiting-readback'), (True, 'already-live')):
             self.public = public
@@ -337,7 +438,8 @@ class HistoricalVenueStageTests(unittest.TestCase):
         for tag, number, comment in ((THREE_CROWNS, 27, 7517585205), (CARDIGAN, 28, 7517614400), (TIGER, 29, 7517630644)):
             with self.subTest(number=number):
                 self.assertTrue(provenance(registry, bundle, (*tag, None),
-                    {'html_url': f'https://github.com/{REPOSITORY}/issues/{number}#issuecomment-{comment}'}))
+                    {'html_url': f'https://github.com/{REPOSITORY}/issues/{number}#issuecomment-{comment}',
+                     'body': DECISION[number][0]}))
 
 
 if __name__ == '__main__':

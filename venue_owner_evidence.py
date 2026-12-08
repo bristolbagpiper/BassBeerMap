@@ -1,10 +1,11 @@
 """Re-fetch bounded, independent premises evidence inside GitHub Actions."""
+import io
 import json
 import re
 import urllib.error
 import urllib.request
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urljoin, urlsplit
 
 from coordinate_sources import parse_camra
 from directory_release import point_valid
@@ -13,11 +14,12 @@ from venue_owner_intent import POSTCODE, postcode, words
 from venue_owner_transport import open_exact
 
 
-CAMRA = r'https://camra\.org\.uk/pubs/[a-z0-9-]+/?'
+CAMRA = r'https://camra\.org\.uk/pubs/(?:[a-z0-9-]+-)?([0-9]+)/?'
 FSA = r'https://ratings\.food\.gov\.uk/business/(\d{1,12})'
 # Reviewed source identity. The case, comment, and interpreter cannot supply a destination.
 TIGER = ('v-de948283-fe31-5f55-b16a-547c37e592ce',
          'https://find-and-update.company-information.service.gov.uk/company/08104045/officers')
+TIGER_BUILDING = 'https://www.derbycathedralquarter.co.uk/wp-content/uploads/2024/09/CQ-Food-Drink-Brochure-2024-v4.pdf'
 
 
 class NeedsOwner(ValueError):
@@ -63,14 +65,37 @@ class Evidence:
     def __init__(self, google_key='', opener=open_exact):
         self.google_key, self.opener = google_key, opener
 
-    def fetch(self, url, *, body=None, headers=None):
+    def fetch(self, url, *, body=None, headers=None, binary=False):
         req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
                                      headers={'User-Agent': 'BassBeerMap-venue-review', **(headers or {})})
         with self.opener(req, timeout=20) as response:
-            raw = response.read(4_000_001)
-            if len(raw) > 4_000_000:
+            limit = 20_000_000 if binary else 4_000_000
+            raw = response.read(limit + 1)
+            if len(raw) > limit:
                 raise ValueError('Provider response exceeded its bound')
-            return raw.decode('utf-8')
+            return raw if binary else raw.decode('utf-8')
+
+    def camra(self, url, source_id):
+        try:
+            return url, self.fetch(url)
+        except urllib.error.HTTPError as error:
+            if error.code not in (301, 302, 307, 308) or not error.headers:
+                raise
+            canonical = urljoin(url, error.headers.get('Location', ''))
+            match = re.fullmatch(CAMRA, canonical)
+            if not match or match[1] != source_id or canonical == url:
+                raise NeedsOwner('address') from None
+        return canonical, self.fetch(canonical)
+
+    def tiger_number(self, street):
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(self.fetch(TIGER_BUILDING, binary=True)))
+        for page_number, page in enumerate(reader.pages[23:26], start=24):
+            text = f' {words(page.extract_text())} '
+            if ' tiger bar ' in text and f' {street} cornmarket ' in text:
+                return f'{TIGER_BUILDING}#page={page_number}'
+        return ''
 
     def postal(self, case, row, address):
         detail, record = case['detail'], case['record']
@@ -80,12 +105,13 @@ class Evidence:
         accepted = []
         for url in sorted(filter(None, urls)):
             try:
-                if re.fullmatch(CAMRA, url):
-                    source = parse_camra(self.fetch(url))
+                if match := re.fullmatch(CAMRA, url):
+                    canonical, html = self.camra(url, match[1])
+                    source = parse_camra(html)
                     name = re.split(r',| - ', source['name'], maxsplit=1)[0]
                     current = f"{source['address']}, {source['locality']} {source['postcode']}"
                     if norm(name) == norm(row['pub_name']) and same_address(address, current):
-                        accepted.append((url, current))
+                        accepted.append((canonical, current, ''))
                 elif match := re.fullmatch(FSA, url):
                     source = json.loads(self.fetch('https://api.ratings.food.gov.uk/Establishments/' + match[1],
                                                    headers={'x-api-version': '2', 'Accept': 'application/json'}))
@@ -93,7 +119,7 @@ class Evidence:
                                         ('AddressLine1', 'AddressLine2', 'AddressLine3', 'AddressLine4', 'PostCode'))
                     if (str(source.get('FHRSID')) == match[1] and norm(source.get('BusinessName', '')) == norm(row['pub_name'])
                             and same_address(address, current)):
-                        accepted.append((url, current))
+                        accepted.append((url, current, ''))
             except urllib.error.HTTPError as error:
                 if error.code != 404:
                     raise
@@ -103,7 +129,15 @@ class Evidence:
             matching = {block for block in blocks.addresses if ' tiger bar ' in f' {words(block)} '
                         and same_address(address, block)}
             if len(matching) == 1:
-                accepted.append((TIGER[1], matching.pop()))
+                accepted.append((TIGER[1], matching.pop(), ''))
+            elif not accepted and re.fullmatch(r'4 lock up yard', words(address.split(',')[0])):
+                # The company's correspondence address supplies the chosen postcode.
+                # The BID's numbered premises cross-check independently identifies the building.
+                unnumbered = address.removeprefix('4 ')
+                matching = {block for block in blocks.addresses if ' tiger bar ' in f' {words(block)} '
+                            and same_address(unnumbered, block)}
+                if len(matching) == 1 and (building := self.tiger_number('4 lock up yard')):
+                    accepted.append((TIGER[1], matching.pop(), building))
         if not accepted:
             raise NeedsOwner('address')
         return accepted[0]

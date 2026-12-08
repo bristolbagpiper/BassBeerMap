@@ -74,10 +74,10 @@ class CheckedPromotionTests(unittest.TestCase):
         self.sleeps.append(seconds)
         self.now += seconds
 
-    def publish(self, timeout=1200):
+    def publish(self, timeout=1200, before_publish=None):
         return promote('example/map', 'local-fixture', '17-1', run=self.run_git,
                        request=partial(_json_request, opener=self.api), sleep=self.sleep,
-                       monotonic=lambda: self.now, timeout=timeout)
+                       monotonic=lambda: self.now, timeout=timeout, before_publish=before_publish)
 
     def test_exact_candidate_reaches_main_once_and_ephemeral_ref_is_removed(self):
         self.run_responses = [404, 404, 'queued']
@@ -151,3 +151,25 @@ class CheckedPromotionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'main advanced'):
             self.publish()
         self.assertEqual(self.executions, [])
+
+    def test_trading_candidate_rechecks_owner_authority_after_validation(self):
+        self.run_git('checkout', '--detach', self.base)
+        for path in ('trading-notices.json', 'directory-release.json'):
+            (self.repo / path).write_text('{}\n', encoding='utf-8')
+            self.run_git('add', path)
+        self.run_git('commit', '-m', 'reviewed notice')
+        self.candidate = self.run_git('rev-parse', 'HEAD')
+        self.identity['head_sha'] = self.candidate
+
+        with self.assertRaisesRegex(ValueError, 'current owner decision check'):
+            self.publish()
+        self.assertEqual(self.executions, [])
+
+        def withdrawn():
+            self.assertEqual(self.executions, [107])
+            self.assertEqual(self.gets, [0])
+            raise ValueError('Owner decision changed')
+
+        with self.assertRaisesRegex(ValueError, 'Owner decision changed'):
+            self.publish(before_publish=withdrawn)
+        self.assert_not_promoted()

@@ -24,12 +24,13 @@ function githubApi(repository, token, fetcher) {
   }
   async function collect(path) {
     const all = [];
-    for (let page = 1; ; page++) {
+    for (let page = 1; page <= 100; page++) {
       const items = await request(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
       if (!Array.isArray(items)) throw new Error('GitHub returned an invalid collection.');
       all.push(...items);
       if (items.length < 100) return all;
     }
+    throw new Error('Trading review issue pagination exceeded its bound.');
   }
   return {
     async assertMain(commit) {
@@ -54,25 +55,67 @@ function sendUsingSmtp(message) {
   return result.stdout.trim();
 }
 
+function processPublisher(env) {
+  if (!/^[0-9]+$/.test(env.GITHUB_RUN_ID)) throw new Error('A trusted Actions run is required.');
+  function python(args, { input, extraEnv, timeout } = {}) {
+    return execFileSync('python', args, { encoding: 'utf8', input, env: { ...env, ...extraEnv }, timeout,
+      stdio: ['pipe', 'pipe', 'inherit'] }).trim();
+  }
+  return {
+    run: `https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`,
+    stage: plan => python(['trading_notice_candidate.py', 'stage'], { input: JSON.stringify(plan), timeout: 60000 }),
+    promote: (candidate, { guards }) => console.log(python(['trading_notice_candidate.py', 'promote'], {
+      input: JSON.stringify({ candidate, guards }), timeout: 22 * 60000,
+    })),
+    pages: commit => console.log(python(['request_pages_release.py'], {
+      extraEnv: { EXPECTED_PAGES_COMMIT: commit }, timeout: 12 * 60000,
+    })),
+    snapshot: commit => ({ manifestBytes: gitFile(commit, 'trading-notices.json'), bundleBytes: gitFile(commit, 'directory-release.json') }),
+  };
+}
+
+function gitFile(commit, path) {
+  return execFileSync('git', ['show', `${commit}:${path}`], { maxBuffer: 24 * 1024 * 1024 });
+}
+
 async function runWorkflow({ env, event, manifestBytes, bundleBytes, commit,
-  now = Date.now(), fetcher = fetch, smtp = sendUsingSmtp }) {
+  now = Date.now(), fetcher = fetch, smtp = sendUsingSmtp, publisher }) {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('An exact production commit is required.');
   const github = githubApi(env.GITHUB_REPOSITORY, env.GH_TOKEN, fetcher);
-  let publicReadback;
-  async function checkPublicBundle() {
+  async function checkPublicBundle(expectedBytes) {
     try {
       const response = await fetcher(PUBLIC_BUNDLE, {
         headers: { 'Cache-Control': 'no-cache' }, redirect: 'error', signal: AbortSignal.timeout(20000),
       });
-      return response.ok && Buffer.from(await response.arrayBuffer()).equals(bundleBytes);
+      return response.ok && Buffer.from(await response.arrayBuffer()).equals(expectedBytes);
     } catch {
       return false;
     }
   }
-  const run = new ReviewRun({ github, source: JSON.parse(manifestBytes), bundle: JSON.parse(bundleBytes),
-    today: utcDay(now), commit, send: smtp, publicBundleMatches: () => publicReadback ??= checkPublicBundle() });
+  function review(commit, manifestBytes, bundleBytes) {
+    let publicReadback;
+    return new ReviewRun({ github, source: JSON.parse(manifestBytes), bundle: JSON.parse(bundleBytes),
+      today: utcDay(now), commit, send: smtp, publicBundleMatches: () => publicReadback ??= checkPublicBundle(bundleBytes) });
+  }
+  if (publisher) {
+    publisher = { ...publisher,
+      release: sha => {
+        const snapshot = publisher.snapshot(sha);
+        return review(sha, snapshot.manifestBytes, snapshot.bundleBytes);
+      },
+      readback: sha => {
+        const { bundleBytes } = publisher.snapshot(sha);
+        let result;
+        return () => result ??= checkPublicBundle(bundleBytes);
+      },
+    };
+  }
+  const run = review(commit, manifestBytes, bundleBytes);
   const owner = event.repository?.owner;
-  if (env.GITHUB_EVENT_NAME === 'issue_comment') return { reply: await run.reply({ event, owner }) };
+  if (event.repository?.full_name && event.repository.full_name !== env.GITHUB_REPOSITORY) throw new Error('Repository event mismatch.');
+  if (env.GITHUB_REPOSITORY_OWNER_ID && (String(owner?.id) !== env.GITHUB_REPOSITORY_OWNER_ID ||
+      owner.login !== env.GITHUB_REPOSITORY_OWNER)) throw new Error('Repository owner context mismatch.');
+  if (env.GITHUB_EVENT_NAME === 'issue_comment') return { reply: await run.reply({ event, owner, publisher }) };
   if (!['schedule', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME) || env.GITHUB_REF !== 'refs/heads/main') {
     throw new Error('Scan requires the main-branch schedule or dispatch.');
   }
@@ -84,14 +127,15 @@ async function runWorkflow({ env, event, manifestBytes, bundleBytes, commit,
         !Number.isSafeInteger(issue) || issue <= 0) throw new Error('Delivery resolution requires the repository owner and a case issue number.');
     resolution = { action, issue };
   }
-  return run.scan({ resolution });
+  return run.scan({ resolution, owner, publisher });
 }
 
 if (typeof process !== 'undefined' && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const env = process.env;
   const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH));
   const result = await runWorkflow({ env, event, manifestBytes: readFileSync('trading-notices.json'),
-    bundleBytes: readFileSync('directory-release.json'), commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() });
+    bundleBytes: readFileSync('directory-release.json'), commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+    publisher: processPublisher(env) });
   console.log(JSON.stringify(result));
   if (result.deliveryFailures?.length) process.exitCode = 1;
 }

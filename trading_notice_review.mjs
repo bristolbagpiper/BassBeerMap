@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { dueDay, ownerComments, ownerUser, utcDay, venueMarker, venueReplies } from './venue_reply_follow_up.mjs';
 
 const COMMAND = '/review-trading-notice';
 const BOT = 'github-actions[bot]';
@@ -15,8 +16,7 @@ const canonical = value => JSON.stringify(value, (_, item) => {
 });
 const same = (left, right) => canonical(left) === canonical(right);
 const caseKey = notice => digest(canonical(notice)).slice(0, 24);
-const bot = user => user?.login === BOT && user.type === 'Bot';
-const utcDay = timestamp => new Date(timestamp).toISOString().slice(0, 10);
+const bot = user => user?.login === BOT && user.type === 'Bot' && user.id === 41898282;
 const validDay = value => /^\d{4}-\d{2}-\d{2}$/.test(value) &&
   Number.isFinite(Date.parse(value)) && utcDay(value) === value;
 
@@ -46,7 +46,7 @@ function instructions(key) {
     'Post one command below as a new comment from the repository owner account. Replace the date and URL with your values.',
     ...syntax(key).map(command => `\`${command}\``),
     'For still-accurate and amend, give the next review date in UTC. For those choices and withdraw, add a second line `Evidence: <specific current finding>` explaining what the linked source establishes. For amend, add a third line `Notice: <replacement public wording>`. For cannot-verify, use the command on its own.',
-    'An accepted change goes into the review queue here for the usual protected release process. Cannot verify leaves the case open for evidence.',
+    'An accepted change goes through the protected release process. A plain-English reply or cannot-verify leaves the case open for manual evidence and follow-up.',
   ].join('\n\n');
 }
 
@@ -56,19 +56,25 @@ function render(state) {
   if (decision) {
     const decisionLabel = decision.action === 'cannot-verify'
       ? 'Awaiting evidence. The owner could not verify the notice.'
-      : `Owner decision recorded: ${decision.action}. ${verified ? 'Public release verified.' : 'Awaiting a verified public release.'}`;
+      : `Owner decision recorded: ${decision.action}.`;
     const details = [decisionLabel, `Owner comment: ${decision.commentUrl}`];
     if (decision.evidence) {
       details.push(`Evidence: ${decision.evidence} — ${decision.url}`);
       if (decision.expected) {
-        details.push('Apply this exact notice record to `trading-notices.json` through the existing validated release process. See the trading notice instructions in `INGESTION.md`.',
+        details.push('Exact notice record for the protected release:',
           '```json\n' + JSON.stringify(decision.expected, null, 2) + '\n```');
       } else {
-        details.push('Remove the notice record for this venue through the existing validated release process. Retain the venue and pin.');
+        details.push('Remove the notice record for this venue. Retain the venue and pin.');
       }
     }
     if (verified) details.push(`Verified release: ${verified.commit} (${verified.day} UTC).`);
     lines.push(`### Decision and release queue\n\n${details.join('\n\n')}`);
+  }
+  if (state.progress && !verified) {
+    const { label, deadline, candidate, run } = state.progress;
+    lines.push(`### Production follow-through\n\n${label}` +
+      (deadline ? `\n\nFollow-up due ${deadline} UTC.` : '') +
+      (candidate ? `\n\nCandidate \`${candidate}\`.` : '') + (run ? `\n\n[Actions run](${run}).` : ''));
   }
   if (stale && !verified) {
     lines.push('### Notice changed\n\nThis case describes an older notice. New responses for this cycle are rejected. A queued decision stays open until its exact public effect can be verified.');
@@ -88,7 +94,7 @@ function render(state) {
 }
 
 function readCase(issue) {
-  if (issue.number === 5 || issue.pull_request || !bot(issue.user)) return undefined;
+  if (issue.pull_request || !bot(issue.user)) return undefined;
   const match = CASE_MARKER.exec(issue.body ?? '');
   if (!match) return undefined;
   const state = JSON.parse(Buffer.from(match[1], 'base64url').toString());
@@ -176,90 +182,269 @@ class ReviewRun {
     return actual;
   }
 
-  async hasAcknowledgement(issue, id) {
+  hasAcknowledgement(comments, id) {
     const marker = `<!-- bassbeermap-trading-reply:${id} -->`;
-    const previous = await this.github.comments(issue.number);
-    return previous.some(comment => bot(comment.user) && comment.body.endsWith(`\n${marker}`));
+    return comments.some(comment => bot(comment.user) && comment.body?.endsWith(`\n${marker}`));
   }
 
   async acknowledge(issue, id, message) {
     await this.github.comment(issue.number, `${message}\n\n<!-- bassbeermap-trading-reply:${id} -->`);
   }
 
-  async receipt(issue, decision) {
-    if (await this.hasAcknowledgement(issue, decision.id)) return;
-    const reply = decision.action === 'cannot-verify'
-      ? 'Recorded: cannot verify. This case is open while we await evidence. The public notice and venue listing are untouched.'
-      : `Recorded: ${decision.action}. The evidence and exact requested notice effect are queued above. This case will close after the public release is verified.`;
-    await this.acknowledge(issue, decision.id, reply);
-  }
-
-  async reply({ event, owner }) {
+  async reply({ event, owner, publisher }) {
     const { issue, comment, sender } = event;
-    const author = comment?.user;
-    if (event.action !== 'created' || issue?.number === 5 || issue?.pull_request ||
-        !Number.isSafeInteger(issue?.number) || !Number.isSafeInteger(comment?.id) ||
-        !owner?.id || author?.type !== 'User' || author.id !== owner.id || author.login !== owner.login ||
-        sender?.id !== owner.id || sender.login !== owner.login ||
-        !/^\/review-trading-notice(?:\s|$)/.test(comment.body ?? '')) return 'ignored';
-
-    let actual = await this.github.get(issue.number);
+    if (event.action !== 'created' || issue?.pull_request || !Number.isSafeInteger(issue?.number) || issue.number < 1 ||
+        !ownerUser(comment?.user, owner) || !ownerUser(sender, owner)) return 'ignored';
+    const actual = await this.github.get(issue.number);
     const state = readCase(actual);
-    if (!state) return 'ignored';
-    if (state.decision?.id === comment.id) {
-      await this.receipt(actual, state.decision);
-      return 'replay';
+    if (!state) return await venueReplies({ github: this.github, issue: actual, owner, today: this.today,
+      bot, eventComment: comment }) ?? 'ignored';
+    const issues = await this.github.issues();
+    if (issues.filter(other => readCase(other)?.key === state.key).length !== 1) {
+      throw new Error(`Trading review ${state.key} must have exactly one case.`);
     }
-    if (await this.hasAcknowledgement(actual, comment.id)) return 'replay';
-    const reject = message => this.acknowledge(actual, comment.id, message);
-    if (state.verified || actual.state !== 'open' || state.stale || !this.isCurrent(state)) {
-      await reject('This trading notice case is stale or closed. If the current notice is due for review, use its case. No decision was recorded.');
-      return 'stale';
-    }
-    if (state.decision?.id > comment.id) {
-      await reject('A newer owner response is already recorded for this case. No decision was changed.');
-      return 'older-response';
-    }
-    let decision;
-    try {
-      decision = parseDecision(comment.body, state, this.today);
-    } catch (error) {
-      await reject(`Response rejected. ${error.message}`);
-      return 'invalid';
-    }
-    // Record the original created event, before attempting a separate acknowledgement.
-    await this.github.assertMain(this.commit);
-    state.decision = { ...decision, id: comment.id, commentUrl: `${actual.html_url}#issuecomment-${comment.id}` };
-    actual = await this.save(actual, state);
-    await this.receipt(actual, state.decision);
-    return decision.action;
+    const entry = { issue: actual, state };
+    const reply = await this.recoverReplies(entry, owner, comment);
+    if (reply !== 'ignored') await this.followThrough([entry], publisher, owner);
+    return reply;
   }
 
-  async reconcile(issue, state) {
-    if (state.verified) {
-      await this.close(issue);
-      return;
+  async recoverReplies(entry, owner, eventComment) {
+    const { state } = entry;
+    if (!owner?.id || (entry.issue.state !== 'open' && !eventComment)) return 'ignored';
+    const comments = await this.github.comments(entry.issue.number);
+    const replies = ownerComments(entry.issue, comments, owner);
+    if (eventComment && !replies.some(c => c.id === eventComment.id && c.body === eventComment.body &&
+      c.created_at === c.updated_at)) return 'ignored';
+    entry.comments = comments;
+    entry.replies = replies;
+    let result = 'ignored';
+    for (const comment of replies) {
+      const id = comment.id;
+      let reply = 'replay';
+      let message;
+      if (!this.hasAcknowledgement(comments, id)) {
+        if (state.decision?.id === id) {
+          message = state.decision.action === 'cannot-verify'
+            ? 'Recorded: cannot verify. The case remains open for current evidence.'
+            : `Recorded: ${state.decision.action}. The exact decision will use the protected release process.`;
+        } else if (id < Math.max(state.decision?.id ?? 0, state.manual?.id ?? 0)) {
+          reply = 'older-response';
+          message = 'A newer owner reply is already recorded for this case.';
+        } else if (state.manual?.id === id) {
+          reply = state.manual.kind;
+          message = this.manualReceipt(comment);
+        } else if (state.verified || entry.issue.state !== 'open' || !this.isCurrent(state)) {
+          reply = 'stale';
+          message = 'This review describes an older notice or a closed case. Use the current case or review the published outcome before proceeding.';
+          // A newer reply while an accepted decision is awaiting readback still needs review.
+          if (entry.issue.state === 'open' && state.decision && !state.verified) {
+            await this.recordManual(entry, comment, 'manual-evidence');
+            message += ` ${this.manualReceipt(comment)}`;
+          }
+        } else {
+          let decision;
+          if (/^\/review-trading-notice(?:\s|$)/.test(comment.body) && comment.created_at === comment.updated_at) {
+            try {
+              decision = parseDecision(comment.body, state, utcDay(comment.created_at));
+            } catch (error) {
+              reply = 'invalid';
+              message = error.message + ' ';
+            }
+          }
+          if (decision) {
+            await this.github.assertMain(this.commit);
+            state.decision = { ...decision, id, commentUrl: comment.html_url, submittedDay: utcDay(comment.created_at) };
+            delete state.manual;
+            delete state.attempt;
+            delete state.progress;
+            entry.issue = await this.save(entry.issue, state);
+            reply = decision.action;
+            message = reply === 'cannot-verify'
+              ? this.manualReceipt(comment)
+              : `Recorded: ${reply}. The exact decision will use the protected release process.`;
+          } else {
+            if (reply !== 'invalid') reply = 'manual-evidence';
+            await this.recordManual(entry, comment, reply);
+            message = (message ?? '') + this.manualReceipt(comment);
+          }
+        }
+        await this.acknowledge(entry.issue, id, message);
+      }
+      if (id === eventComment?.id) result = reply;
     }
-    if (state.decision) await this.receipt(issue, state.decision);
-    const id = state.notice.venue_id;
+    return result;
+  }
+
+  manualReceipt(comment) {
+    const deadline = dueDay(utcDay(comment.created_at));
+    return `Owner reply received. Current evidence or a fresh structured decision is needed by ${deadline} UTC. Use the case command with the named source and finding, or record \'cannot-verify\' if the evidence is inconclusive.`;
+  }
+
+  async recordManual(entry, comment, kind) {
+    await this.github.assertMain(this.commit);
+    entry.state.manual = { id: comment.id, kind, submittedDay: utcDay(comment.created_at) };
+    entry.issue = await this.save(entry.issue, entry.state);
+  }
+
+  decisionComment({ issue, state, replies = [] }) {
     const decision = state.decision;
-    const expected = decision?.expected ?? undefined;
-    const hasChange = decision && Object.hasOwn(decision, 'expected');
-    if (hasChange && this.venues.has(id) && !this.hidden.has(id) &&
-        (!expected || (expected.published_at <= this.today && expected.review_by >= this.today)) &&
-        same(this.notices.get(id), expected) && same(this.bundle.trading_notices?.[id], expected) &&
-        await this.publicBundleMatches()) {
-      await this.github.assertMain(this.commit);
-      state.verified = { day: this.today, commit: this.commit };
-      state.stale = false;
-      await this.close(await this.save(issue, state));
+    const comment = replies.at(-1);
+    if (!decision || !comment || comment.id !== decision.id || comment.html_url !== decision.commentUrl ||
+        comment.created_at !== comment.updated_at) return;
+    try {
+      // Older stored amendments used the processing date. Recheck the original command against that record.
+      const day = decision.submittedDay ?? (decision.action === 'amend' ? decision.expected?.published_at : utcDay(comment.created_at));
+      const parsed = parseDecision(comment.body, state, day);
+      if (same(parsed, Object.fromEntries(Object.entries(decision).filter(([key]) =>
+        !['id', 'commentUrl', 'submittedDay'].includes(key)))) && comment.html_url.startsWith(issue.html_url + '#')) return comment;
+    } catch {
+      return undefined;
+    }
+  }
+
+  exactEffect(state) {
+    const id = state.notice.venue_id;
+    const expected = state.decision?.expected ?? undefined;
+    return state.decision && Object.hasOwn(state.decision, 'expected') && this.venues.has(id) && !this.hidden.has(id) &&
+      (!expected || (expected.published_at <= this.today && expected.review_by >= this.today)) &&
+      same(this.notices.get(id), expected) && same(this.bundle.trading_notices?.[id], expected);
+  }
+
+  async progress(entry, phase, label, deadline) {
+    const { state } = entry;
+    const { candidate, run } = state.attempt ?? {};
+    const progress = { phase, label, deadline, ...(candidate && { candidate }), ...(run && { run }) };
+    if (same(state.progress, progress) && same(readCase(entry.issue), state)) return;
+    state.progress = progress;
+    entry.issue = await this.save(entry.issue, state);
+  }
+
+  async reconcile(entry) {
+    const { issue, state } = entry;
+    if (issue.state !== 'open' || (!state.decision && !state.manual)) return;
+    const comment = this.decisionComment(entry);
+    const original = entry.replies?.find(item => item.id === state.decision?.id);
+    const day = state.manual?.submittedDay ?? state.decision?.submittedDay ??
+      (original ? utcDay(original.created_at) : state.notice.review_by);
+    const deadline = dueDay(day);
+    const expected = state.decision?.expected;
+    const expired = expected && (expected.published_at > this.today || expected.review_by <= this.today);
+    const exact = this.exactEffect(state);
+    state.stale = !exact && !this.isCurrent(state);
+    let reason;
+    let phase = 'blocked';
+    if (state.manual) reason = 'Awaiting a fresh structured owner decision or current evidence.';
+    else if (!comment) reason = 'The original, latest owner decision could not be verified. Post a fresh command and evidence.';
+    else if (state.decision.action === 'cannot-verify') reason = 'Awaiting current evidence for the notice.';
+    else if (exact) {
+      if (await this.publicBundleMatches()) {
+        await this.github.assertMain(this.commit);
+        const live = await this.github.get(issue.number);
+        const replies = ownerComments(live, await this.github.comments(issue.number), entry.owner);
+        if (live.body !== issue.body || live.state !== 'open' || !this.decisionComment({ ...entry, issue: live, replies })) return;
+        state.verified = { day: this.today, commit: this.commit };
+        delete state.progress;
+        state.stale = false;
+        await this.close(await this.save(live, state));
+        return 'verified';
+      }
+      if (state.attempt?.candidate !== this.commit || (state.attempt?.pagesCount ?? 0) >= 3 || this.today >= deadline) {
+        phase = 'staged';
+        reason = 'The exact change is on main and Pages readback is outstanding. Check the Pages build and run a main-branch scan.';
+      } else {
+        if (state.attempt.pagesDay === this.today) return;
+        await this.progress(entry, 'staged', 'The exact change is on main. Awaiting verified Pages readback.', deadline);
+        return 'pages';
+      }
+    } else if (state.stale) {
+      reason = 'The current source no longer matches this decision. Review the current notice and obtain fresh evidence.';
+    } else if (expired) reason = 'The requested review date has arrived. Obtain current evidence and a fresh owner decision.';
+    else if ((state.attempt?.count ?? 0) >= 3 || this.today >= deadline) {
+      reason = 'Protected promotion has reached its retry limit or deadline. Check the linked run and request a fresh owner decision.';
+    } else {
+      if (state.attempt?.day !== this.today) {
+        await this.progress(entry, 'pending', 'Owner decision verified. Awaiting the protected candidate check.', deadline);
+        return 'candidate';
+      }
       return;
     }
-    const stale = !this.isCurrent(state);
-    if (Boolean(state.stale) !== stale) {
-      state.stale = stale;
-      await this.save(issue, state);
+    delete state.verified;
+    await this.progress(entry, phase, reason, deadline);
+    const id = state.manual?.id ?? state.decision.id;
+    if (this.today >= deadline && !this.hasAcknowledgement(entry.comments ?? [], `${id}:overdue`)) {
+      await this.acknowledge(entry.issue, `${id}:overdue`, `**Trading notice follow-up overdue since ${deadline} UTC.**\n\n${reason}`);
     }
+  }
+
+  async publishPages(entries, publisher) {
+    if (!entries.length) return;
+    for (const entry of entries) {
+      const attempt = entry.state.attempt;
+      attempt.pagesDay = this.today;
+      attempt.pagesCount = (attempt.pagesCount ?? 0) + 1;
+      attempt.run = publisher.run;
+      await this.progress(entry, 'staged', 'The exact change is on main. Checking Pages deployment and public readback.', entry.state.progress.deadline);
+    }
+    try {
+      await publisher.pages(this.commit);
+    } catch (error) {
+      console.warn(error.message);
+      for (const entry of entries) {
+        await this.progress(entry, 'staged', 'The exact change is on main. Pages verification failed. See the Actions run.', entry.state.progress.deadline);
+      }
+      return;
+    }
+    this.publicBundleMatches = publisher.readback(this.commit);
+    for (const entry of entries) await this.reconcile(entry);
+  }
+
+  async followThrough(entries, publisher, owner) {
+    const candidates = [], pages = [];
+    for (const entry of entries) {
+      entry.owner = owner;
+      const result = await this.reconcile(entry);
+      if (result === 'candidate') candidates.push(entry);
+      if (result === 'pages') pages.push(entry);
+    }
+    if (!publisher) return;
+    // Recover a Pages request on its recorded commit before advancing main again.
+    if (pages.length) {
+      await this.publishPages(pages, publisher);
+      return;
+    }
+    if (!candidates.length) return;
+    await this.github.assertMain(this.commit);
+    for (const entry of candidates) {
+      const { state } = entry;
+      state.attempt = { count: (state.attempt?.count ?? 0) + 1, day: this.today, run: publisher.run };
+      await this.progress(entry, 'pending', 'Building the protected notice candidate.', state.progress.deadline);
+    }
+    let candidate, promoted;
+    try {
+      candidate = await publisher.stage({ base: this.commit, day: this.today,
+        changes: candidates.map(({ state }) => ({ old: state.notice, expected: state.decision.expected })) });
+      if (!/^[a-f0-9]{40}$/.test(candidate) || candidate === this.commit) throw new Error('Invalid candidate commit.');
+      promoted = publisher.release(candidate);
+      if (candidates.some(({ state }) => !promoted.exactEffect(state))) {
+        throw new Error('Staged commit does not contain the exact owner decisions.');
+      }
+      for (const entry of candidates) {
+        entry.state.attempt.candidate = candidate;
+        await this.progress(entry, 'staged', 'Candidate staged. Protected validation and Pages readback are pending.', entry.state.progress.deadline);
+      }
+      const guards = candidates.map(entry => ({ number: entry.issue.number, body: entry.issue.body,
+        comment: this.decisionComment(entry), reviewBy: entry.state.decision.expected?.review_by ?? null }));
+      await publisher.promote(candidate, { guards, owner });
+    } catch (error) {
+      console.warn(error.message);
+      for (const entry of candidates) {
+        await this.progress(entry, 'blocked', 'Protected promotion was not confirmed. See the Actions run. The next scan checks main before any retry.', entry.state.progress.deadline);
+      }
+      return;
+    }
+    await this.github.assertMain(candidate);
+    await promoted.publishPages(candidates, publisher);
   }
 
   async close(issue) {
@@ -286,10 +471,11 @@ class ReviewRun {
     return state.delivery;
   }
 
-  async scan({ resolution } = {}) {
+  async scan({ resolution, owner, publisher } = {}) {
     await this.github.assertMain(this.commit);
     const cases = new Map();
-    for (const issue of await this.github.issues()) {
+    const issues = await this.github.issues();
+    for (const issue of issues) {
       const state = readCase(issue);
       if (!state) continue;
       if (cases.has(state.key)) throw new Error(`Multiple issues for trading review ${state.key}.`);
@@ -304,8 +490,11 @@ class ReviewRun {
       target.state.delivery = resolution.action === 'confirm_sent' ? 'confirmed' : 'failed_pre_send';
       target.issue = await this.save(target.issue, target.state);
     }
-    for (const { issue, state } of cases.values()) {
-      await this.reconcile(issue, state);
+    for (const entry of cases.values()) {
+      await this.recoverReplies(entry, owner);
+    }
+    for (const issue of issues.filter(item => venueMarker(item, owner, bot))) {
+      await venueReplies({ github: this.github, issue, owner, today: this.today, bot, issues });
     }
     const results = [];
     const failures = [];
@@ -330,15 +519,16 @@ class ReviewRun {
         cases.set(key, entry);
       }
       const { issue, state } = entry;
-      if (issue.state === 'open' && !state.decision && ['new', 'failed_pre_send'].includes(state.delivery)) {
+      if (issue.state === 'open' && !state.decision && !state.manual && ['new', 'failed_pre_send'].includes(state.delivery)) {
         await this.github.assertMain(this.commit);
         await this.deliver(issue, state);
       }
       results.push({ issue: issue.number, key, delivery: state.delivery });
-      if (issue.state === 'open' && !state.decision && ['failed_pre_send', 'uncertain', 'reserved'].includes(state.delivery)) {
+      if (issue.state === 'open' && !state.decision && !state.manual && ['failed_pre_send', 'uncertain', 'reserved'].includes(state.delivery)) {
         failures.push(issue.number);
       }
     }
+    await this.followThrough([...cases.values()], publisher, owner);
     return { cases: results, deliveryFailures: failures };
   }
 }

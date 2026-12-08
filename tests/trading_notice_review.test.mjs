@@ -8,7 +8,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { runWorkflow } = await import(pathToFileURL(path.join(root, 'trading_notice_workflow.mjs')));
 const { readCase } = await import(pathToFileURL(path.join(root, 'trading_notice_review.mjs')));
 const OWNER = { id: 17, login: 'repo-owner', type: 'User' };
-const BOT = { id: 99, login: 'github-actions[bot]', type: 'Bot' };
+const BOT = { id: 41898282, login: 'github-actions[bot]', type: 'Bot' };
 const COMMIT = 'a'.repeat(40);
 const DEC_03 = Date.parse('2026-12-03T12:00:00Z');
 
@@ -67,12 +67,15 @@ function mockGitHub(issueFiveBody) {
 
 function caseState(issue) { return readCase(issue); }
 function ownerEvent(issue, id, body) {
-  return { action: 'created', issue, comment: { id, body, user: OWNER }, sender: OWNER };
+  const timestamp = new Date(DEC_03).toISOString();
+  return { action: 'created', issue, comment: { id, body, user: OWNER, html_url: `${issue.html_url}#issuecomment-${id}`,
+    created_at: timestamp, updated_at: timestamp }, sender: OWNER };
 }
 function ownerComment(issue, body, id, gh, manifestBytes, bundleBytes, overrides = {}) {
   const event = { ...ownerEvent(issue, id, body), repository: { owner: OWNER } };
   if (overrides.author) event.comment.user = overrides.author;
   if (overrides.sender) event.sender = overrides.sender;
+  if (!issue.comments.some(comment => comment.id === id)) issue.comments.push(event.comment);
   return runWorkflow({ env: { GITHUB_REPOSITORY: 'acme/BassBeerMap', GH_TOKEN: 'mock', GITHUB_EVENT_NAME: 'issue_comment' },
     event, manifestBytes, bundleBytes, commit: gh.commit, now: DEC_03,
     fetcher: gh.fetcher, smtp: async () => { throw new Error('comment must not send mail'); } });
@@ -157,10 +160,9 @@ export async function runTradingNoticeExercise() {
     event: { ...event, inputs: { delivery_resolution: 'confirm_sent', issue_number: '6' } }, manifestBytes, bundleBytes,
     commit: COMMIT, fetcher: gh.fetcher, smtp }), /repository owner/);
   assert.equal(gh.calls.length, beforeUnauthorizedResolution, 'unauthorized delivery resolution does not read or mutate GitHub');
-  const beforeOrdinary = gh.calls.length;
-  const ordinary = await ownerComment(issueDec03, 'Thanks, I will check this later.', 200, gh, manifestBytes, bundleBytes);
-  assert.equal(ordinary.reply, 'ignored');
-  assert.equal(gh.calls.length, beforeOrdinary);
+  const ordinary = await ownerComment(issueDec03, 'Thanks, I will check this later.', 198, gh, manifestBytes, bundleBytes);
+  assert.equal(ordinary.reply, 'manual-evidence');
+  assert.match(issueDec03.comments.at(-1).body, /needed by 2026-12-10 UTC/);
 
   const key = caseState(issueDec03).key;
   const smtpBeforeComment = sent.length;
@@ -168,11 +170,11 @@ export async function runTradingNoticeExercise() {
   const rejected = await ownerComment(issueDec03, `/review-trading-notice ${key} still-accurate 2026-12-03 ${evidenceUrl}\nEvidence: The listing still reports a temporary closure.`, 201, gh, manifestBytes, bundleBytes);
   assert.equal(rejected.reply, 'invalid', 'next review date must be later than UTC today');
   assert.match(issueDec03.comments.at(-1).body, /next review date must be later/);
-  const missingEvidence = await ownerComment(issueDec03, `/review-trading-notice ${key} withdraw https://example.com/source\nEvidence: A placeholder citation is insufficient.`, 199, gh, manifestBytes, bundleBytes);
+  const missingEvidence = await ownerComment(issueDec03, `/review-trading-notice ${key} withdraw https://example.com/source\nEvidence: A placeholder citation is insufficient.`, 202, gh, manifestBytes, bundleBytes);
   assert.equal(missingEvidence.reply, 'invalid');
   assert.match(issueDec03.comments.at(-1).body, /real HTTPS source/);
   assert.equal(sent.length, smtpBeforeComment);
-  const unauthorized = await ownerComment(issueDec03, `/review-trading-notice ${key} cannot-verify`, 202, gh, manifestBytes, bundleBytes, { author: { id: 22, login: 'other', type: 'User' } });
+  const unauthorized = await ownerComment(issueDec03, `/review-trading-notice ${key} cannot-verify`, 203, gh, manifestBytes, bundleBytes, { author: { id: 22, login: 'other', type: 'User' } });
   assert.equal(unauthorized.reply, 'ignored');
 
   const renewalCommand = `/review-trading-notice ${caseState(dec02Issue).key} still-accurate 2026-12-10 ${evidenceUrl}\nEvidence: The business listing still reports temporary closure pending new tenants.`;
@@ -253,7 +255,7 @@ export async function runTradingNoticeExercise() {
       migratedVenues: dec02.cases.map(row => ({ venue: caseState(gh.issues.get(row.issue)).venue.pub_name,
         simulatedIssue: gh.issues.get(row.issue).html_url })),
       simulatedSmtpAttempts: sent.length, invalidOwnerCommandRejected: rejected.reply === 'invalid',
-      ordinaryCommentIgnored: ordinary.reply === 'ignored', unauthorizedIgnored: unauthorized.reply === 'ignored',
+      ordinaryCommentAcknowledged: ordinary.reply === 'manual-evidence', unauthorizedIgnored: unauthorized.reply === 'ignored',
       repeatedCommandAcknowledgedOnce: replay.reply === 'replay', exactPublicVerification: dec02Issue.state === 'closed',
       amendedCaseClosed: amendIssue.state === 'closed', withdrawnCaseClosed: issueDec03.state === 'closed',
       cannotVerifyOpen: cannotIssue.state === 'open', staleEditDistinct: staleReply.reply === 'stale',
@@ -271,4 +273,130 @@ test('local trading notice review workflow has isolated mocked GitHub and SMTP b
   assert.equal(result.summary.simulatedSmtpAttempts, 8);
   assert.equal(result.summary.dueOnDec02, 2);
   assert.equal(result.summary.dueOnDec03, 5);
+});
+
+function localFollowThrough() {
+  const notice = { venue_id: 'fixture-only', text: 'Fixture temporary closure', published_at: '2026-11-01',
+    review_by: '2026-12-03', source_url: 'https://operator.co.uk/notice' };
+  const source = { schema_version: 1, notices: [notice], manual_hides: [] };
+  const bundle = { schema_version: 1, rows: [{ venue_id: notice.venue_id, pub_name: 'Fixture', place_name: 'Test' }],
+    trading_notices: { [notice.venue_id]: notice } };
+  const gh = mockGitHub('legacy notice queue');
+  const candidate = 'f'.repeat(40);
+  const calls = [];
+  const snapshots = new Map();
+  const save = sha => snapshots.set(sha, { manifestBytes: Buffer.from(JSON.stringify(source)), bundleBytes: Buffer.from(JSON.stringify(bundle)) });
+  save(COMMIT);
+  const publisher = {
+    run: 'https://github.test/actions/runs/1', snapshot: sha => snapshots.get(sha),
+    async stage(plan) {
+      calls.push('stage');
+      assert.deepEqual(plan.changes, [{ old: notice, expected: null }]);
+      assert.equal(plan.base, COMMIT);
+      source.notices = [];
+      bundle.trading_notices = {};
+      save(candidate);
+      return candidate;
+    },
+    async promote(sha, { guards }) {
+      calls.push('promote');
+      assert.equal(sha, candidate);
+      assert.equal(guards.length, 1);
+      assert.match(guards[0].body, /Candidate staged/);
+      assert.match(guards[0].comment.body, /withdraw/);
+      gh.setLatestCommit(sha);
+      // Model losing the runner after the protected push, before its Pages request.
+      throw new Error('Lost response after promotion');
+    },
+    async pages(sha) {
+      calls.push('pages');
+      assert.equal(sha, candidate);
+      gh.publish(snapshots.get(sha).bundleBytes);
+    },
+  };
+  const scan = (day = '2026-12-03') => runWorkflow({
+    env: { GITHUB_REPOSITORY: 'acme/BassBeerMap', GH_TOKEN: 'mock', GITHUB_EVENT_NAME: 'schedule', GITHUB_REF: 'refs/heads/main' },
+    event: { repository: { owner: OWNER } }, ...snapshots.get(gh.commit), commit: gh.commit,
+    now: Date.parse(`${day}T12:00:00Z`), fetcher: gh.fetcher, smtp: async () => 'accepted', publisher,
+  });
+  const comment = (issue, id, text) => {
+    const { comment: created } = ownerEvent(issue, id, text);
+    issue.comments.push(created);
+    return created;
+  };
+  const withdraw = issue => `/review-trading-notice ${caseState(issue).key} withdraw ${notice.source_url}\nEvidence: The operator withdrew the notice on their own listing.`;
+  const respond = (issue, id, body) => {
+    const { manifestBytes, bundleBytes } = snapshots.get(gh.commit);
+    return ownerComment(issue, body, id, gh, manifestBytes, bundleBytes);
+  };
+  return { gh, scan, comment, withdraw, respond, calls, candidate };
+}
+
+test('the scan recovers a missed command and resumes after a lost promotion response', async () => {
+  const { gh, scan, comment, withdraw, calls, candidate } = localFollowThrough();
+  const issue = gh.issues.get((await scan()).cases[0].issue);
+  comment(issue, 600, withdraw(issue));
+  await scan();
+  assert.deepEqual(calls, ['stage', 'promote']);
+  assert.equal(caseState(issue).progress.phase, 'blocked');
+  assert.equal(issue.state, 'open', 'main on its own is insufficient for closure');
+  await scan('2026-12-04');
+  assert.deepEqual(calls, ['stage', 'promote', 'pages']);
+  assert.equal(issue.state, 'closed');
+  assert.equal(caseState(issue).verified.commit, candidate);
+  await scan('2026-12-04');
+  assert.deepEqual(calls, ['stage', 'promote', 'pages']);
+  assert.equal(issue.comments.filter(c => c.user === BOT).length, 1);
+});
+
+test('a later plain reply holds a missed command and manual deadlines escalate once', async () => {
+  const { gh, scan, comment, withdraw, calls } = localFollowThrough();
+  const issue = gh.issues.get((await scan()).cases[0].issue);
+  comment(issue, 600, withdraw(issue));
+  const plaintext = 'Please wait. I need to check the new evidence. $(arbitrary)';
+  comment(issue, 601, plaintext);
+  const venue = { number: 70, state: 'open', user: OWNER, html_url: 'https://github.test/issues/70', comments: [],
+    body: '<!-- bass-venue-review:pdf-postcode:v-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa -->' };
+  const spoof = { ...venue, number: 71, user: { ...OWNER, id: 913 }, html_url: 'https://github.test/issues/71', comments: [] };
+  const pr = { ...venue, number: 72, pull_request: {}, html_url: 'https://github.test/issues/72', comments: [] };
+  const coordinate = { ...venue, number: 73, html_url: 'https://github.test/issues/73', comments: [],
+    body: '<!-- bass-venue-review:coordinate:v-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb -->' };
+  for (const item of [venue, spoof, pr]) {
+    gh.issues.set(item.number, item);
+    comment(item, 650 + item.number, plaintext);
+  }
+  gh.issues.set(coordinate.number, coordinate);
+  comment(coordinate, 725, '/verify-location case-code https://camra.org.uk/pubs/fixture');
+  await scan();
+  assert.deepEqual(calls, []);
+  assert.equal(caseState(issue).progress.phase, 'blocked');
+  assert.equal(venue.comments.filter(c => c.user === BOT).length, 1);
+  await scan('2026-12-09');
+  for (const item of [issue, venue, coordinate]) assert.equal(item.comments.filter(c => /overdue/.test(c.body)).length, 0);
+  await scan('2026-12-10');
+  await scan('2026-12-11');
+  for (const item of [issue, venue, coordinate]) {
+    assert.equal(item.state, 'open');
+    assert.equal(item.comments.filter(c => /overdue/.test(c.body)).length, 1);
+    assert.ok(item.comments.filter(c => c.user === BOT).every(c => !c.body.includes('$(arbitrary)')));
+  }
+  assert.match(coordinate.comments.at(-1).body, /no verified publication receipt/);
+  for (const item of [spoof, pr]) assert.ok(item.comments.every(c => c.user !== BOT));
+  assert.deepEqual(calls, []);
+});
+
+test('an edited or deleted owner decision cannot be promoted by recovery', async () => {
+  const { gh, scan, comment, withdraw, respond, calls } = localFollowThrough();
+  const issue = gh.issues.get((await scan()).cases[0].issue);
+  await respond(issue, 600, withdraw(issue));
+  const accepted = issue.comments.find(c => c.id === 600);
+  accepted.updated_at = '2026-12-03T13:00:00Z';
+  await scan();
+  assert.match(caseState(issue).progress.label, /could not be verified/);
+  issue.comments = issue.comments.filter(c => c.id !== 600);
+  const edited = comment(issue, 601, withdraw(issue));
+  edited.updated_at = accepted.updated_at;
+  await scan('2026-12-04');
+  assert.equal(caseState(issue).manual.id, 601);
+  assert.deepEqual(calls, []);
 });

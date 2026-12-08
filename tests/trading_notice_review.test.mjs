@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -80,20 +79,21 @@ function ownerComment(issue, body, id, gh, manifestBytes, bundleBytes, overrides
 }
 
 export async function runTradingNoticeExercise() {
-  const sourceBytes = await readFile(path.join(root, 'trading-notices.json'));
-  const localBundleBytes = await readFile(path.join(root, 'directory-release.json'));
-  const source = JSON.parse(sourceBytes), bundle = JSON.parse(localBundleBytes);
-  const legacyNotices = source.notices.filter(notice => notice.review_by === '2026-12-02').slice(0, 2);
-  assert.equal(legacyNotices.length, 2, 'local production fixtures contain two notices due on 2 December');
+  const legacyNotices = [
+    { venue_id: 'test-legacy-closure', text: 'The operator reports a temporary closure.', source: 'Operator', source_url: 'https://example.edu/operator', published_at: '2026-11-20', review_by: '2026-12-02' },
+    { venue_id: 'test-legacy-sale', text: 'The premises have been advertised for sale.', source: 'Property advert', source_url: 'https://example.edu/property', published_at: '2026-11-20', review_by: '2026-12-02' },
+  ];
   const synthetic = [
     { venue_id: 'test-due-dec03', text: 'Synthetic notice due on 3 December.', source: 'Operator', source_url: 'https://operator.example.org/other', published_at: '2026-11-20', review_by: '2026-12-03' },
     { venue_id: 'test-failed-known', text: 'Synthetic known failure.', source: 'Operator', source_url: 'https://operator.example.org/known', published_at: '2026-11-20', review_by: '2026-12-03' },
     { venue_id: 'test-failed-ambiguous', text: 'Synthetic ambiguous failure.', source: 'Operator', source_url: 'https://operator.example.org/ambiguous', published_at: '2026-11-20', review_by: '2026-12-03' },
   ];
-  source.notices = [...legacyNotices, ...synthetic];
-  bundle.trading_notices = {};
-  for (const notice of source.notices) bundle.trading_notices[notice.venue_id] = notice;
-  for (const notice of synthetic) bundle.rows.push({ venue_id: notice.venue_id, pub_name: `Synthetic ${notice.venue_id}`, place_name: 'Test Town' });
+  const source = { schema_version: 1, manual_hides: [], notices: [...legacyNotices, ...synthetic] };
+  const bundle = {
+    schema_version: 1,
+    rows: source.notices.map(({ venue_id }) => ({ venue_id, pub_name: `Synthetic ${venue_id}`, place_name: 'Test Town' })),
+    trading_notices: Object.fromEntries(source.notices.map(notice => [notice.venue_id, notice])),
+  };
   const legacyItems = Object.fromEntries(legacyNotices.map(notice => [`notice:${notice.venue_id}`, 'h:aaaaaaaaaaaaaaaa']));
   const oldState = { schema_version: 4, items: legacyItems, pending: {} };
   const legacyMarker = `<!-- bassbeermap-notification-state:v2:${deflateSync(JSON.stringify(oldState)).toString('base64url')} -->`;

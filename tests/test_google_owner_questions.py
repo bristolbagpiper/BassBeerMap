@@ -76,7 +76,7 @@ class OwnerQuestionTests(unittest.TestCase):
         adjudicate_google_conflict(self.entry,self.row,'pin_conflict',[(None,self.panel)])
         publication = {'commit':'a'*40,'edition':'November 2026'}
         with tempfile.TemporaryDirectory() as folder, patch('send_change_report_email.format_publication',create=True,
-                    side_effect=lambda p,q: p['edition']+' '+q['venue:a']['context']):
+                    side_effect=lambda p,q,*,homepage=None: p['edition']+' '+q['venue:a']['context']):
             state = Path(folder)/'state.json'
             self.assertTrue(notify(self.review(),state,smtp_factory=self.smtp,environ=self.env,publication=publication))
             self.assertFalse(notify(self.review(),state,smtp_factory=self.smtp,environ=self.env))

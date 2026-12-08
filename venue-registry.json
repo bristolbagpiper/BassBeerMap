@@ -1,27 +1,7 @@
 {
   "location_review": {
-    "actionable_count": 2,
-    "active_count": 3,
-    "pdf_postcode_reviews": {
-      "tiger|derby: central|de1 2dg": {
-        "observation": {
-          "area": "Derbyshire",
-          "country": "England",
-          "dispense": "H/J",
-          "last": "2026 Q4",
-          "notes": "",
-          "pg": "Guest",
-          "place_name": "Derby: Central",
-          "postcode": "DE1 2DG",
-          "pub_name": "Tiger"
-        },
-        "published_postcode": "DE1 2TQ",
-        "reference_postcode": "DE1 2DQ",
-        "reference_source_url": "https://camra.org.uk/pubs/143461",
-        "source_url": "https://nationalbassdirectory.wordpress.com/wp-content/uploads/2026/12/bass-master-directory-december-2026.pdf",
-        "venue_id": "v-de948283-fe31-5f55-b16a-547c37e592ce"
-      }
-    },
+    "actionable_count": 0,
+    "active_count": 1,
     "records": {
       "v-0043695f-006e-58fe-adc2-894e5500b940": {
         "active": false,
@@ -4862,7 +4842,7 @@
         "venue_id": "v-46d4e6a8-2503-564e-9f1e-8229e93de130"
       },
       "v-496bfe9a-990f-5c92-acfd-6083e7c05044": {
-        "active": true,
+        "active": false,
         "first_seen": "2026-12-03",
         "history": [
           {
@@ -4871,17 +4851,20 @@
               "CAMRA address/postcode conflict: named address has a different full postcode; address review required"
             ],
             "status": "unverified"
+          },
+          {
+            "date": "2026-12-08",
+            "reasons": [],
+            "status": "resolved"
           }
         ],
-        "last_checked": "2026-12-03",
-        "manual_action_required": true,
-        "next_action": "Check the conflicting address/postcode; this does not prove the pin is wrong",
+        "last_checked": "2026-12-08",
+        "manual_action_required": false,
+        "next_action": "No pin check requested",
         "place_name": "Willenhall",
-        "postcode": "WV13 1RZ",
+        "postcode": "WV13 1RT",
         "pub_name": "Three Crowns",
-        "reasons": [
-          "CAMRA address/postcode conflict: named address has a different full postcode; address review required"
-        ],
+        "reasons": [],
         "reference": {},
         "research": {
           "checked_at": "2026-12-03",
@@ -4908,7 +4891,7 @@
           ],
           "status": "candidates_found"
         },
-        "review_category": "address_metadata",
+        "review_category": "confirmed",
         "source_checks": {
           "camra": {
             "candidates": [
@@ -4934,8 +4917,8 @@
           }
         },
         "source_error": null,
-        "status": "unverified",
-        "unverified": true,
+        "status": "resolved",
+        "unverified": false,
         "venue_id": "v-496bfe9a-990f-5c92-acfd-6083e7c05044"
       },
       "v-49e1b16b-7b7c-5cbf-95c0-d8b426401a37": {
@@ -5741,7 +5724,7 @@
         "venue_id": "v-539bf7df-26bd-5550-a414-a2b92947c993"
       },
       "v-53d704e0-339c-5b14-b516-596b0a126f50": {
-        "active": true,
+        "active": false,
         "first_seen": "2026-12-03",
         "history": [
           {
@@ -5750,17 +5733,20 @@
               "CAMRA search returned no unambiguous named address at the full postcode"
             ],
             "status": "unverified"
+          },
+          {
+            "date": "2026-12-08",
+            "reasons": [],
+            "status": "resolved"
           }
         ],
-        "last_checked": "2026-12-03",
-        "manual_action_required": true,
-        "next_action": "Corroborate missing or expired evidence; no incorrect pin has been established",
+        "last_checked": "2026-12-08",
+        "manual_action_required": false,
+        "next_action": "No pin check requested",
         "place_name": "Cardigan",
         "postcode": "SA43 1PH",
         "pub_name": "Cardigan Bowls Club (PMC)",
-        "reasons": [
-          "CAMRA search returned no unambiguous named address at the full postcode"
-        ],
+        "reasons": [],
         "reference": {},
         "research": {
           "checked_at": "2026-12-03",
@@ -5772,7 +5758,7 @@
           "proposals": [],
           "status": "no_candidate"
         },
-        "review_category": "needs_verification",
+        "review_category": "confirmed",
         "source_checks": {
           "camra": {
             "candidates": [],
@@ -5788,8 +5774,8 @@
           }
         },
         "source_error": null,
-        "status": "unverified",
-        "unverified": true,
+        "status": "resolved",
+        "unverified": false,
         "venue_id": "v-53d704e0-339c-5b14-b516-596b0a126f50"
       },
       "v-53f97947-824b-5e72-b0dc-68455d481ce3": {
@@ -17469,37 +17455,14 @@
             "status": "resolved"
           }
         ],
-        "last_checked": "2026-11-26",
+        "last_checked": "2026-12-08",
         "manual_action_required": false,
         "next_action": "No pin check requested",
         "place_name": "Derby: Central",
-        "postcode": "DE1 2TQ",
+        "postcode": "DE1 2DG",
         "pub_name": "Tiger",
         "reasons": [],
-        "reference": {
-          "field": "postcode",
-          "listed": "DE1 2TQ",
-          "owner_review": {
-            "approved_coordinate": {
-              "lat": 52.922476,
-              "lng": -1.476485
-            },
-            "checked_at": "2026-11-24",
-            "conclusion": "The reviewed evidence identifies the mapped premises at Lockup Yard - Cornmarket. Record DE1 2DQ as a reference postcode for the same building, and retain the PDF postcode DE1 2TQ. This review does not establish the postal delivery postcode.",
-            "listed": "DE1 2TQ",
-            "owner_instruction": "Record the ten known postcode differences as reviewed geographical metadata where the existing building evidence supports doing so.",
-            "pub_name": "Tiger",
-            "reference": "DE1 2DQ",
-            "reviewed_by": "Codex",
-            "source_url": "https://camra.org.uk/pubs/143461",
-            "supporting_address_urls": [
-              "https://camra.org.uk/pubs/143461"
-            ]
-          },
-          "reference": "DE1 2DQ",
-          "source_url": "https://camra.org.uk/pubs/143461",
-          "use_reference_for_directions": true
-        },
+        "reference": {},
         "research": {
           "checked_at": "2026-11-03",
           "coverage": {
@@ -17530,10 +17493,6 @@
           "camra": {
             "status": "confirmed",
             "url": "https://camra.org.uk/pubs/143461"
-          },
-          "fsa_independent": {
-            "status": "no_name_match",
-            "url": ""
           }
         },
         "source_error": null,
@@ -19924,7 +19883,7 @@
     },
     "schema_version": 1,
     "source_warning_count": 1,
-    "unverified_count": 2
+    "unverified_count": 0
   },
   "pdf_duplicates": {
     "vine inn|newcastle-u-l: silverdale|st5 6lx": {
@@ -19988,29 +19947,29 @@
       "venue_id": "v-0803178b-4a33-589f-b849-5522ad78d5d9"
     }
   },
-  "pdf_postcode_holds": {
-    "tiger|derby: central|de1 2dg": {
-      "approval": {
-        "checked_at": "2026-12-03",
-        "observation": {
-          "area": "Derbyshire",
-          "country": "England",
-          "dispense": "H/J",
-          "last": "2026 Q4",
-          "notes": "",
-          "pg": "Guest",
-          "place_name": "Derby: Central",
-          "postcode": "DE1 2DG",
-          "pub_name": "Tiger"
-        },
-        "previous_key": "tiger|derby: central|de1 2tq",
-        "reason": "Wooster approved holding the December postcode change for independent address verification. Keep the existing listed postcode, venue ID and pin. The CAMRA reference remains competing evidence.",
-        "reference_postcode": "DE1 2DQ",
-        "reference_source_url": "https://camra.org.uk/pubs/143461",
-        "reviewed_by": "Wooster",
-        "source_url": "https://nationalbassdirectory.wordpress.com/wp-content/uploads/2026/12/bass-master-directory-december-2026.pdf"
+  "pdf_postcode_corrections": {
+    "three crowns|willenhall|wv13 1rz": {
+      "address": "72-73 Stafford Street, Willenhall WV13 1RT",
+      "checked_at": "2026-12-08",
+      "corroborating_source_url": "https://camra.org.uk/pubs/119695",
+      "observation": {
+        "area": "West Midlands",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Willenhall",
+        "postcode": "WV13 1RZ",
+        "pub_name": "Three Crowns"
       },
-      "venue_id": "v-de948283-fe31-5f55-b16a-547c37e592ce"
+      "pdf_sha256": "fd8b8142a980df2e5ec724b7812be7afe9445b67cd413a280bf2b1bc85c753f4",
+      "postcode": "WV13 1RT",
+      "reason": "The original owner comment, pub operator and CAMRA agree on the exact venue address. Correct the archived source postcode for this release and keep the existing permanent ID.",
+      "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/27#issuecomment-7517585205",
+      "reviewed_by": "Codex",
+      "source_url": "https://www.dorbiere.co.uk/the-three-crowns-willenhall/",
+      "venue_id": "v-496bfe9a-990f-5c92-acfd-6083e7c05044"
     }
   },
   "schema_version": 1,
@@ -85651,9 +85610,10 @@
     },
     "v-496bfe9a-990f-5c92-acfd-6083e7c05044": {
       "aliases": [
-        "three crowns|willenhall|wv13 1rz"
+        "three crowns|willenhall|wv13 1rz",
+        "three crowns|willenhall|wv13 1rt"
       ],
-      "current_key": "three crowns|willenhall|wv13 1rz",
+      "current_key": "three crowns|willenhall|wv13 1rt",
       "google_check": {
         "binding": [
           "Three Crowns",
@@ -85665,6 +85625,25 @@
         "date": "2026-12-03",
         "outcome": "identity_conflict"
       },
+      "google_listing": {
+        "checked_at": "2026-12-08",
+        "maps_url": "https://www.google.com/maps?cid=16917013948016149685",
+        "place_name": "Willenhall",
+        "postcode": "WV13 1RT",
+        "pub_name": "Three Crowns"
+      },
+      "identity_reviews": [
+        {
+          "checked_at": "2026-12-08",
+          "previous_key": "three crowns|willenhall|wv13 1rz",
+          "reason": "The archived listing key retains the same venue ID. The operator confirms the reference address.",
+          "reference_postcode": "WV13 1RT",
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/27#issuecomment-7517585205",
+          "reviewed_by": "Codex",
+          "source_url": "https://www.dorbiere.co.uk/the-three-crowns-willenhall/",
+          "use_reference_for_directions": true
+        }
+      ],
       "listing": {
         "area": "West Midlands",
         "country": "England",
@@ -85673,9 +85652,25 @@
         "notes": "",
         "pg": "Guest",
         "place_name": "Willenhall",
-        "postcode": "WV13 1RZ",
+        "postcode": "WV13 1RT",
         "pub_name": "Three Crowns"
       },
+      "location_approvals": [
+        {
+          "approved_point": {
+            "lat": 52.5858706,
+            "lng": -2.056515
+          },
+          "checked_at": "2026-12-08",
+          "comment_id": 7517585205,
+          "owner": "bristolbagpiper",
+          "previous_pin": null,
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/27#issuecomment-7517585205",
+          "reviewed_by": "Codex",
+          "source_url": "https://www.google.com/maps/place/The+Three+Crowns/@52.5858706,-2.056515,17z/data=!3m1!4b1!4m6!3m5!1s0x4870993a4d503833:0xeac54e8e37d4c4b5!8m2!3d52.5858706!4d-2.056515!16s%2Fg%2F1hc0sr_0s",
+          "venue_key": "three crowns|willenhall|wv13 1rt"
+        }
+      ],
       "location_research": {
         "checked_at": "2026-12-03",
         "coverage": {
@@ -85730,7 +85725,45 @@
           }
         }
       },
-      "verified_pin": null
+      "verified_pin": {
+        "evidence": [
+          {
+            "address_corroboration_url": "https://camra.org.uk/pubs/119695",
+            "checked_at": "2026-12-08",
+            "full_address": "72-73 Stafford St, Willenhall WV13 1RT",
+            "match": "owner_requested_named_place_and_full_postcode",
+            "reference_address": "72-73 Stafford St, Willenhall",
+            "reference_coordinate": {
+              "lat": 52.5858706,
+              "lng": -2.056515
+            },
+            "reference_name": "The Three Crowns",
+            "reference_postcode": "WV13 1RT",
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/27#issuecomment-7517585205",
+            "reviewed_by": "Codex",
+            "source": "google-maps-named-place",
+            "url": "https://www.google.com/maps/place/The+Three+Crowns/@52.5858706,-2.056515,17z/data=!3m1!4b1!4m6!3m5!1s0x4870993a4d503833:0xeac54e8e37d4c4b5!8m2!3d52.5858706!4d-2.056515!16s%2Fg%2F1hc0sr_0s"
+          },
+          {
+            "checked_at": "2026-12-08",
+            "match": "same_named_premises_and_full_postcode_near_google_marker",
+            "reference_address": "72-73 Stafford Street",
+            "reference_coordinate": {
+              "lat": 52.585818,
+              "lng": -2.056506
+            },
+            "reference_name": "Three Crowns, Willenhall - Live Music Pub",
+            "reference_postcode": "WV13 1RT",
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/27#issuecomment-7517585205",
+            "reviewed_by": "Codex",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/119695"
+          }
+        ],
+        "lat": 52.5858706,
+        "lng": -2.056515,
+        "source": "owner-reviewed-google-maps"
+      }
     },
     "v-49b453f8-e902-5730-98b8-56f1b83ce835": {
       "aliases": [
@@ -95116,6 +95149,7 @@
         "outcome": "named_listing"
       },
       "google_listing": {
+        "checked_at": "2026-12-08",
         "maps_url": "https://www.google.com/maps?cid=4439654293868520770",
         "place_name": "Cardigan",
         "postcode": "SA43 1PH",
@@ -95132,6 +95166,22 @@
         "postcode": "SA43 1PH",
         "pub_name": "Cardigan Bowls Club (PMC)"
       },
+      "location_approvals": [
+        {
+          "approved_point": {
+            "lat": 52.0873919,
+            "lng": -4.6543211
+          },
+          "checked_at": "2026-12-08",
+          "comment_id": 7517614400,
+          "owner": "bristolbagpiper",
+          "previous_pin": null,
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/28#issuecomment-7517614400",
+          "reviewed_by": "Codex",
+          "source_url": "https://www.google.com/maps/place/Cardigan+Bowls+Club/@52.0873919,-4.6543211,17z/data=!3m1!4b1!4m6!3m5!1s0x486f2fd3b5391549:0x3d9cd20ed7922542!8m2!3d52.0873919!4d-4.6543211!16s%2Fg%2F1v0lk65_",
+          "venue_key": "cardigan bowls club (pmc)|cardigan|sa43 1ph"
+        }
+      ],
       "location_research": {
         "checked_at": "2026-12-03",
         "coverage": {
@@ -95161,7 +95211,30 @@
           }
         }
       },
-      "verified_pin": null
+      "verified_pin": {
+        "evidence": [
+          {
+            "address_corroboration_url": "https://ratings.food.gov.uk/business/863929",
+            "checked_at": "2026-12-08",
+            "full_address": "Gwbert Rd, New Town, Cardigan SA43 1PH",
+            "match": "owner_requested_named_place_and_full_postcode",
+            "reference_address": "Gwbert Rd, New Town, Cardigan",
+            "reference_coordinate": {
+              "lat": 52.0873919,
+              "lng": -4.6543211
+            },
+            "reference_name": "Cardigan Bowls Club",
+            "reference_postcode": "SA43 1PH",
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/28#issuecomment-7517614400",
+            "reviewed_by": "Codex",
+            "source": "google-maps-named-place",
+            "url": "https://www.google.com/maps/place/Cardigan+Bowls+Club/@52.0873919,-4.6543211,17z/data=!3m1!4b1!4m6!3m5!1s0x486f2fd3b5391549:0x3d9cd20ed7922542!8m2!3d52.0873919!4d-4.6543211!16s%2Fg%2F1v0lk65_"
+          }
+        ],
+        "lat": 52.0873919,
+        "lng": -4.6543211,
+        "source": "owner-reviewed-google-maps"
+      }
     },
     "v-53f97947-824b-5e72-b0dc-68455d481ce3": {
       "aliases": [
@@ -227570,11 +227643,91 @@
       }
     },
     "v-de948283-fe31-5f55-b16a-547c37e592ce": {
+      "address_reviews": [
+        {
+          "address": "4 Lock Up Yard, Derby DE1 2DG",
+          "checked_at": "2026-12-08",
+          "competing_sources": [
+            {
+              "postcode": "DE1 2DQ",
+              "source": "CAMRA venue address",
+              "source_url": "https://camra.org.uk/pubs/143461"
+            },
+            {
+              "postcode": "DE1 2DQ",
+              "source": "Outlet register in a Companies House filing",
+              "source_url": "https://find-and-update.company-information.service.gov.uk/company/00405980/filing-history/MzEwOTY5OTc5M2FkaXF6a2N4/document#page=190"
+            },
+            {
+              "postcode": "DE1 2DT",
+              "source": "Food Standards Agency premises record",
+              "source_url": "https://ratings.food.gov.uk/business/589067"
+            }
+          ],
+          "decision": "owner_reviewed_directory_postcode",
+          "previous_key": "tiger|derby: central|de1 2tq",
+          "previous_metadata_issue": {
+            "field": "postcode",
+            "listed": "DE1 2TQ",
+            "owner_review": {
+              "approved_coordinate": {
+                "lat": 52.922476,
+                "lng": -1.476485
+              },
+              "checked_at": "2026-11-24",
+              "conclusion": "The reviewed evidence identifies the mapped premises at Lockup Yard - Cornmarket. Record DE1 2DQ as a reference postcode for the same building, and retain the PDF postcode DE1 2TQ. This review does not establish the postal delivery postcode.",
+              "listed": "DE1 2TQ",
+              "owner_instruction": "Record the ten known postcode differences as reviewed geographical metadata where the existing building evidence supports doing so.",
+              "pub_name": "Tiger",
+              "reference": "DE1 2DQ",
+              "reviewed_by": "Codex",
+              "source_url": "https://camra.org.uk/pubs/143461",
+              "supporting_address_urls": [
+                "https://camra.org.uk/pubs/143461"
+              ]
+            },
+            "reference": "DE1 2DQ",
+            "source_url": "https://camra.org.uk/pubs/143461",
+            "use_reference_for_directions": true
+          },
+          "previous_postcode": "DE1 2TQ",
+          "reason": "The owner chose DE1 2DG for the directory, matching the December source PDF. The Companies House officers page lists the named Tiger Bar at Lock-Up Yard, DE1 2DG, as a correspondence address. Retain the published coordinates and competing address evidence.",
+          "reference_postcode": "DE1 2DG",
+          "retained_point": {
+            "lat": 52.922476,
+            "lng": -1.476485
+          },
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/29#issuecomment-7517630644",
+          "reviewed_by": "Codex",
+          "source_url": "https://find-and-update.company-information.service.gov.uk/company/08104045/officers",
+          "superseded_pdf_hold": {
+            "checked_at": "2026-12-03",
+            "observation": {
+              "area": "Derbyshire",
+              "country": "England",
+              "dispense": "H/J",
+              "last": "2026 Q4",
+              "notes": "",
+              "pg": "Guest",
+              "place_name": "Derby: Central",
+              "postcode": "DE1 2DG",
+              "pub_name": "Tiger"
+            },
+            "previous_key": "tiger|derby: central|de1 2tq",
+            "reason": "Wooster approved holding the December postcode change for independent address verification. Keep the existing listed postcode, venue ID and pin. The CAMRA reference remains competing evidence.",
+            "reference_postcode": "DE1 2DQ",
+            "reference_source_url": "https://camra.org.uk/pubs/143461",
+            "reviewed_by": "Wooster",
+            "source_url": "https://nationalbassdirectory.wordpress.com/wp-content/uploads/2026/12/bass-master-directory-december-2026.pdf"
+          }
+        }
+      ],
       "aliases": [
         "tiger|derby: central|de1 2tq",
-        "tiger|derby: central|de1 2dq"
+        "tiger|derby: central|de1 2dq",
+        "tiger|derby: central|de1 2dg"
       ],
-      "current_key": "tiger|derby: central|de1 2tq",
+      "current_key": "tiger|derby: central|de1 2dg",
       "google_check": {
         "binding": [
           "Tiger",
@@ -227600,7 +227753,7 @@
         "checked_at": "2026-11-27",
         "maps_url": "https://www.google.com/maps?cid=7968709047854572166",
         "place_name": "Derby: Central",
-        "postcode": "DE1 2TQ",
+        "postcode": "DE1 2DG",
         "pub_name": "Tiger"
       },
       "identity_reviews": [
@@ -227618,6 +227771,34 @@
           "reference_postcode": "DE1 2DQ",
           "source_url": "https://camra.org.uk/pubs/143461",
           "use_reference_for_directions": true
+        },
+        {
+          "address": "4 Lock Up Yard, Derby DE1 2DG",
+          "checked_at": "2026-12-08",
+          "competing_sources": [
+            {
+              "postcode": "DE1 2DQ",
+              "source": "CAMRA venue address",
+              "source_url": "https://camra.org.uk/pubs/143461"
+            },
+            {
+              "postcode": "DE1 2DQ",
+              "source": "Outlet register in a Companies House filing",
+              "source_url": "https://find-and-update.company-information.service.gov.uk/company/00405980/filing-history/MzEwOTY5OTc5M2FkaXF6a2N4/document#page=190"
+            },
+            {
+              "postcode": "DE1 2DT",
+              "source": "Food Standards Agency premises record",
+              "source_url": "https://ratings.food.gov.uk/business/589067"
+            }
+          ],
+          "decision": "owner_reviewed_directory_postcode",
+          "previous_key": "tiger|derby: central|de1 2tq",
+          "reason": "The owner chose DE1 2DG for the directory, matching the December source PDF. The Companies House officers page lists the named Tiger Bar at Lock-Up Yard, DE1 2DG, as a correspondence address. Retain the published coordinates and competing address evidence.",
+          "reference_postcode": "DE1 2DG",
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/29#issuecomment-7517630644",
+          "reviewed_by": "Codex",
+          "source_url": "https://find-and-update.company-information.service.gov.uk/company/08104045/officers"
         }
       ],
       "independent_location_check": {
@@ -227674,7 +227855,7 @@
         "notes": "",
         "pg": "Guest",
         "place_name": "Derby: Central",
-        "postcode": "DE1 2TQ",
+        "postcode": "DE1 2DG",
         "pub_name": "Tiger"
       },
       "listing_reviews": [
@@ -227812,34 +227993,26 @@
             "reference_postcode": "DE1 2DQ",
             "source": "camra",
             "url": "https://camra.org.uk/pubs/143461"
+          },
+          {
+            "checked_at": "2026-12-08",
+            "coordinate_source_url": "https://camra.org.uk/pubs/143461",
+            "match": "retained_camra_point_at_the_named_address_confirmed_in_owner_review",
+            "reference_address": "4 Lock Up Yard",
+            "reference_coordinate": {
+              "lat": 52.922476,
+              "lng": -1.476485
+            },
+            "reference_name": "The Tiger Bar",
+            "reference_postcode": "DE1 2DG",
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/29#issuecomment-7517630644",
+            "reviewed_by": "Codex",
+            "source": "retained-point-with-confirmed-address",
+            "url": "https://find-and-update.company-information.service.gov.uk/company/08104045/officers"
           }
         ],
         "lat": 52.922476,
         "lng": -1.476485,
-        "metadata_issue": {
-          "field": "postcode",
-          "listed": "DE1 2TQ",
-          "owner_review": {
-            "approved_coordinate": {
-              "lat": 52.922476,
-              "lng": -1.476485
-            },
-            "checked_at": "2026-11-24",
-            "conclusion": "The reviewed evidence identifies the mapped premises at Lockup Yard - Cornmarket. Record DE1 2DQ as a reference postcode for the same building, and retain the PDF postcode DE1 2TQ. This review does not establish the postal delivery postcode.",
-            "listed": "DE1 2TQ",
-            "owner_instruction": "Record the ten known postcode differences as reviewed geographical metadata where the existing building evidence supports doing so.",
-            "pub_name": "Tiger",
-            "reference": "DE1 2DQ",
-            "reviewed_by": "Codex",
-            "source_url": "https://camra.org.uk/pubs/143461",
-            "supporting_address_urls": [
-              "https://camra.org.uk/pubs/143461"
-            ]
-          },
-          "reference": "DE1 2DQ",
-          "source_url": "https://camra.org.uk/pubs/143461",
-          "use_reference_for_directions": true
-        },
         "premises_review": {
           "basis": "The sources support the vicinity of the venue. The mapped building’s occupier could not be independently distinguished.",
           "checked_at": "2026-11-27",
@@ -227856,7 +228029,7 @@
             "https://osdatahub.os.uk/downloads/open/OpenMapLocal",
             "https://camra.org.uk/pubs/143461"
           ],
-          "venue_key": "tiger|derby: central|de1 2tq"
+          "venue_key": "tiger|derby: central|de1 2dg"
         },
         "source": "camra-primary"
       }

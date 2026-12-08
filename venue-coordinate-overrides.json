@@ -549,6 +549,19 @@
       "source": "google-maps-named-place",
       "source_url": "https://www.google.com/maps/search/?api=1&query=Butchers+Arms+Bramshall+ST14+5BG"
     },
+    "cardigan bowls club (pmc)|cardigan|sa43 1ph": {
+      "audit_reason": "manual_named_place_address_and_map_check",
+      "checked_at": "2026-12-08",
+      "corroborating_source_url": "https://ratings.food.gov.uk/business/863929",
+      "lat": 52.0873919,
+      "lng": -4.6543211,
+      "previous_source": "postcode",
+      "reference_address": "Gwbert Rd, New Town, Cardigan SA43 1PH",
+      "reference_name": "Cardigan Bowls Club",
+      "review_note": "Owner instructed use of the named Google Maps marker in https://github.com/bristolbagpiper/BassBeerMap/issues/28#issuecomment-7517614400. The exact marker and address were checked on 2026-12-08. The FSA record corroborates the named clubhouse and its full postcode.",
+      "source": "google-maps-named-place",
+      "source_url": "https://www.google.com/maps/place/Cardigan+Bowls+Club/@52.0873919,-4.6543211,17z/data=!3m1!4b1!4m6!3m5!1s0x486f2fd3b5391549:0x3d9cd20ed7922542!8m2!3d52.0873919!4d-4.6543211!16s%2Fg%2F1v0lk65_"
+    },
     "carre arms hotel|sleaford|ng34 7jp": {
       "audit_reason": "confirmed_named_building",
       "checked_at": "2026-11-25",
@@ -3039,6 +3052,19 @@
       "previous_source": "food-standards-agency-fhrs",
       "source": "camra-pubs-location-audit",
       "source_url": "https://camra.org.uk/pubs/114107"
+    },
+    "three crowns|willenhall|wv13 1rt": {
+      "audit_reason": "manual_named_place_address_and_map_check",
+      "checked_at": "2026-12-08",
+      "corroborating_source_url": "https://camra.org.uk/pubs/119695",
+      "lat": 52.5858706,
+      "lng": -2.056515,
+      "previous_source": "postcode",
+      "reference_address": "72-73 Stafford St, Willenhall WV13 1RT",
+      "reference_name": "The Three Crowns",
+      "review_note": "Owner instructed use of the named Google Maps marker in https://github.com/bristolbagpiper/BassBeerMap/issues/27#issuecomment-7517585205. The exact marker and address were checked on 2026-12-08. CAMRA independently places the same pub nearby and the operator confirms the address.",
+      "source": "google-maps-named-place",
+      "source_url": "https://www.google.com/maps/place/The+Three+Crowns/@52.5858706,-2.056515,17z/data=!3m1!4b1!4m6!3m5!1s0x4870993a4d503833:0xeac54e8e37d4c4b5!8m2!3d52.5858706!4d-2.056515!16s%2Fg%2F1hc0sr_0s"
     },
     "three crowns|wymeswold|le12 6tz": {
       "audit_reason": "camra_and_fsa_agree_within_50m_current_pin_does_not",

@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from build_coordinate_verification import venue_key
-from validate_csv import validate as validate_csv, validate_source
+from validate_csv import POSTCODE_RE, validate as validate_csv, validate_source
 
 MAX_EVIDENCE_AGE_DAYS = 400
 FIELDS = ['country', 'area', 'pub_name', 'place_name', 'postcode', 'pg', 'last', 'dispense', 'notes']
@@ -68,17 +68,23 @@ def validate_pdf_listings(pdf, rows, metadata=None, *, registry=None, previous=N
             decisions = {'pdf_duplicate_reviews': {key: item['approval'] for key, item in evidence.items()
                                                   if 'approval' in item},
                          'pdf_postcode_holds': {key: item['approval'] for key, item in
-                                                registry.get('pdf_postcode_holds', {}).items()}}
+                                                registry.get('pdf_postcode_holds', {}).items()},
+                         'pdf_postcode_corrections': registry.get('pdf_postcode_corrections', {})}
             baseline_rows, baseline_registry = rows, registry
         else:
             baseline_rows, baseline_registry = previous
-        projected, rebuilt, report = reconcile(observations, baseline_registry, decisions, baseline_rows)
+        pdf_sha256 = (hashlib.sha256(Path(pdf).read_bytes()).hexdigest()
+                      if decisions and decisions.get('pdf_postcode_corrections') else None)
+        projected, rebuilt, report = reconcile(observations, baseline_registry, decisions, baseline_rows,
+                                               pdf_sha256=pdf_sha256)
         if report['errors']:
             return report['errors']
         if rebuilt.get('pdf_duplicates', {}) != evidence:
             return ['Published duplicate evidence disagrees with the PDF and reconciliation']
         if rebuilt.get('pdf_postcode_holds', {}) != registry.get('pdf_postcode_holds', {}):
             return ['Published postcode hold evidence disagrees with the PDF and reconciliation']
+        if rebuilt.get('pdf_postcode_corrections', {}) != registry.get('pdf_postcode_corrections', {}):
+            return ['Published postcode correction evidence disagrees with the PDF and reconciliation']
         if rebuilt.get('pdf_identity_holds', {}) != registry.get('pdf_identity_holds', {}):
             return ['Published identity hold evidence disagrees with the PDF and reconciliation']
         if {venue_key(row): row['venue_id'] for row in projected} != {venue_key(row): row['venue_id'] for row in rows}:
@@ -232,7 +238,7 @@ def duplicate_pin_companions(row, identifier, previous, venues, reserved):
     return sorted(companions)
 
 
-def reconcile(rows, registry, decisions, previous_rows=()):
+def reconcile(rows, registry, decisions, previous_rows=(), *, pdf_sha256=None):
     """Project the source while keeping unresolved identities local to their venues."""
     from pdf_identity import plan_identity_changes
 
@@ -283,6 +289,42 @@ def reconcile(rows, registry, decisions, previous_rows=()):
     for key, (identifier, review) in automatic.items():
         bound[key] = identifier
         reviewed[key] = review
+
+    corrections = {}
+    correction_targets = set()
+    disputed_keys = {key for keys, _ in disputes for key in keys}
+    for key, correction in decisions.get('pdf_postcode_corrections', {}).items():
+        digest = correction.get('pdf_sha256')
+        if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+            errors.append(f'{key}: reviewed postcode correction is missing its PDF digest')
+            continue
+        if digest != pdf_sha256:
+            continue
+        group = groups.get(key, [])
+        identifier = correction.get('venue_id')
+        postcode = correction.get('postcode', '')
+        try:
+            checked_at = date.fromisoformat(correction.get('checked_at', ''))
+            source, review = (urlsplit(correction.get(field, '')) for field in ('source_url', 'review_url'))
+            documented = (checked_at.isoformat() == correction['checked_at'] and checked_at <= date.today()
+                          and all(url.scheme == 'https' and url.netloc for url in (source, review))
+                          and all(isinstance(correction.get(field), str) and correction[field].strip()
+                                  for field in ('address', 'reason', 'reviewed_by')))
+        except (TypeError, ValueError):
+            documented = False
+        if not (documented and isinstance(postcode, str) and POSTCODE_RE.fullmatch(postcode)
+                and postcode in correction['address'] and len(group) == 1
+                and group[0] == correction.get('observation') and postcode != group[0]['postcode']
+                and identifier in venues and aliases.get(key) == bound.get(key) == identifier
+                and key not in manual_holds and key not in disputed_keys):
+            errors.append(f'{key}: reviewed postcode correction does not match the exact source and venue')
+            continue
+        target = venue_key(dict(group[0], postcode=postcode))
+        if target in groups or target in correction_targets or aliases.get(target) not in (None, identifier):
+            errors.append(f'{key}: reviewed postcode correction conflicts with {target}')
+            continue
+        corrections[key] = correction
+        correction_targets.add(target)
 
     held_keys, claimed, identity_holds, postcode_holds = set(), set(), {}, {}
     for keys, identifiers in disputes:
@@ -369,9 +411,15 @@ def reconcile(rows, registry, decisions, previous_rows=()):
             if (decision.get('use_reference_for_directions') is True and issue['listed'] == row['postcode']
                     and issue['reference'] == decision['reference_postcode']):
                 issue['use_reference_for_directions'] = True
-        if entry['current_key'] != key:
-            changes.append({'venue_id': identifier, 'type': 'identity_change', 'previous_key': entry['current_key'], 'venue_key': key})
-        entry['current_key'] = key
+        current_key = key
+        if key in corrections:
+            row = dict(row, postcode=corrections[key]['postcode'])
+            current_key = venue_key(row)
+            if current_key not in entry['aliases']:
+                entry['aliases'].append(current_key)
+        if entry['current_key'] != current_key:
+            changes.append({'venue_id': identifier, 'type': 'identity_change', 'previous_key': entry['current_key'], 'venue_key': current_key})
+        entry['current_key'] = current_key
         entry['listing'] = copy.deepcopy(row)
         issue = (entry.get('verified_pin') or {}).get('metadata_issue')
         if issue:
@@ -382,6 +430,7 @@ def reconcile(rows, registry, decisions, previous_rows=()):
                 issue['listed'] = row['postcode']
         selected.append(dict(row, venue_id=identifier))
     for field, value in (('pdf_duplicates', duplicates), ('pdf_postcode_holds', postcode_holds),
+                         ('pdf_postcode_corrections', corrections),
                          ('pdf_identity_holds', identity_holds)):
         if value:
             registry[field] = value
@@ -390,7 +439,8 @@ def reconcile(rows, registry, decisions, previous_rows=()):
     if errors:
         selected = [listing_fields(row) for row in rows]
     return selected, registry, {'errors': errors, 'changes': changes, 'pdf_duplicates': duplicates,
-                                'pdf_postcode_holds': postcode_holds, 'pdf_identity_holds': identity_holds,
+                                'pdf_postcode_holds': postcode_holds, 'pdf_postcode_corrections': corrections,
+                                'pdf_identity_holds': identity_holds,
                                 'pdf_equivalences': {key: {'venue_id': item[0], **item[1]} for key, item in automatic.items()}}
 
 
@@ -549,6 +599,10 @@ def build_bundle(rows, metadata, postcodes, ledger, notices=None, registry=None)
     locations = {}
     business_owners = {}
     highlighted = set(metadata.get('new_or_returning', []))
+    if registry:
+        highlighted.update(venue_key(dict(item['observation'], postcode=item['postcode']))
+                           for key, item in registry.get('pdf_postcode_corrections', {}).items()
+                           if key in highlighted)
     for row in rows:
         record = ledger['records'][venue_key(row)]
         precision = record['display_precision']

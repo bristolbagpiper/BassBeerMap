@@ -1,5 +1,6 @@
 """Stage and gate a PDF directory import; never write production files here."""
 import argparse
+import hashlib
 import json
 import shutil
 from collections import Counter
@@ -47,13 +48,15 @@ def stage_import(candidate, root, staging, check_sources=True, source_pdf=None, 
         previous = read_rows(root / 'pubs.csv')
         decisions = read_json(root / 'ingestion-decisions.json', {})
         previous_registry = bootstrap_registry(root)
-        rows, registry, reconciliation = reconcile(raw, previous_registry, decisions, previous)
+        pdf = Path(source_pdf) if source_pdf else root / 'latest-bass-directory.pdf'
+        pdf_sha256 = (hashlib.sha256(pdf.read_bytes()).hexdigest()
+                      if pdf.exists() and decisions.get('pdf_postcode_corrections') else None)
+        rows, registry, reconciliation = reconcile(raw, previous_registry, decisions, previous, pdf_sha256=pdf_sha256)
         write_json(staging / 'reconciliation-report.json', reconciliation)
         if reconciliation['errors']:
             report['errors'].extend(reconciliation['errors'])
             return report
         metadata = read_json(root / 'candidate-directory-meta.json', read_json(root / 'directory-meta.json', {}))
-        pdf = Path(source_pdf) if source_pdf else root / 'latest-bass-directory.pdf'
         if pdf.exists():
             report['errors'].extend(validate_pdf_listings(pdf, raw, metadata))
             if report['errors']:

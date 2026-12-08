@@ -24,62 +24,6 @@
       "source_url": "https://nationalbassdirectory.wordpress.com/wp-content/uploads/2026/10/bass-master-directory-september-2026.pdf"
     }
   },
-  "pdf_duplicate_reviews": {
-    "vine inn|newcastle-u-l: silverdale|st5 6lx": {
-      "checked_at": "2026-12-03",
-      "observations": [
-        {
-          "area": "Staffordshire",
-          "country": "England",
-          "dispense": "H",
-          "last": "2026 Q2",
-          "notes": "",
-          "pg": "Guest",
-          "place_name": "Newcastle-U-L: Silverdale",
-          "postcode": "ST5 6LX",
-          "pub_name": "Vine Inn"
-        },
-        {
-          "area": "Staffordshire",
-          "country": "England",
-          "dispense": "H",
-          "last": "2026 Q4",
-          "notes": "",
-          "pg": "Perm",
-          "place_name": "Newcastle-U-L: Silverdale",
-          "postcode": "ST5 6LX",
-          "pub_name": "Vine Inn"
-        }
-      ],
-      "publish_observation": 2,
-      "reason": "For issue #24 the map owner approved one existing Vine Inn pin at 130 High Street as Permanent, last seen Q4 2026, handpump. Both observations are on page 11 of the December 2026 PDF. The November Silverdale and Newcastle-U-L: Silverdale entries already share the same reviewed building and coordinates.",
-      "reviewed_by": "BassBeerMap owner",
-      "source_url": "https://nationalbassdirectory.wordpress.com/wp-content/uploads/2026/12/bass-master-directory-december-2026.pdf#page=11",
-      "venue_id": "v-0803178b-4a33-589f-b849-5522ad78d5d9"
-    }
-  },
-  "pdf_postcode_holds": {
-    "tiger|derby: central|de1 2dg": {
-      "checked_at": "2026-12-03",
-      "observation": {
-        "area": "Derbyshire",
-        "country": "England",
-        "dispense": "H/J",
-        "last": "2026 Q4",
-        "notes": "",
-        "pg": "Guest",
-        "place_name": "Derby: Central",
-        "postcode": "DE1 2DG",
-        "pub_name": "Tiger"
-      },
-      "previous_key": "tiger|derby: central|de1 2tq",
-      "reason": "Wooster approved holding the December postcode change for independent address verification. Keep the existing listed postcode, venue ID and pin. The CAMRA reference remains competing evidence.",
-      "reference_postcode": "DE1 2DQ",
-      "reference_source_url": "https://camra.org.uk/pubs/143461",
-      "reviewed_by": "Wooster",
-      "source_url": "https://nationalbassdirectory.wordpress.com/wp-content/uploads/2026/12/bass-master-directory-december-2026.pdf"
-    }
-  },
   "identity_aliases": {
     "arkwrights|belper: central|de56 1up": {
       "checked_at": "2026-11-06",
@@ -183,6 +127,44 @@
       "reference_postcode": "ST15 8RU",
       "source_url": "https://camra.org.uk/pubs/red-lion-dayhills-145933"
     },
+    "three crowns|willenhall|wv13 1rz": {
+      "checked_at": "2026-12-08",
+      "previous_key": "three crowns|willenhall|wv13 1rz",
+      "reason": "The archived listing key retains the same venue ID. The operator confirms the reference address.",
+      "reference_postcode": "WV13 1RT",
+      "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/27#issuecomment-7517585205",
+      "reviewed_by": "Codex",
+      "source_url": "https://www.dorbiere.co.uk/the-three-crowns-willenhall/",
+      "use_reference_for_directions": true
+    },
+    "tiger|derby: central|de1 2dg": {
+      "address": "4 Lock Up Yard, Derby DE1 2DG",
+      "checked_at": "2026-12-08",
+      "competing_sources": [
+        {
+          "postcode": "DE1 2DQ",
+          "source": "CAMRA venue address",
+          "source_url": "https://camra.org.uk/pubs/143461"
+        },
+        {
+          "postcode": "DE1 2DQ",
+          "source": "Outlet register in a Companies House filing",
+          "source_url": "https://find-and-update.company-information.service.gov.uk/company/00405980/filing-history/MzEwOTY5OTc5M2FkaXF6a2N4/document#page=190"
+        },
+        {
+          "postcode": "DE1 2DT",
+          "source": "Food Standards Agency premises record",
+          "source_url": "https://ratings.food.gov.uk/business/589067"
+        }
+      ],
+      "decision": "owner_reviewed_directory_postcode",
+      "previous_key": "tiger|derby: central|de1 2tq",
+      "reason": "The owner chose DE1 2DG for the directory, matching the December source PDF. The Companies House officers page lists the named Tiger Bar at Lock-Up Yard, DE1 2DG, as a correspondence address. Retain the published coordinates and competing address evidence.",
+      "reference_postcode": "DE1 2DG",
+      "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/29#issuecomment-7517630644",
+      "reviewed_by": "Codex",
+      "source_url": "https://find-and-update.company-information.service.gov.uk/company/08104045/officers"
+    },
     "tiger|derby: central|de1 2tq": {
       "checked_at": "2026-11-03",
       "previous_key": "tiger|derby: central|de1 2dq",
@@ -198,7 +180,9 @@
       "reason": "Wooster confirmed the same pub and pin at NE30 4DZ, approved Turks Head as the display name and retained Stuffed Dog for search.",
       "reference_postcode": "NE30 4DZ",
       "reviewed_by": "Wooster",
-      "search_aliases": ["Stuffed Dog"],
+      "search_aliases": [
+        "Stuffed Dog"
+      ],
       "source_url": "https://camra.org.uk/pubs/193172"
     },
     "white swan|birmingham: digbeth|b5 6ep": {
@@ -460,5 +444,65 @@
       "source_url": "https://camra.org.uk/pubs/kova-nottingham-162611"
     }
   },
+  "pdf_duplicate_reviews": {
+    "vine inn|newcastle-u-l: silverdale|st5 6lx": {
+      "checked_at": "2026-12-03",
+      "observations": [
+        {
+          "area": "Staffordshire",
+          "country": "England",
+          "dispense": "H",
+          "last": "2026 Q2",
+          "notes": "",
+          "pg": "Guest",
+          "place_name": "Newcastle-U-L: Silverdale",
+          "postcode": "ST5 6LX",
+          "pub_name": "Vine Inn"
+        },
+        {
+          "area": "Staffordshire",
+          "country": "England",
+          "dispense": "H",
+          "last": "2026 Q4",
+          "notes": "",
+          "pg": "Perm",
+          "place_name": "Newcastle-U-L: Silverdale",
+          "postcode": "ST5 6LX",
+          "pub_name": "Vine Inn"
+        }
+      ],
+      "publish_observation": 2,
+      "reason": "For issue #24 the map owner approved one existing Vine Inn pin at 130 High Street as Permanent, last seen Q4 2026, handpump. Both observations are on page 11 of the December 2026 PDF. The November Silverdale and Newcastle-U-L: Silverdale entries already share the same reviewed building and coordinates.",
+      "reviewed_by": "BassBeerMap owner",
+      "source_url": "https://nationalbassdirectory.wordpress.com/wp-content/uploads/2026/12/bass-master-directory-december-2026.pdf#page=11",
+      "venue_id": "v-0803178b-4a33-589f-b849-5522ad78d5d9"
+    }
+  },
+  "pdf_postcode_corrections": {
+    "three crowns|willenhall|wv13 1rz": {
+      "address": "72-73 Stafford Street, Willenhall WV13 1RT",
+      "checked_at": "2026-12-08",
+      "corroborating_source_url": "https://camra.org.uk/pubs/119695",
+      "observation": {
+        "area": "West Midlands",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Willenhall",
+        "postcode": "WV13 1RZ",
+        "pub_name": "Three Crowns"
+      },
+      "pdf_sha256": "fd8b8142a980df2e5ec724b7812be7afe9445b67cd413a280bf2b1bc85c753f4",
+      "postcode": "WV13 1RT",
+      "reason": "The original owner comment, pub operator and CAMRA agree on the exact venue address. Correct the archived source postcode for this release and keep the existing permanent ID.",
+      "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/27#issuecomment-7517585205",
+      "reviewed_by": "Codex",
+      "source_url": "https://www.dorbiere.co.uk/the-three-crowns-willenhall/",
+      "venue_id": "v-496bfe9a-990f-5c92-acfd-6083e7c05044"
+    }
+  },
+  "pdf_postcode_holds": {},
   "schema_version": 1
 }

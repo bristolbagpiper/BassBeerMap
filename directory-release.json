@@ -5661,14 +5661,24 @@
       "premises_precision": "building"
     },
     "v-496bfe9a-990f-5c92-acfd-6083e7c05044": {
-      "lat": 52.586126,
-      "lng": -2.055625,
+      "checked_at": "2026-12-08",
+      "directions_address": {
+        "checked_at": "2026-12-08",
+        "postcode": "WV13 1RT",
+        "street": "72-73 Stafford St, Willenhall"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=16917013948016149685"
+      },
+      "lat": 52.5858706,
+      "lng": -2.056515,
       "new_or_returning": true,
       "postcode_location": {
-        "lat": 52.586126,
-        "lng": -2.055625
+        "lat": 52.585155,
+        "lng": -2.056287
       },
-      "precision": "postcode"
+      "precision": "venue",
+      "premises_precision": "reference"
     },
     "v-49e1b16b-7b7c-5cbf-95c0-d8b426401a37": {
       "checked_at": "2026-11-13",
@@ -6539,17 +6549,24 @@
       "premises_precision": "building"
     },
     "v-53d704e0-339c-5b14-b516-596b0a126f50": {
+      "checked_at": "2026-12-08",
+      "directions_address": {
+        "checked_at": "2026-12-08",
+        "postcode": "SA43 1PH",
+        "street": "Gwbert Rd, New Town, Cardigan"
+      },
       "google_listing": {
         "maps_url": "https://www.google.com/maps?cid=4439654293868520770"
       },
-      "lat": 52.093958,
-      "lng": -4.660177,
+      "lat": 52.0873919,
+      "lng": -4.6543211,
       "new_or_returning": true,
       "postcode_location": {
         "lat": 52.093958,
         "lng": -4.660177
       },
-      "precision": "postcode"
+      "precision": "venue",
+      "premises_precision": "reference"
     },
     "v-53f97947-824b-5e72-b0dc-68455d481ce3": {
       "checked_at": "2026-11-14",
@@ -18425,44 +18442,20 @@
       "premises_precision": "building"
     },
     "v-de948283-fe31-5f55-b16a-547c37e592ce": {
-      "checked_at": "2026-11-24",
+      "checked_at": "2026-12-08",
       "directions_address": {
-        "checked_at": "2026-11-24",
-        "postcode": "DE1 2DQ",
-        "street": "Lockup Yard - Cornmarket"
+        "checked_at": "2026-12-08",
+        "postcode": "DE1 2DG",
+        "street": "4 Lock Up Yard"
       },
       "google_listing": {
         "maps_url": "https://www.google.com/maps?cid=7968709047854572166"
       },
       "lat": 52.922476,
       "lng": -1.476485,
-      "metadata_issue": {
-        "field": "postcode",
-        "listed": "DE1 2TQ",
-        "owner_review": {
-          "approved_coordinate": {
-            "lat": 52.922476,
-            "lng": -1.476485
-          },
-          "checked_at": "2026-11-24",
-          "conclusion": "The reviewed evidence identifies the mapped premises at Lockup Yard - Cornmarket. Record DE1 2DQ as a reference postcode for the same building, and retain the PDF postcode DE1 2TQ. This review does not establish the postal delivery postcode.",
-          "listed": "DE1 2TQ",
-          "owner_instruction": "Record the ten known postcode differences as reviewed geographical metadata where the existing building evidence supports doing so.",
-          "pub_name": "Tiger",
-          "reference": "DE1 2DQ",
-          "reviewed_by": "Codex",
-          "source_url": "https://camra.org.uk/pubs/143461",
-          "supporting_address_urls": [
-            "https://camra.org.uk/pubs/143461"
-          ]
-        },
-        "reference": "DE1 2DQ",
-        "source_url": "https://camra.org.uk/pubs/143461",
-        "use_reference_for_directions": true
-      },
       "postcode_location": {
-        "lat": 52.912396,
-        "lng": -1.465826
+        "lat": 52.922396,
+        "lng": -1.476769
       },
       "precision": "venue",
       "premises_precision": "site"
@@ -21288,7 +21281,7 @@
     "source_name_hint": "",
     "source_pdf": "bass-directory-wordpress.pdf"
   },
-  "release_id": "9e4e2f3c3e7c3ee297e660d2c455d76cf2e69b0694bde01e6684b6f457068e23",
+  "release_id": "70fa26f976d9de41c01fba35392ffb831e84d93a0c2c17d5303313cf2d4fe196",
   "rows": [
     {
       "area": "Bedfordshire",
@@ -22846,7 +22839,7 @@
       "notes": "",
       "pg": "Guest",
       "place_name": "Derby: Central",
-      "postcode": "DE1 2TQ",
+      "postcode": "DE1 2DG",
       "pub_name": "Tiger",
       "venue_id": "v-de948283-fe31-5f55-b16a-547c37e592ce"
     },
@@ -33382,7 +33375,7 @@
       "notes": "",
       "pg": "Guest",
       "place_name": "Willenhall",
-      "postcode": "WV13 1RZ",
+      "postcode": "WV13 1RT",
       "pub_name": "Three Crowns",
       "venue_id": "v-496bfe9a-990f-5c92-acfd-6083e7c05044"
     },

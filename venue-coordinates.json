@@ -1,8 +1,5 @@
 {
-  "unresolved_venues": [
-    "three crowns|willenhall|wv13 1rz",
-    "cardigan bowls club (pmc)|cardigan|sa43 1ph"
-  ],
+  "unresolved_venues": [],
   "venues": {
     "1852 brewery co|leicester: south wigston|le18 2dh": {
       "lat": 52.5818044,
@@ -883,6 +880,11 @@
       "lat": 52.8375972,
       "lng": -1.278841,
       "source": "openstreetmap"
+    },
+    "cardigan bowls club (pmc)|cardigan|sa43 1ph": {
+      "lat": 52.0873919,
+      "lng": -4.6543211,
+      "source": "owner-reviewed-google-maps"
     },
     "carpenters arms|dale abbey|de7 4pp": {
       "lat": 52.94573468181818,
@@ -4819,6 +4821,11 @@
       "lng": -2.1260221,
       "source": "reviewed-premises-location"
     },
+    "three crowns|willenhall|wv13 1rt": {
+      "lat": 52.5858706,
+      "lng": -2.056515,
+      "source": "owner-reviewed-google-maps"
+    },
     "three crowns|wymeswold|le12 6tz": {
       "lat": 52.8063,
       "lng": -1.1088,
@@ -4874,7 +4881,7 @@
       "lng": -2.75450133,
       "source": "reviewed-premises-location"
     },
-    "tiger|derby: central|de1 2tq": {
+    "tiger|derby: central|de1 2dg": {
       "lat": 52.922476,
       "lng": -1.476485,
       "source": "camra-primary"

@@ -159,6 +159,14 @@ National Bass Directory, records the handoff on the case and keeps the current
 hold. When the corrected PDF arrives, check that import and the public listing
 and pin before closing the issue.
 
+When the owner explicitly approves publishing a verified postcode ahead of a
+source correction, record a `pdf_postcode_corrections` decision under the
+original PDF venue key. Include the exact PDF SHA-256, original observation,
+permanent venue ID, confirmed postcode and address, checked date, reviewer,
+address source and owner comment URL. The importer applies only the postcode
+change to that PDF, preserves both identity keys, and records the applied
+decision in the registry. A subsequent PDF follows the normal source review.
+
 For a reviewed name or locality change at the same postcode, an identity alias
 can explicitly preserve the previous premises review. `search_aliases` keeps
 approved names searchable while the map displays the current PDF name.

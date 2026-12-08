@@ -224,15 +224,24 @@ class DuplicateMailTests(unittest.TestCase):
         self.assertFalse(self.notify(reviews, publication=publication))
 
     def test_held_postcode_preserves_published_pin_and_uses_a_distinct_review_receipt(self):
-        repo = Path(__file__).resolve().parents[1]
-        baseline = read_rows(repo / 'pubs.csv')
-        registry = read_json(repo / 'venue-registry.json')
-        decisions = read_json(repo / 'ingestion-decisions.json')
-        key = 'tiger|derby: central|de1 2dg'
-        hold = decisions['pdf_postcode_holds'][key]
-        old = next(r for r in baseline if venue_key(r) == hold['previous_key'])
+        old = row('Postcode Review Inn')
+        source = dict(old, postcode='BS1 1AB')
+        baseline = [old]
+        registry = registry_for(baseline)
         prior = registry['venues'][old['venue_id']]
-        source = hold['observation']
+        reference_postcode = 'BS1 1AD'
+        reference_url = 'https://example.test/postcode-review-inn'
+        prior['verified_pin']['evidence'][0].update(reference_postcode=reference_postcode, url=reference_url)
+        prior['verified_pin']['metadata_issue'] = {
+            'field': 'postcode', 'listed': old['postcode'], 'reference': reference_postcode, 'source_url': reference_url,
+        }
+        key = venue_key(source)
+        decisions = {'pdf_postcode_holds': {key: {
+            'observation': source, 'previous_key': venue_key(old), 'reference_postcode': reference_postcode,
+            'reference_source_url': reference_url, 'source_url': 'https://example.test/edition.pdf',
+            'checked_at': date.today().isoformat(), 'reviewed_by': 'Map owner',
+            'reason': 'Hold the incoming postcode until the premises address is independently confirmed.',
+        }}}
         rows, updated, report = reconcile([source], registry, decisions, baseline)
         self.assertFalse(report['errors'])
         self.assertEqual(rows, [old])
@@ -241,7 +250,7 @@ class DuplicateMailTests(unittest.TestCase):
         review = {'pdf_postcode_reviews': pending_pdf_postcodes(updated)}
         self.assertTrue(notify(review, self.state, smtp_factory=self.smtp, environ=ENV))
         message = self.server.send_message.call_args.args[0].get_content()
-        for postcode in ('DE1 2TQ', 'DE1 2DG', 'DE1 2DQ'):
+        for postcode in (old['postcode'], source['postcode'], reference_postcode):
             self.assertIn(postcode, message)
         self.assertIn('#review-a-held-pdf-postcode', message)
         self.assertFalse(notify(review, self.state, smtp_factory=self.smtp, environ=ENV))

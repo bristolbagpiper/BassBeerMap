@@ -4,16 +4,16 @@ import json
 import os
 from pathlib import Path
 import re
-from urllib.parse import urlencode
 
-from bass_maps_cases import (AMBIGUOUS, APP_ACTOR, APP_LOGIN, HEX, IDENTITY, INPUT_LIMIT, MAX_SNAPSHOT_AGE,
-                             PERMANENT, PIN, RECEIPT_VERSION, REPO, TEMPORARY, TRADING, UUID, VENUE, baseline,
+from bass_maps_cases import (APP_ACTOR, APP_LOGIN, HEX, IDENTITY, INPUT_LIMIT, MAX_SNAPSHOT_AGE,
+                             PIN, RECEIPT_VERSION, REPO, TRADING, UUID, VENUE, baseline,
                              case_key, digest, load_strict, matches, parse_utc, read_bytes, signatures, utc_now,
                              validate_payload)
+from bass_maps_case_evidence import describe
 from send_trading_notice_email import deliver
 from venue_owner_intent import OWNER_ID, bot, identity as venue_case_identity
 from venue_owner_transport import BassGitHub
-from venue_review_cases import owner_user, safe_text
+from venue_review_cases import owner_user
 
 
 OWNER = REPO.split('/')[0]
@@ -24,20 +24,11 @@ MARKER = re.compile(rf'^<!-- bass-maps-audit-case:({VENUE}):({TYPE}) -->$', re.M
 EVIDENCE = re.compile(rf'^<!-- bass-maps-audit-evidence:v1:({VENUE}):({TYPE}):({HEX}) -->$', re.M)
 RECORD = re.compile(rf'^<!-- bass-maps-audit-record:v1:([1-9][0-9]{{0,19}}):({VENUE}):({TYPE}) -->$', re.M)
 MAIL = re.compile(rf'^<!-- bass-maps-audit-mail:v1:({HEX}):([0-2]):(question|reserved|accepted|failed_pre_send|uncertain) -->$', re.M)
-REASON = {
-    IDENTITY: 'The named Maps result differs in business identity or postcode.',
-    PIN: 'The named Maps marker differs from the published pin by more than 50 metres.',
-    AMBIGUOUS: 'The results were incomplete or ambiguous. The audit could not establish a unique named listing.',
-    TRADING: 'Maps indicated a possible closure. Opening and Bass availability need independent evidence.',
-    TEMPORARY: 'Maps indicated a temporary closure.',
-    PERMANENT: 'Maps indicated a permanent closure.',
-}
+PRESENTATION = re.compile(rf'^<!-- bass-maps-audit-presentation:v2:({HEX}):(review|informational) -->$', re.M)
+BODY_LIMIT = 24_000
 QUESTIONS = {
-    IDENTITY: 'Does the named Maps result identify the premises in the published listing? If it does, '
-              'reply with the named listing link and the premises address. If it identifies a different '
-              'business or address, record what distinguishes the two.',
-    PIN: 'Which point identifies the actual premises entrance or building? Reply with the address '
-         'and a named Maps link or coordinates for the point you verified, or explain why the saved pin should be kept.',
+    IDENTITY: 'Does the linked Maps candidate identify the published premises?',
+    PIN: 'Which point marks the venue entrance or building?',
 }
 
 
@@ -85,36 +76,23 @@ def case_identity(issue, comments):
     markers = set(MARKER.findall(body))
     body_evidence = set(EVIDENCE.findall(body))
     bodies = [comment.get('body') or '' for comment in comments if bot(comment.get('user'))]
-    evidence = {item for text in bodies for item in EVIDENCE.findall(text)}
+    comment_evidence = {item for text in bodies for item in EVIDENCE.findall(text)}
     records = {item for text in bodies for item in RECORD.findall(text)}
-    from_comments = {item[:2] for item in evidence} | {item[1:] for item in records}
+    from_comments = {item[:2] for item in comment_evidence} | {item[1:] for item in records}
     from_body = {item[:2] for item in body_evidence}
     keys = markers | from_body | from_comments
-    valid = (len(keys) == 1 and bool(evidence or markers & from_body) and not (records and not evidence)
+    anchored = {item for text in bodies for item in EVIDENCE.findall(text)
+                if (str(issue['id']), *item[:2]) in RECORD.findall(text)}
+    valid = (len(keys) == 1 and bool(anchored or markers & from_body)
+             and comment_evidence == anchored and not (records and not anchored)
              and all(int(record) == issue['id'] for record, _, _ in records))
-    return keys, valid, evidence if from_comments else body_evidence
+    return keys, valid, anchored, body_evidence
 
 
-def describe(case, row, payload, question, *, update=False):
-    identifier, _, evidence, codes = case
-    venue, case_type = case_key(case)
-    name = ', '.join(safe_text(row[key]).replace(chr(96), '&#96;') for key in ('pub_name', 'place_name', 'postcode'))
-    search = 'https://www.google.com/maps/search/?' + urlencode({
-        'api': '1', 'query': ', '.join(row[k] for k in ('pub_name', 'place_name', 'postcode'))})
-    reasons = '\n'.join(f'- {reason}' for flag, reason in REASON.items() if codes & flag)
-    if question:
-        next_step = f'**Owner decision requested.** {question} Reply on this issue with the decision and its evidence.'
-    else:
-        next_step = ('**Triage.** Record whether the comparison identifies these premises and what evidence supports '
-                     'the disposition. Keep prior decisions and distinguish any remaining question about the pin, '
-                     'address or trading status.')
-    return (f'**{"Updated audit evidence" if update else "Maps audit review"}**\n\n'
-            f'Published listing: {name}. Venue ID: \x60{identifier}\x60.\n\n'
-            f'{reasons}\n\n{next_step} A reply here records review evidence. Any public change requires '
-            f'its own checked approval and verification.\n\n'
-            f'[Published release](https://bassbeermap.com/directory-release.json) · [Find the published listing]({search})\n\n'
-            f'Browser execution \x60{payload["browser"]}\x60 · release \x60{payload["release"]}\x60\n\n'
-            f'<!-- bass-maps-audit-evidence:v1:{venue}:{case_type}:{evidence} -->')
+def presentation_key(case):
+    # Dates and camera positions can change on a repeat visit.
+    results = [[flag, re.sub(r'/@[^/]+', '', url)] for flag, _, url in case[4]]
+    return digest([case[2], results])
 
 
 class Intake:
@@ -130,7 +108,7 @@ class Intake:
                     or (lineage.get('merge_base_commit') or {}).get('sha') != payload['source']):
                 raise ValueError('audit_source_is_not_on_main')
         self.rows = {row['venue_id']: row for row in self.bundle['rows']}
-        for identifier, binding, _, _ in payload['cases']:
+        for identifier, binding, *_ in payload['cases']:
             if (identifier not in self.rows
                     or signatures(self.rows[identifier], self.bundle['locations'][identifier])['binding_signature'] != binding):
                 raise ValueError('dispatch_venue_binding_mismatch')
@@ -152,7 +130,7 @@ class Intake:
                 self.comments.setdefault(number, []).append(comment)
         for number, issue in self.issues.items():
             if bot(issue.get('user')):
-                keys, valid, _ = case_identity(issue, self.comments.get(number, []))
+                keys, valid, _, _ = case_identity(issue, self.comments.get(number, []))
                 for key in keys:
                     (self.index if valid else self.conflicts).setdefault(key, []).append(number)
 
@@ -175,19 +153,29 @@ class Intake:
         comments = list(self.api.pages(f'/{number}/comments'))
         if any(issue_comment(comment) != number for comment in comments):
             raise ValueError('comment_readback_mismatch')
-        keys, valid, evidence = case_identity(issue, comments)
+        keys, valid, anchored, body = case_identity(issue, comments)
         if not valid or keys != {key}:
             raise ValueError('issue_identity_changed_during_intake')
         self.comments[number] = comments
-        return issue, comments, {item[2] for item in evidence}
+        return issue, comments, {item[2] for item in anchored}, {item[2] for item in body}
 
     def evidence_comment(self, issue, key, text):
         venue, case_type = key
         self.comment(issue['number'], f"{text}\n\n<!-- bass-maps-audit-record:v1:{issue['id']}:{venue}:{case_type} -->")
 
+    def render(self, case, notice, question):
+        identifier = case[0]
+        title, body = describe(case, self.rows[identifier], self.bundle['locations'][identifier],
+                               self.registry['venues'][identifier], notice, self.payload, self.head, question)
+        if len(body.encode('utf-8')) > BODY_LIMIT:
+            raise ValueError('oversize_issue_evidence')
+        return title, body
+
     def question(self, case, comments):
-        identifier, _, _, codes = case
-        if codes not in (IDENTITY, PIN, IDENTITY | PIN):
+        identifier, _, _, codes, observations = case
+        if (codes not in (IDENTITY, PIN, IDENTITY | PIN)
+                or not any(flag & (IDENTITY if codes & IDENTITY else PIN) and url.startswith('https://')
+                           for flag, _, url in observations)):
             return None
         if any(owner_user(comment.get('user') or {}, OWNER, OWNER_ID)
                and not comment.get('performed_via_github_app') for comment in comments):
@@ -205,7 +193,7 @@ class Intake:
             return 'triage_or_prior_decision'
         key = digest([number, case[2], question])
         for attempt in range(3):
-            issue, comments, _ = self.live_thread(number, case_key(case))
+            issue, comments, _, _ = self.live_thread(number, case_key(case))
             if issue['state'] != 'open' or self.question(case, comments) != question:
                 return 'prior_disposition'
             milestones = {status for comment in comments if bot(comment.get('user'))
@@ -219,10 +207,10 @@ class Intake:
                 continue
             marker = f'<!-- bass-maps-audit-mail:v1:{key}:{attempt}:'
             if attempt == 0 and 'question' not in milestones:
-                self.comment(number, f'**Owner decision requested.** {question}\n\n{marker}question -->')
+                self.comment(number, f'{marker}question -->')
             self.comment(number, f'One owner email reserved for this decision.\n\n{marker}reserved -->')
             # Re-read the thread after reserving. A reply can arrive during intake.
-            issue, comments, _ = self.live_thread(number, case_key(case))
+            issue, comments, _, _ = self.live_thread(number, case_key(case))
             if issue['state'] != 'open' or self.question(case, comments) != question:
                 return 'prior_disposition'
             self.check_main()
@@ -239,9 +227,8 @@ class Intake:
         return 'delivery_failed'
 
     def one(self, case):
-        identifier, _, evidence, codes = case
+        identifier, _, evidence, codes, _ = case
         key = case_key(case)
-        row = self.rows[identifier]
         result = dict(venue_id=identifier, kind=key[1], evidence=evidence)
         notice = self.bundle['trading_notices'].get(identifier, {})
         number = self.trading.get(identifier)
@@ -254,36 +241,55 @@ class Intake:
         if len(numbers) > 1:
             return dict(result, disposition='duplicate_trusted_cases', issues=sorted(numbers))
         marker = f'<!-- bass-maps-audit-case:{identifier}:{key[1]} -->'
+        evidence_tag = f'<!-- bass-maps-audit-evidence:v1:{identifier}:{key[1]}:{evidence} -->'
+        version = presentation_key(case)
+        review_tag = f'<!-- bass-maps-audit-presentation:v2:{version}:review -->'
+        info_tag = f'<!-- bass-maps-audit-presentation:v2:{version}:informational -->'
         if not numbers:
             question = self.question(case, [])
-            body = describe(case, row, self.payload, question) + f'\n\n{marker}'
+            title, readable = self.render(case, notice, question)
+            body = f'{readable}\n\n{evidence_tag}\n{review_tag}\n{marker}'
             self.check_main()
-            title = f'Maps audit: {row["pub_name"]} ({row["place_name"]})'
-            issue = self.api.request('POST', '', {'title': ' '.join(title.split())[:220], 'body': body})
+            issue = self.api.request('POST', '', {'title': title, 'body': body})
             number = issue_number(issue)
-            if not number or not bot(issue.get('user')) or issue.get('body') != body:
+            if not number or not bot(issue.get('user')) or issue.get('body') != body or issue.get('title') != title:
                 raise ValueError('issue_creation_receipt_mismatch')
             self.index[key] = [number]
             self.issues[number] = issue
             # Recover identity from this separate receipt if the body is edited later.
-            self.evidence_comment(issue, key, f'Audit evidence recorded for this case.\n\n'
-                                  f'<!-- bass-maps-audit-evidence:v1:{identifier}:{key[1]}:{evidence} -->')
+            self.evidence_comment(issue, key, f'Audit evidence recorded for this case.\n\n{evidence_tag}\n{review_tag}')
             disposition = 'created'
         else:
             number = numbers[0]
-            issue, comments, prior = self.live_thread(number, key)
+            issue, comments, prior, body_evidence = self.live_thread(number, key)
             question = self.question(case, comments)
-            if issue['state'] == 'closed':
-                if evidence in prior:
-                    return dict(result, disposition='closed_identical', issue=number, issue_id=issue['id'])
-                self.evidence_comment(issue, key, describe(case, row, self.payload, None, update=True))
-                return dict(result, disposition='changed_closed_for_review', issue=number, issue_id=issue['id'])
-            anchored = any(bot(comment.get('user')) and EVIDENCE.search(comment.get('body') or '') for comment in comments)
-            if evidence in prior and anchored:
-                disposition = 'reused'
+            closed = issue['state'] == 'closed'
+            decision = dict(result, issue=number, issue_id=issue['id'])
+            record_tag = (str(issue['id']), *key)
+            seen = {item for comment in comments if bot(comment.get('user'))
+                    and record_tag in RECORD.findall(comment.get('body') or '')
+                    for item in PRESENTATION.findall(comment.get('body') or '')}
+            if (version, 'review') in seen or (version, 'informational') in seen:
+                if closed:
+                    return dict(decision, disposition='closed_identical')
+                return dict(decision, disposition='reused',
+                            reminder=self.remind(number, case, question if (version, 'review') in seen else None))
+            # An unchanged old-format case may still be present before rollout.
+            # Its existing intake decision holds until new material is found.
+            if evidence in prior and not seen:
+                return dict(decision, disposition='closed_identical' if closed else 'reused')
+            if evidence in body_evidence and not prior and review_tag in (issue.get('body') or '').splitlines():
+                self.evidence_comment(issue, key, f'Audit evidence recorded for this case.\n\n{evidence_tag}\n{review_tag}')
+                disposition = 'recovered'
             else:
-                self.evidence_comment(issue, key, describe(case, row, self.payload, question, update=True))
-                disposition = 'recovered' if evidence in prior else 'changed'
+                same_evidence = evidence in prior | body_evidence
+                if closed or same_evidence:
+                    question = None
+                _, readable = self.render(case, notice, question)
+                self.evidence_comment(issue, key, f'{readable}\n\n{evidence_tag}\n{review_tag if question else info_tag}')
+                disposition = 'recovered' if same_evidence else 'changed'
+            if closed:
+                return dict(decision, disposition='changed_closed_for_review')
         return dict(result, disposition=disposition, issue=number, issue_id=issue['id'],
                     reminder=self.remind(number, case, question))
 

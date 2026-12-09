@@ -12,8 +12,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 import uuid
 from zipfile import BadZipFile, ZipFile
 
-from bass_maps_cases import (APP_ACTOR, APP_LOGIN, PAYLOAD_VERSION, RECEIPT_VERSION, REPO, UUID, WORKFLOW, case_key,
-                             digest, encode, load_strict, matches, parse_utc, payloads, project_live, read_bytes,
+from bass_maps_cases import (APP_ACTOR, APP_LOGIN, DISPATCH_LIMIT, PAYLOAD_VERSION, RECEIPT_VERSION, REPO, UUID,
+                             WORKFLOW, case_key, digest, encode, load_strict, matches, parse_utc, payloads, project_live, read_bytes,
                              sha256, utc_now, validate_payload)
 from github_owner_app import AppInstallationError, OwnerReplyApp, check_key_path, checked_site_packages
 from hermes_file_lock import acquire_file_lock, release_file_lock
@@ -73,8 +73,10 @@ class Actions:
     def dispatch(self, payload, correlation):
         if not self.token or not matches(correlation, UUID):
             raise ValueError('dispatch_requires_app')
-        result = self.request(API + DISPATCH + '/dispatches', {'ref': 'main', 'inputs': {
-            'audit_cases': encode(validate_payload(payload)), 'correlation': correlation}})
+        request = {'ref': 'main', 'inputs': {'audit_cases': encode(validate_payload(payload)), 'correlation': correlation}}
+        if len(encode(request)) > DISPATCH_LIMIT:
+            raise ValueError('oversize_dispatch_request')
+        result = self.request(API + DISPATCH + '/dispatches', request)
         run_id = result['workflow_run_id']
         if (type(run_id) is not int or run_id <= 0 or result.get('run_url') != f'{API}{RUNS}/{run_id}'
                 or result.get('html_url') != f'https://github.com/{REPO}{RUNS}/{run_id}'):
@@ -250,6 +252,8 @@ def consume(audit_state, state, get_actions, *, now=None, lookup=project_live):
                 raise ValueError('invalid_local_receipt_path')
             record = load_strict(read_bytes(path))
             if record['payload'].get('v') != PAYLOAD_VERSION:
+                # Keep the historical receipt and its evidence. The new
+                # wire version gets its own plan even for this same audit ID.
                 continue
             key = digest(validate_payload(record['payload']))
             if path.name != f'receipt-{key}.json':

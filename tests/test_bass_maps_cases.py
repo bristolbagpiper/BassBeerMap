@@ -10,11 +10,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
+from uuid import UUID
 from zipfile import ZipFile
 
+from bass_maps_case_evidence import literal, source
 from bass_maps_case_intake import API_ISSUES, ISSUES, Intake, event_payload
-from bass_maps_cases import (APP_ACTOR, APP_LOGIN, IDENTITY, RECEIPT_VERSION, REPO, TRADING, case_key, digest,
-                             encode, payloads, project, sha256, signatures, snapshot, validate_payload)
+from bass_maps_cases import (APP_ACTOR, APP_LOGIN, CASE_LIMIT, DISPATCH_LIMIT, IDENTITY, INPUT_LIMIT, MAX_PARTS,
+                             RECEIPT_VERSION, REPO, TRADING, case_key, digest, encode, google_result, payloads, project, sha256,
+                             signatures, snapshot, validate_payload)
 from hermes_bass_maps_cases import API, DISPATCH, RECEIPT, RUN_NAME, WORKFLOW, Actions, consume, reconcile, verify_receipt
 from hermes_google_review import build_status
 from install_hermes_bass_maps_cases import install
@@ -27,6 +30,9 @@ OWNER = {'login': 'bristolbagpiper', 'id': 85064083, 'type': 'User'}
 STRANGER = {'login': 'someone', 'id': 100, 'type': 'User'}
 ACTOR = {'login': APP_LOGIN, 'id': APP_ACTOR, 'type': 'Bot'}
 CHARLES = 'v-5b7a8e74-1d57-5edf-a58b-f3445daf1ea1'
+WAVENEY = 'v-082c00f2-cff9-55ca-ac80-fb375cbc5f78'
+AMBER = 'v-a130b558-0e74-5f25-bf27-3a0ac1c18b7c'
+BREWERY = 'v-a4214a8a-8fc3-5cdd-8d93-5d34d666836b'
 
 
 class MemoryIssues:
@@ -45,8 +51,9 @@ class MemoryIssues:
         self.reads.append(path)
         return self.compare(path)
 
-    def seed(self, number, body='', user=OWNER, state='open'):
-        issue = dict(number=number, id=100_000 + number, body=body, user=user, state=state, html_url=f'{ISSUES}/{number}')
+    def seed(self, number, body='', user=OWNER, state='open', title=''):
+        issue = dict(number=number, id=100_000 + number, title=title, body=body, user=user, state=state,
+                     html_url=f'{ISSUES}/{number}')
         self.issues[number] = issue
         return issue
 
@@ -75,7 +82,7 @@ class MemoryIssues:
             raise AssertionError('Unexpected issue mutation')
         if endpoint:
             return copy.deepcopy(self.add_comment(int(endpoint.split('/')[1]), payload['body'], BOT))
-        created = self.seed(max(self.issues, default=0) + 1, payload['body'], BOT)
+        created = self.seed(max(self.issues, default=0) + 1, payload['body'], BOT, title=payload['title'])
         if self.drop:
             self.drop = False
             raise OSError('Connection lost after accepting create')
@@ -98,16 +105,18 @@ def build_projection(public, *, ids, now=NOW):
     identity, bundle, registry = public
     rows = {row['venue_id']: row for row in bundle['rows']}
     observations = []
-    for number, (identifier, category) in enumerate(ids, 1):
+    for number, (identifier, category, *result) in enumerate(ids, 1):
         binding = signatures(rows[identifier], bundle['locations'][identifier])
         checked = (now - timedelta(minutes=number)).isoformat()
         url = ('https://www.google.com/maps/search?q=Review' if category == 'ambiguous' else
                'https://www.google.com/maps/place/Example/@51.5,-0.1,20z/data=!1s0x23:0x489!3d51.5!4d-0.1')
+        if result:
+            url = result[0]
         observations.append(dict(schema_version=1, provider='hermes-browser', venue_id=identifier, **binding,
                                  attempted_at=checked, checked_at=checked, category=category, result_url=url, source_url=''))
     observations = {'schema_version': 1, 'observations': observations}
     batch = dict(selected=len(ids), attempted=len(ids), checked=len(ids),
-                 ambiguous=sum(category == 'ambiguous' for _, category in ids), unavailable=0)
+                 ambiguous=sum(item[1] == 'ambiguous' for item in ids), unavailable=0)
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         for name, content in (('directory-release.json', bundle), ('venue-registry.json', registry)):
@@ -211,6 +220,83 @@ class CaseTests(unittest.TestCase):
         again = {case['venue_id']: case for case in run(api, payload, self.public)['cases']}
         self.assertEqual(again[self.fresh]['disposition'], 'reused')
         self.assertEqual(len(api.writes), 2)
+
+    def test_fresh_ticket_evidence_from_named_and_search_results(self):
+        waveney_url = ('https://www.google.com/maps/place/The+Waveney%2C+132-134+Bridge+Road/'
+                       '@52.4732,1.7099,17z/data=!4m6!3m5!1s0x1:0x2!8m2!3d52.4732!4d1.7099'
+                       '!16s%2Fg%2F10a2?entry=ttu&g_ep=private#unrelated')
+        brewery_url = ('https://www.google.com/maps/place/1852+Bar+%26+Grill/@52.5818,-1.1222,17z/'
+                       'data=!1s0x1:0x2!3d52.5818!4d-1.1222?tracking=private')
+        payload = self.package([(WAVENEY, 'ambiguous', waveney_url),
+                                (AMBER, 'ambiguous', 'https://www.google.com/maps/search?q=private&source=private'),
+                                (BREWERY, 'identity_conflict', brewery_url)])
+        api = MemoryIssues('a' * 40)
+        rows = run(api, payload, self.public, lambda _: self.fail('A prior decision or ambiguity needs no reminder'))
+        cases = {row['venue_id']: api.issues[row['issue']] for row in rows['cases']}
+        waveney, amber, brewery = (cases[identifier] for identifier in (WAVENEY, AMBER, BREWERY))
+        self.assertEqual(waveney['title'], 'Waveney — directory postcode NR32 3LN, CAMRA reference NR33 9JT')
+        self.assertIn(waveney_url.split('?')[0], waveney['body'])
+        self.assertIn('132&#45;134 Bridge Road', waveney['body'])
+        self.assertIn('https://camra.org.uk/pubs/133832', waveney['body'])
+        self.assertIn('https://www.openstreetmap.org/way/370408670', waveney['body'])
+        self.assertIn('2026&#45;10&#45;19', waveney['body'])
+        self.assertIn('Owner visually confirmed', waveney['body'])
+        self.assertEqual(amber['title'], 'Amber Hotel — Maps search did not establish a unique business')
+        self.assertIn('Only a Maps search URL was retained.', amber['body'])
+        self.assertIn('The Amber', amber['body'])
+        self.assertNotIn('Observed Maps candidate', amber['body'])
+        self.assertEqual(brewery['title'], '1852 Brewery Co — Maps URL label “1852 Bar & Grill”')
+        self.assertIn(brewery_url.split('?')[0], brewery['body'])
+        self.assertIn('2 Station Road, LE18 2DH', brewery['body'])
+        self.assertIn('https://camra.org.uk/pubs/174102', brewery['body'])
+        self.assertIn('Accepted Maps link in the release', brewery['body'])
+        self.assertIn('no separate panel address or postcode', brewery['body'])
+        self.assertNotRegex(brewery['body'], r'\b(?:relocated|permanently closed|postcode mismatch)\b')
+        for issue in cases.values():
+            self.assertIn('No owner action requested.', issue['body'])
+            self.assertNotIn('private', issue['body'])
+            self.assertIn('2026&#45;12&#45;09 UTC', issue['body'])
+            self.assertIn('https://bassbeermap.com/directory-release.json', issue['body'])
+
+    def test_only_typed_links_and_inert_content(self):
+        valid = 'https://www.google.com/maps/place/A+Pub/@51.5,-0.1,20z/data=!1s0x23:0x489!3d51.5!4d-0.1'
+        self.assertEqual(google_result(valid + '?notify=@user#secret'), valid)
+        self.assertEqual(google_result('https://www.google.com/maps/search/?q=private'), 'search')
+        for value in ('http://www.google.com/maps/place/Pub', 'https://www.google.com.evil/maps/place/Pub',
+                      'https://www.google.com@evil.test/maps/place/Pub', 'https://www.google.com/maps/place/%3Cx%3E',
+                      'https://www.google.com/maps/place/Pub%2F..', 'https://www.google.com/maps/place/Pub/%2E%2E',
+                      'https://www.google.com/maps/place/Pub/data=!16sunrelated',
+                      'https://www.google.com/maps/place/Pub/data=!1s0x1:0x2/extra'):
+            self.assertEqual(google_result(value), 'unavailable')
+        self.assertIsNone(source('https://example.org/pub?secret=value'))
+        self.assertIsNone(source('https://camra.org.uk/outside-allowed-path'))
+        self.assertEqual(source('https://camra.org.uk/pubs/133832?secret=value#private'),
+                         ('CAMRA', 'https://camra.org.uk/pubs/133832'))
+        text = literal('[link](javascript:alert(1))\n<!--fake--> @someone #123 https://evil.test **bold**')
+        for raw in ('[link]', '<!--', '@someone', '#123', 'https://', '**', '\n'):
+            self.assertNotIn(raw, text)
+        payload = self.package([(self.fresh, 'identity_conflict', valid)])
+        for value in (valid + '?q=private', 'https://evil.test/maps/place/Pub', 'search'):
+            spoof = copy.deepcopy(payload)
+            spoof['cases'][0][4][0][2] = value
+            with self.assertRaisesRegex(ValueError, 'invalid_audit_case'):
+                validate_payload(spoof)
+
+    def test_dense_projection_chunks_under_input_and_dispatch_bounds(self):
+        current, _, status = build_projection(self.public, ids=[(self.fresh, 'ambiguous')])
+        slug = '%C3%A9' * 67
+        named = ('https://www.google.com/maps/place/' + slug + '/@51.5,-0.1,20z/'
+                 'data=!1s0x23:0x489!3d51.5!4d-0.1')
+        cases = [[f'v-{UUID(int=index)}', 'a' * 64, 'b' * 64, 7,
+                  [[flag, '2026-12-09', named] for flag in (1, 2, 4)]] for index in range(1, 1090)]
+        batches = list(payloads(current, status, cases))
+        self.assertGreater(len(batches), len(cases) // CASE_LIMIT)
+        self.assertLessEqual(len(batches), MAX_PARTS)
+        self.assertEqual([case for batch in batches for case in batch['cases']], cases)
+        for batch in batches:
+            self.assertLessEqual(len(encode(batch).encode('ascii')), INPUT_LIMIT)
+            wrapper = dict(ref='main', inputs=dict(audit_cases=encode(batch), correlation='a' * 32))
+            self.assertLessEqual(len(encode(wrapper).encode('ascii')), DISPATCH_LIMIT)
 
     def test_case_with_conflicting_immutable_record_is_held(self):
         payload = self.package([(self.fresh, 'ambiguous')])
@@ -386,22 +472,47 @@ class CaseTests(unittest.TestCase):
         current, observations, status = build_projection(self.public, ids=[(self.fresh, 'ambiguous')])
         cases = project(current, observations, status, self.public)
         payload = next(payloads(current, status, cases))
-        previous = dict(payload, v=payload['v'] - 1)
+        previous = dict(payload, v=payload['v'] - 1, cases=[case[:4] for case in cases])
         dispatched = []
+        api = MemoryIssues(self.public[0]['source_commit'])
+        receipts = {}
+        public = self.public
+        send = lambda _: self.fail('No presentation email due')
 
         class Remote:
             def dispatch(self, data, correlation):
                 dispatched.append(data)
+                receipt = run(api, data, public, send)
+                receipts[200] = dict(receipt, v=RECEIPT_VERSION, run_id=200, correlation=correlation,
+                                     audit=data['audit'], browser=data['browser'], part=data['part'],
+                                     payload_sha256=digest(data))
                 return 200
+
+            def run(self, number):
+                return dict(id=number, path=f'.github/workflows/{WORKFLOW}', head_branch='main',
+                            event='workflow_dispatch', run_attempt=1, display_title=RUN_NAME + receipts[number]['correlation'],
+                            repository={'full_name': REPO}, actor=ACTOR, status='completed', conclusion='success')
+
+            def artifact(self, number):
+                return receipts[number]
 
         with tempfile.TemporaryDirectory() as temporary:
             state = Path(temporary)
             old_path = state / f'receipt-{digest(previous)}.json'
-            old_path.write_text(encode(dict(payload=previous, state='complete', attempts=[])), encoding='utf-8')
-            result = consume(state, state, Remote, now=NOW, lookup=lambda *_args, **_kwargs: (current, status, cases))
+            old_bytes = encode(dict(payload=previous, state='complete', attempts=[{'run_id': 100}])).encode('ascii')
+            old_path.write_bytes(old_bytes)
+            lookup = lambda *_args, **_kwargs: (current, status, cases)
+            result = consume(state, state, Remote, now=NOW, lookup=lookup)
             self.assertEqual(dispatched, [payload])
             self.assertEqual(result['receipts'][0]['run_id'], 200)
-            self.assertTrue(old_path.exists())
+            self.assertEqual(result['receipts'][0]['state'], 'pending')
+            self.assertEqual(len(api.issues), 1)
+            writes = list(api.writes)
+            self.assertEqual(consume(state, state, Remote, now=NOW, lookup=lookup)['state'], 'complete')
+            self.assertEqual(consume(state, state, Remote, now=NOW, lookup=lookup)['state'], 'complete')
+            self.assertEqual(dispatched, [payload])
+            self.assertEqual(api.writes, writes)
+            self.assertEqual(old_path.read_bytes(), old_bytes)
 
     def test_install_and_reproducible_check_without_access_to_key(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -423,3 +534,32 @@ class CaseTests(unittest.TestCase):
                 (temp / 'consumer' / f'app-{"a" * 40}' / 'source.py').write_bytes(b'# tampered')
                 with self.assertRaisesRegex(ValueError, 'differs'):
                     install(*args, '123456abcdef', check=True)
+
+    def test_upgrade_verifies_old_pinned_launcher_and_keeps_state(self):
+        from install_hermes_bass_maps_cases import FILES
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            home, repo, audit, state = (root / folder for folder in ('hermes', 'checkout', 'state', 'cases'))
+            home.mkdir()
+            repo.mkdir()
+            audit = root / 'audit-install' / audit.name
+            audit.mkdir(parents=True)
+            (audit.parent / 'bass-google-audit-install.json').write_text(
+                '{"schema_version":1,"mode":"bass-google-browser-audit"}')
+            old, new = 'a' * 40, 'b' * 40
+            old_files = {name: (name + ' old pinned bytes').encode() for name in FILES}
+            new_files = dict(old_files, **{'bass_maps_cases.py': b'v3 pinned bytes'})
+            arguments = (Path(sys.executable), audit, state, home, '12345', root / 'existing-key.pem', None, '123456abcdef')
+            with patch('install_hermes_bass_maps_cases.committed_files',
+                       side_effect=lambda _repo, _git, rev, _paths: {old: old_files, new: new_files}[rev]) as files:
+                original = install(repo, root / 'git.exe', old, *arguments)
+                receipt = state / 'receipt-old.json'
+                receipt.write_bytes(b'prior completed receipt')
+                updated = install(repo, root / 'git.exe', new, *arguments)
+                self.assertEqual(updated, install(repo, root / 'git.exe', new, *arguments, check=True))
+                self.assertEqual([call.args[2] for call in files.call_args_list], [old, new, old, new])
+                self.assertEqual(original['launcher'], updated['launcher'])
+                self.assertNotEqual(original['launcher_sha256'], updated['launcher_sha256'])
+                self.assertEqual(receipt.read_bytes(), b'prior completed receipt')
+                self.assertEqual((state / f'app-{old}' / 'bass_maps_cases.py').read_bytes(), old_files['bass_maps_cases.py'])

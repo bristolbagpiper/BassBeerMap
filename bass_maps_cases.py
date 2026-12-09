@@ -1,12 +1,13 @@
 """Bounded, typed projection of the installed read-only Maps audit."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
 import tempfile
+from urllib.parse import unquote_plus, urlsplit
 
-from build_place_review_queue import digest, signatures
+from build_place_review_queue import digest, signatures, valid_google_result_url
 from hermes_google_audit import AuditBlocked, baseline, read_bytes, read_json, sha256
 from hermes_google_review import MAX_AGE, build_status, identity_review_signature, marker_signature, parse_utc
 
@@ -15,10 +16,13 @@ WORKFLOW = 'bass-maps-audit-cases.yml'
 REPO = 'bristolbagpiper/BassBeerMap'
 APP_ACTOR = 366681427
 APP_LOGIN = 'bassbeermap-owner-replies[bot]'
-PAYLOAD_VERSION = 2
-RECEIPT_VERSION = 2
+PAYLOAD_VERSION = 3
+RECEIPT_VERSION = 3
 CASE_LIMIT = 160
+MAX_PARTS = 64
 INPUT_LIMIT = 48_000
+DISPATCH_LIMIT = 64_000
+GOOGLE_URL_LIMIT = 640
 MAX_SNAPSHOT_AGE = timedelta(hours=48)
 VENUE = r'v-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 SHA = r'[0-9a-f]{40}'
@@ -29,6 +33,15 @@ IDENTITY, PIN, AMBIGUOUS, TRADING, TEMPORARY, PERMANENT = 1, 2, 4, 8, 16, 32
 TRIAGE_ONLY = 64
 FLAGS = {'identity_conflict': IDENTITY, 'pin_conflict': PIN, 'ambiguous': AMBIGUOUS,
          'trading_conflict': TRADING}
+CASE_FLAGS = (*range(1, 8), *(n | TRIAGE_ONLY for n in (1, 2, 3, 5, 6, 7)),
+              TRADING, TRADING | TEMPORARY, TRADING | PERMANENT)
+OBSERVATION_FLAGS = (IDENTITY, IDENTITY | TRIAGE_ONLY, PIN, PIN | TRIAGE_ONLY, AMBIGUOUS,
+                     TRADING, TRADING | TEMPORARY, TRADING | PERMANENT)
+NUMBER = r'-?\d{1,3}(?:\.\d{1,16})?'
+CAMERA = rf'@{NUMBER},{NUMBER}(?:,{NUMBER}[amzythrd]){{0,8}}'
+MAP_DATA = re.compile(
+    rf'(?:!\d{{1,3}}(?:[mdfebiz]{NUMBER}|s(?:0x[0-9a-f]{{1,16}}:0x[0-9a-f]{{1,16}}|%2[fF]g%2[fF][a-zA-Z0-9_]{{1,32}})))+')
+SLUG = re.compile(r"(?:[A-Za-z0-9_+.,~&!'=-]|%[0-9a-fA-F]{2}){1,420}")
 
 
 def matches(value, pattern):
@@ -51,6 +64,38 @@ def load_strict(raw):
         return result
 
     return json.loads(raw, object_pairs_hook=pairs)
+
+
+def google_result(value):
+    """Keep the observed Maps place path, with no private query, fragment or arbitrary path."""
+    if not isinstance(value, str) or len(value) > 8_192 or not value.isascii() or re.search(r'[\s\\]', value):
+        return 'unavailable'
+    try:
+        parsed = urlsplit(value)
+        if not valid_google_result_url(value, require_named_place=False):
+            return 'unavailable'
+        if parsed.path.rstrip('/') == '/maps/search':
+            return 'search'
+        _, _, _, slug, *tail = parsed.path.rstrip('/').split('/')
+        if not SLUG.fullmatch(slug):
+            return 'unavailable'
+        decoded = unquote_plus(slug, errors='strict')
+        if len(decoded) > 160 or any(
+                not (char.isalnum() or char in " -_.,&'’‘\u2010\u2011–—/()’°′″+!:\"")
+                for char in decoded) or '/' in decoded:
+            return 'unavailable'
+    except (UnicodeError, ValueError):
+        return 'unavailable'
+    if tail and re.fullmatch(CAMERA, tail[0]):
+        camera, *tail = tail
+        camera = '/' + camera
+    else:
+        camera = ''
+    if tail and not (len(tail) == 1 and tail[0].startswith('data=') and MAP_DATA.fullmatch(tail[0][5:])):
+        # A stripped point/ID can turn an exact result into a different search.
+        return 'unavailable'
+    url = f'https://{parsed.netloc}/maps/place/{slug}{camera}' + ('/' + tail[0] if tail else '')
+    return url if len(url) <= GOOGLE_URL_LIMIT else 'unavailable'
 
 
 def kind(codes):
@@ -132,8 +177,8 @@ def project(current, observations, status, public):
         binding = signatures(rows[identifier], bundle['locations'][identifier])['binding_signature']
         named, trading = [], []
         for record in records:
-            # The rebuilt status has already selected current, unsuppressed,
-            # release-bound evidence. Only stable, inert comparisons leave this host.
+            # Keep the established case digest. Send only the audited date and
+            # canonical link (or search/unavailable type), never a raw query.
             code = FLAGS[record['category']]
             signature = None
             if code == IDENTITY:
@@ -142,19 +187,22 @@ def project(current, observations, status, public):
                 signature = marker_signature(binding, record['result_url'])
             if code == TRADING:
                 business = record.get('business_status')
-                trading.append((code | {'CLOSED_TEMPORARILY': TEMPORARY,
-                                        'CLOSED_PERMANENTLY': PERMANENT}.get(business, 0), signature))
+                code |= {'CLOSED_TEMPORARILY': TEMPORARY, 'CLOSED_PERMANENTLY': PERMANENT}.get(business, 0)
+                material = trading
             else:
                 if code != AMBIGUOUS and (not signature or checked - parse_utc(record['checked_at']) > MAX_AGE):
                     code |= TRIAGE_ONLY
-                named.append((code, signature))
+                material = named
+            material.append((code, signature, parse_utc(record['checked_at']).date().isoformat(),
+                             google_result(record['result_url'])))
         for material in (named, trading):
             if material:
                 codes = 0
-                for code, _ in material:
+                for code, _, _, _ in material:
                     codes |= code
-                stable = sorted((code & ~TRIAGE_ONLY, signature) for code, signature in material)
-                case = [identifier, binding, digest([binding, stable]), codes]
+                stable = sorted((code & ~TRIAGE_ONLY, signature) for code, signature, _, _ in material)
+                observed = sorted([code, day, url] for code, _, day, url in material)
+                case = [identifier, binding, digest([binding, stable]), codes, observed]
                 cases.append(case)
     # A normal execution can retain older evidence; keep it visible but keep
     # ambiguous or stale comparisons in triage. An ambiguous newer result may
@@ -165,14 +213,44 @@ def project(current, observations, status, public):
 def payloads(current, status, cases):
     if current['mode'] != 'scheduled_audit':
         raise ValueError('dispatch_requires_scheduled_audit')
-    groups = [cases[i:i + CASE_LIMIT] for i in range(0, len(cases), CASE_LIMIT)] or [[]]
+    header = dict(v=PAYLOAD_VERSION, audit=current['audit_id'], browser=current['browser_execution_id'],
+                  source=current['source_commit'], release=current['release_id'],
+                  finished=status['source_execution_finished_at'])
+    # Reserve two digits for both part numbers. The ASCII wire size then grows
+    # by exactly the size of each row and one separator.
+    base_size = len(encode(dict(header, parts=MAX_PARTS, part=MAX_PARTS, cases=[])))
+    groups, group, size = [], [], base_size
+    for case in cases:
+        row_size = len(encode(case)) + 1
+        if len(group) == CASE_LIMIT or size + row_size > INPUT_LIMIT:
+            groups.append(group)
+            group, size = [], base_size
+        group.append(case)
+        size += row_size
+    if group or not groups:
+        groups.append(group)
     for index, group in enumerate(groups, 1):
-        yield validate_payload({
-            'v': PAYLOAD_VERSION, 'audit': current['audit_id'], 'browser': current['browser_execution_id'],
-            'source': current['source_commit'], 'release': current['release_id'],
-            'finished': status['source_execution_finished_at'], 'parts': len(groups), 'part': index,
-            'cases': group,
-        })
+        yield validate_payload(dict(header, parts=len(groups), part=index, cases=group))
+
+
+def valid_observations(items, codes, finished):
+    if type(items) is not list or not 1 <= len(items) <= 3:
+        return False
+    combined, seen = 0, set()
+    for item in items:
+        if type(item) is not list or len(item) != 3:
+            return False
+        flag, day, result = item
+        if (type(flag) is not int or flag not in OBSERVATION_FLAGS or kind(flag) != kind(codes)
+                or (flag & ~TRIAGE_ONLY) in seen or not matches(day, r'\d{4}-\d\d-\d\d')
+                or date.fromisoformat(day) > finished or not isinstance(result, str)
+                or (result == 'search' and flag != AMBIGUOUS)
+                or (result not in ('search', 'unavailable') and (len(result) > GOOGLE_URL_LIMIT
+                                                               or google_result(result) != result))):
+            return False
+        seen.add(flag & ~TRIAGE_ONLY)
+        combined |= flag
+    return combined == codes and items == sorted(items)
 
 
 def validate_payload(value):
@@ -183,17 +261,16 @@ def validate_payload(value):
                    (('audit', UUID), ('browser', UUID), ('source', SHA), ('release', HEX)))
             or not matches(value['finished'], r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:\+00:00|Z)')
             or any(type(value[k]) is not int for k in ('part', 'parts'))
-            or not 1 <= value['part'] <= value['parts'] <= 32
+            or not 1 <= value['part'] <= value['parts'] <= MAX_PARTS
             or type(value['cases']) is not list or len(value['cases']) > CASE_LIMIT
             or len(encode(value)) > INPUT_LIMIT):
         raise ValueError('invalid_audit_case_envelope')
-    parse_utc(value['finished'])
+    finished = parse_utc(value['finished']).date()
     keys = set()
     for row in value['cases']:
-        if (type(row) is not list or len(row) != 4 or not matches(row[0], VENUE)
+        if (type(row) is not list or len(row) != 5 or not matches(row[0], VENUE)
                 or not matches(row[1], HEX) or not matches(row[2], HEX) or type(row[3]) is not int
-                or row[3] not in (*range(1, 8), *(n | TRIAGE_ONLY for n in (1, 2, 3, 5, 6, 7)),
-                                   TRADING, TRADING | TEMPORARY, TRADING | PERMANENT)
+                or row[3] not in CASE_FLAGS or not valid_observations(row[4], row[3], finished)
                 or case_key(row) in keys):
             raise ValueError('invalid_audit_case')
         keys.add(case_key(row))

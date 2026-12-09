@@ -14,6 +14,7 @@ from tests.test_bass_maps_cases import MemoryIssues, run
 
 
 COMPARE = re.compile(rf'/compare/({SHA})\.\.\.({SHA})')
+EXAMPLE_VENUES = frozenset(('Waveney', 'Amber Hotel', '1852 Brewery Co'))
 
 
 def checked_comparison(path, head):
@@ -97,9 +98,13 @@ def replay(current, status, cases, public, compare=None):
             elif (row['disposition'], row['issue'], row['issue_id'], row['evidence']) != (
                     'reused', created[key]['issue'], created[key]['issue_id'], created[key]['evidence']):
                 raise ValueError('An unchanged repeat failed to reuse the same issue record')
+    published = {row['venue_id']: row['pub_name'] for row in public[1]['rows']}
+    rendered = {published[key[0]]: {field: api.issues[row['issue']][field] for field in ('title', 'body')}
+                for key, row in created.items()
+                if key[1] == 'named-listing' and key in ticketed and published[key[0]] in EXAMPLE_VENUES}
     return {'first': first, 'repeat': repeat, 'new_audit_repeat': next_run, 'mock_new_audit_id': next_audit,
             'mock_issues_created': len(ticketed), 'mock_writes_once': writes_after_first,
-            'mock_mail_once': mail_after_first}
+            'mock_mail_once': mail_after_first, 'rendered_examples': rendered}
 
 
 def main():

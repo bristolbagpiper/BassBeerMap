@@ -58,15 +58,10 @@ retained Google, FSA or other references are labelled `not_checked`.
 
 The `hermes-browser` provider takes Google checks from the local Hermes
 execution. It can be reviewed manually; the normal map integrity workflow and
-venue notification do not require its latest receipt. The rest of this section
-describes the optional GitHub `places-api` provider.
-To enable that provider, set the repository
-variable `GOOGLE_PLACES_ENABLED` to `true` and supply the Actions secret
-`GOOGLE_PLACES_API_KEY` for an appropriately enabled Google Places API project.
-Google billing, quotas and key restrictions must be configured for that project;
-there is no guarantee of free usage. Missing or disabled configuration records
-an explicit limitation in `google-places-status.json`; it does not create an
-owner email question.
+venue notification do not require its latest receipt. The remaining notes
+describe the historical offline comparison tools and their artifacts. The
+plain-English owner-reply publisher uses the keyless evidence routes described
+in [INGESTION.md](INGESTION.md).
 
 Google comparisons never automatically approve, quarantine, recolour or move a
 pin. Conflicts and unavailable comparisons need review. The separate
@@ -74,19 +69,18 @@ pin. Conflicts and unavailable comparisons need review. The separate
 persist even when the Google API fails partway through a batch. Their public
 content contains derived review flags and the directory's own listing fields,
 not copied Google names, addresses, coordinates or raw API responses. Manual
-comparison runs may retain these files as workflow artifacts.
+comparison runs may retain these files for historical review.
 
 Google Places may reuse information from CAMRA or other sources; a Google
 comparison does not establish independent provenance.
 
 The adapter makes one bounded Text Search request per selected pub, without
-pagination or automatic retries. Saved usage caps this job at 45 requests per
-run/day and 1,400 per month; project quotas are still required to cover crashes
-or other consumers of the same key. Checks expire after 30 days, and changed
+pagination or automatic retries. Its persisted usage limits were 45 requests
+per run/day and 1,400 per month. Checks expire after 30 days, and changed
 listing identities or displayed pins immediately invalidate earlier checks.
 The 50-metre marker tolerance is corroboration, not proof of the exact building
-or current Bass availability. Missing configuration emits a workflow warning
-and a persistent review limitation, rather than reporting a Google pass.
+or current Bass availability. Historical artifacts record missing
+configuration as a review limitation.
 
 Google findings and configuration/provider diagnostics remain available in
 their comparison artifact. They do not alter the owner-question email, repeat

@@ -11,10 +11,12 @@ from venue_review_cases import BINDING, BOT, DIGEST, MANAGED_END, MARKER, SHA, V
 REPOSITORY = 'bristolbagpiper/BassBeerMap'
 OWNER_ID = 85064083
 POSTCODE = r'[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}'
+PIN_COORDINATE = r'-?\d{1,3}\.\d{5,9}'
 TRADING = re.compile(r'\n\n<!-- bassbeermap-trading-review:v1:([A-Za-z0-9_-]+) -->\Z')
 RECEIPT = re.compile(r'^<!-- bass-owner-decision:v1:(ack|staged|pages|public|question|reserved|mail):([a-f0-9]{64})(?::([a-f0-9]{40,64}|accepted|failed_pre_send|uncertain))? -->$', re.M)
 QUESTIONS = {
     'scope': 'Can you confirm the exact change you want published, including whether the pin should move?',
+    # Recognize these question receipts from earlier publisher versions.
     'address': 'Can you supply a current source that identifies the premises by name, street and full postcode?',
     'marker': 'Can you confirm the exact named Google Maps listing and full address for these premises?',
     'postcode-pin': 'The new postcode would change the fallback map point. Can you confirm the existing point that must be retained?',
@@ -120,7 +122,8 @@ def provenance(root_registry, bundle, tag, comment):
                       for item in entry.get('location_approvals', []))
     scope = owner_scope(comment.get('body', ''), kind, postcode)
     if scope and scope['action'] == 'pin':
-        return scope['postcode'] == postcode and applied_pin
+        return (scope['postcode'] == postcode and applied_pin and
+                ('point' not in scope or scope['point'] == {key: place.get(key) for key in ('lat', 'lng')}))
     address = entry.get('reviewed_postal_address') or {}
     if address.get('review_url') == url and place.get('directions_address', {}).get('street') == address.get('street'):
         return True
@@ -157,13 +160,21 @@ def owner_scope(body, kind, listing_postcode):
         if amended:
             return {'action': 'trading-amend', 'status': amended[1].casefold(), 'review_by': amended[2]}
         return None
-    pin, address, affirmed, explicit_address = False, None, False, False
+    pin, address, affirmed, explicit_address = None, None, False, False
     for line in lines:
         line = re.sub(r'^please\s+', '', line, flags=re.I)
         if re.fullmatch(r'(?:use|set) (?:the )?(?:named )?google maps (?:pin|marker)(?: (?:as (?:the )?correct (?:pin )?location|(?:which|that) is already linked correctly))?(?:\s*[-–—]\s*it[’\']s already linked correctly)?', line, re.I):
             if pin or kind == 'pdf-postcode':
                 return None
-            pin = True
+            pin = {'pin_source': 'google'}
+        elif point := re.fullmatch(rf'(?:(?:use|set) (?:the )?(?:map )?(?:pin|marker) (?:at|to)|move the pin to)'
+                                   rf' ({PIN_COORDINATE})\s*,\s*({PIN_COORDINATE})', line, re.I):
+            if pin or kind != 'coordinate':
+                return None
+            lat, lng = map(float, point.groups())
+            if not (49 <= lat <= 61 and -9 <= lng <= 3):
+                return None
+            pin = {'pin_source': 'premises', 'point': {'lat': lat, 'lng': lng}}
         elif re.fullmatch(rf'{POSTCODE} is correct', line, re.I):
             affirmed = True
         else:
@@ -186,11 +197,11 @@ def owner_scope(body, kind, listing_postcode):
         action = 'address'
     else:
         return None
-    return {'action': action, 'postcode': target, 'address': address}
+    return {'action': action, 'postcode': target, 'address': address, **(pin or {})}
 
 
 def typed_intent(scope):
-    return {key: value for key, value in scope.items() if key != 'address'} if scope else {'action': 'clarify'}
+    return {key: value for key, value in scope.items() if key not in ('address', 'pin_source', 'point')} if scope else {'action': 'clarify'}
 
 
 def check_payload(payload):

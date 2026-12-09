@@ -1,21 +1,24 @@
 """Re-fetch bounded, independent premises evidence inside GitHub Actions."""
 import io
-import json
 import re
 import urllib.error
 import urllib.request
+from datetime import date, datetime, timedelta
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, quote, urljoin, urlsplit
+from http.client import HTTPException
+from urllib.parse import quote, urljoin
 
 from coordinate_sources import parse_camra
-from directory_release import point_valid
+from directory_release import active_evidence, distance_metres, point_valid
 from google_listings import norm
-from venue_owner_intent import POSTCODE, postcode, words
+from venue_owner_intent import POSTCODE, load_strict, postcode, words
 from venue_owner_transport import open_exact
 
 
-CAMRA = r'https://camra\.org\.uk/pubs/(?:[a-z0-9-]+-)?([0-9]+)/?'
-FSA = r'https://ratings\.food\.gov\.uk/business/(\d{1,12})'
+CAMRA = r'https://camra\.org\.uk/pubs/(?:[a-z0-9-]{1,180}-)?([1-9][0-9]{0,11})/?'
+FSA = r'https://ratings\.food\.gov\.uk/business/([1-9][0-9]{0,11})'
+FSA_API = 'https://api.ratings.food.gov.uk/Establishments/'
+POSTCODE_API = 'https://api.postcodes.io/postcodes/'
 # Reviewed source identity. The case, comment, and interpreter cannot supply a destination.
 TIGER = ('v-de948283-fe31-5f55-b16a-547c37e592ce',
          'https://find-and-update.company-information.service.gov.uk/company/08104045/officers')
@@ -26,6 +29,35 @@ class NeedsOwner(ValueError):
     def __init__(self, question):
         super().__init__(question)
         self.question = question
+
+
+class EvidenceHold(ValueError):
+    """The reply supplies authority, but this case lacks independently checked evidence."""
+
+
+class ProviderHTTP(EvidenceHold):
+    def __init__(self, status, location):
+        super().__init__(f'provider HTTP {status}')
+        self.status, self.location = status, location
+
+
+def case_urls(case, entry):
+    record, detail = case.get('record', {}), case.get('detail', {})
+    return {url for url in (
+        detail.get('reference_source_url'), (record.get('reference') or {}).get('source_url'),
+        *(check.get('url') for check in record.get('source_checks', {}).values() if check),
+        *(p.get('url') for p in (record.get('research') or {}).get('proposals', [])),
+        *(item.get('url') for item in active_evidence(entry.get('verified_pin'))),
+        (entry.get('reviewed_postal_address') or {}).get('source_url'),
+    ) if isinstance(url, str)}
+
+
+def source_route(urls, pattern):
+    matches = [(match[1], url) for url in sorted(urls) if (match := re.fullmatch(pattern, url))]
+    if len({identifier for identifier, _ in matches}) != 1:
+        raise EvidenceHold('missing-or-conflicting-source-ids')
+    # Prefer the committed canonical slug over a numeric alias when both exist.
+    return next((item for item in matches if '-' in item[1]), matches[0])
 
 
 def pc_in(value):
@@ -39,6 +71,26 @@ def same_address(owner, reference):
         street = re.split(rf'\b{POSTCODE}\b', street, maxsplit=1, flags=re.I)[0]
     street = words(street)
     return pc_in(owner) == pc_in(reference) and len(street.split()) >= 2 and f' {street} ' in f' {words(reference)} '
+
+
+def exact_street(address, source, expected_postcode, extra_localities=()):
+    if pc_in(address) != expected_postcode or pc_in(source['postcode']) != expected_postcode:
+        return False
+    street = words(source['address'])
+    locality = words(source['locality'])
+    before, _, after = re.split(rf'(\b{POSTCODE}\b)', address, maxsplit=1, flags=re.I)
+    parts = [words(part) for part in before.split(',') if words(part)]
+    localities = {locality, *(words(line) for line in extra_localities if isinstance(line, str))}
+    return (len(street.split()) >= 2 and not words(after) and bool(parts)
+            and (parts == [f'{street} {locality}'.strip()]
+                 or parts[0] == street and set(parts[1:]) <= localities))
+
+
+def camra_name(source):
+    name, separator, suffix = source['name'].partition(',')
+    if separator and words(suffix.split(' - ', 1)[0]) != words(source['locality']):
+        return ''
+    return norm(name)
 
 
 class AddressBlocks(HTMLParser):
@@ -61,67 +113,216 @@ class AddressBlocks(HTMLParser):
             self.current = None
 
 
-class Evidence:
-    def __init__(self, google_key='', opener=open_exact):
-        self.google_key, self.opener = google_key, opener
+class CamraPage(HTMLParser):
+    """Extract CAMRA's canonical identity and visible editorial text."""
+    def __init__(self):
+        super().__init__()
+        self.canonicals = []
+        self.text = []
+        self.hidden = []
 
-    def fetch(self, url, *, body=None, headers=None, binary=False):
-        req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
-                                     headers={'User-Agent': 'BassBeerMap-venue-review', **(headers or {})})
-        with self.opener(req, timeout=20) as response:
-            limit = 20_000_000 if binary else 4_000_000
-            raw = response.read(limit + 1)
-            if len(raw) > limit:
-                raise ValueError('Provider response exceeded its bound')
-            return raw if binary else raw.decode('utf-8')
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == 'link' and (attrs.get('rel') or '').lower() == 'canonical':
+            self.canonicals.append(attrs.get('href', ''))
+        if tag in ('script', 'style', 'template', 'noscript', 'figure', 'figcaption', 'nav', 'footer'):
+            self.hidden.append(tag)
+        if tag == 'h1' and not self.hidden:
+            self.text.append('\n\x00')
+        if tag in ('p', 'br', 'div', 'dt', 'dd', 'li', 'section', 'h1', 'h2'):
+            self.text.append('\n')
+
+    def handle_endtag(self, tag):
+        if self.hidden and self.hidden[-1] == tag:
+            self.hidden.pop()
+        if tag in ('p', 'div', 'li', 'section', 'h1', 'h2'):
+            self.text.append('\n')
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.text.append(data + ' ')
+
+
+DAY = r'(?:\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})|\d{1,2}(?:\s*(?:st|nd|rd|th))? [A-Za-z]{3,9} \d{4})'
+CLOSED = r'temporarily closed|permanently closed'
+NOTICE_CLOSURE = re.compile(
+    rf'(?:The (?:pub|venue) is|(?:Google Maps|CAMRA) (?:lists|reports) the premises as) ({CLOSED})'
+    r'(?: \(since \d{4}-\d{2}-\d{2}\))?\. Check before travelling\.', re.I)
+
+
+def source_date(value):
+    clean = re.sub(r'(?<=\d)\s*(?:st|nd|rd|th)\b', '', value, flags=re.I)
+    for fmt in ('%d/%m/%Y', '%d/%m/%y', '%d %B %Y', '%d %b %Y'):
+        try:
+            return datetime.strptime(clean, fmt).date()
+        except ValueError:
+            continue
+    raise EvidenceHold('invalid-camra-event-date')
+
+
+def camra_status(page, today):
+    visible = ''.join(page.text)
+    flat = ' '.join(visible.split())
+    updates = {source_date(value) for value in re.findall(rf'\bLast updated\s+({DAY})\b', flat, re.I)}
+    earliest = today - timedelta(days=60)
+    if len(updates) != 1 or not earliest <= (updated := updates.pop()) <= today:
+        raise EvidenceHold('camra-status-not-current')
+    closure = {(status.lower(), source_date(start), source_date(end) if end else None)
+               for status, start, end in re.findall(
+                   rf'\bPlease note this Pub is ({CLOSED})(?: on| since)? ({DAY})\b'
+                   rf'(?: and is expected to reopen on or before ({DAY})\b)?', flat, re.I)}
+    badges = {status.lower() for status in re.findall(rf'\bThis Pub is ({CLOSED})\b', flat, re.I)}
+    # The CAMRA branch's venue description precedes its attribution. Do not
+    # infer status from nearby listings, photo captions, or hours.
+    article = visible.split('\x00')
+    parts = re.split(r'Information for this venue is provided by', article[1], flags=re.I) if len(article) == 2 else []
+    editorial = parts[0] if len(parts) == 2 else ''
+    prose = ' '.join(editorial.split())
+    reopening = {source_date(value) for value in re.findall(
+        rf'(?:^|[.!?]\s+|\n\s*)(?:(?:the |this )?pub (?:has )?)?reopened (?:on )?({DAY})\b',
+        re.sub(r'[^\S\n]+', ' ', editorial), re.I)}
+    for dated in re.finditer(rf'(?:^|[.!?]\s+)({DAY})\s*[-–—]\s*(?:The|This) Pub [^.?!]{{0,120}}\bhas now reopened\b',
+                             prose, re.I):
+        reopening.add(source_date(dated[1]))
+    if closure or badges:
+        if len(closure) != 1:
+            raise EvidenceHold('camra-closure-date-unverified')
+        status, since, expected = closure.pop()
+        if (badges != {status} or not earliest <= since <= updated
+                or (expected and (status != 'temporarily closed' or expected <= today))
+                or any(value >= since for value in reopening)
+                or re.search(r'\b(?:has now reopened|is now open again|is now trading)\b', prose, re.I)):
+            raise EvidenceHold('camra-closure-stale-or-conflicting')
+        return status, since
+    if (len(reopening) == 1 and earliest <= (since := reopening.pop()) <= updated
+            and not re.search(r'\b(?:has not reopened|(?:remains|is (?:still |currently )?) '
+                              r'(?:(?:temporarily|permanently) )?closed|closed again|will close|'
+                              r'(?:but|and) (?:has )?closed)\b', prose, re.I)):
+        return 'reopened', since
+    raise EvidenceHold('camra-reopening-date-unverified')
+
+
+class Evidence:
+    def __init__(self, opener=open_exact):
+        self.opener = opener
+
+    def fetch(self, url, *, headers=None, binary=False):
+        if not (url in (TIGER[1], TIGER_BUILDING) or re.fullmatch(CAMRA, url)
+                or re.fullmatch(re.escape(FSA_API) + r'[1-9][0-9]{0,11}', url)
+                or re.fullmatch(re.escape(POSTCODE_API) + POSTCODE.replace(r'\s*', '%20'), url)):
+            raise EvidenceHold('untrusted-evidence-url')
+        req = urllib.request.Request(url, headers={'User-Agent': 'BassBeerMap-venue-review',
+                                     'Cache-Control': 'no-cache, max-age=0', **(headers or {})})
+        try:
+            with self.opener(req, timeout=20) as response:
+                if hasattr(response, 'geturl') and response.geturl() != url:
+                    raise EvidenceHold('unexpected-evidence-redirect')
+                response_headers = getattr(response, 'headers', {})
+                age = response_headers.get('Age', '0')
+                if not re.fullmatch(r'[0-9]{1,9}', age) or int(age) > 300:
+                    raise EvidenceHold('stale-evidence-response')
+                limit = 20_000_000 if binary else 4_000_000
+                raw = response.read(limit + 1)
+                if len(raw) > limit:
+                    raise EvidenceHold('oversized-evidence-response')
+                return raw if binary else raw.decode('utf-8')
+        except urllib.error.HTTPError as error:
+            with error:
+                raise ProviderHTTP(error.code, error.headers.get('Location') if error.headers else None) from error
+        except (OSError, HTTPException) as error:
+            raise EvidenceHold('provider-unavailable') from error
+        except UnicodeError as error:
+            raise EvidenceHold('invalid-provider-response') from error
 
     def camra(self, url, source_id):
         try:
             return url, self.fetch(url)
-        except urllib.error.HTTPError as error:
-            if error.code not in (301, 302, 307, 308) or not error.headers:
+        except ProviderHTTP as error:
+            if error.status not in (301, 302, 307, 308) or not error.location:
                 raise
-            canonical = urljoin(url, error.headers.get('Location', ''))
-            match = re.fullmatch(CAMRA, canonical)
-            if not match or match[1] != source_id or canonical == url:
-                raise NeedsOwner('address') from None
+            canonical = camra_url(url, error.location, source_id)
+            if canonical == url:
+                raise EvidenceHold('untrusted-camra-redirect') from None
         return canonical, self.fetch(canonical)
+
+    def fsa(self, source_id):
+        try:
+            source = load_strict(self.fetch(FSA_API + source_id, headers={'x-api-version': '2',
+                                                                          'Accept': 'application/json'}))
+        except EvidenceHold:
+            raise
+        except (ValueError, RecursionError) as error:
+            raise EvidenceHold('invalid-fsa-response') from error
+        if not isinstance(source, dict) or type(source.get('FHRSID')) is not int or str(source['FHRSID']) != source_id:
+            raise EvidenceHold('fsa-identity-mismatch')
+        if any(source.get(key) is not None and not isinstance(source[key], str) for key in
+               ('BusinessName', 'PostCode', 'AddressLine1', 'AddressLine2', 'AddressLine3', 'AddressLine4')):
+            raise EvidenceHold('invalid-fsa-address')
+        return source
+
+    def postcode_point(self, code):
+        try:
+            source = load_strict(self.fetch(POSTCODE_API + quote(code, safe=''), headers={'Accept': 'application/json'}))['result']
+            point = {'lat': source['latitude'], 'lng': source['longitude']}
+            if source.get('postcode') != code or not point_valid(point):
+                raise EvidenceHold('postcode-fallback-unverified')
+            return point
+        except EvidenceHold:
+            raise
+        except (TypeError, KeyError, ValueError, RecursionError) as error:
+            raise EvidenceHold('postcode-fallback-unverified') from error
+
+    def premises(self, url, source_id):
+        canonical, html = self.camra(url, source_id)
+        page = CamraPage()
+        try:
+            page.feed(html)
+            page.close()
+            source = parse_camra(html)
+            if not all(isinstance(source[key], str) for key in ('name', 'postcode', 'address', 'locality')):
+                raise ValueError('invalid structured address')
+        except (AttributeError, KeyError, TypeError, ValueError, RecursionError) as error:
+            raise EvidenceHold('invalid-camra-premises') from error
+        for advertised in page.canonicals:
+            camra_url(canonical, advertised, source_id)
+        return canonical, source, page
 
     def tiger_number(self, street):
         from pypdf import PdfReader
+        from pypdf.errors import PyPdfError
 
-        reader = PdfReader(io.BytesIO(self.fetch(TIGER_BUILDING, binary=True)))
-        for page_number, page in enumerate(reader.pages[23:26], start=24):
-            text = f' {words(page.extract_text())} '
-            if ' tiger bar ' in text and f' {street} cornmarket ' in text:
-                return f'{TIGER_BUILDING}#page={page_number}'
+        try:
+            reader = PdfReader(io.BytesIO(self.fetch(TIGER_BUILDING, binary=True)))
+            for page_number, page in enumerate(reader.pages[23:26], start=24):
+                text = f' {words(page.extract_text())} '
+                if ' tiger bar ' in text and f' {street} cornmarket ' in text:
+                    return f'{TIGER_BUILDING}#page={page_number}'
+        except PyPdfError as error:
+            raise EvidenceHold('invalid-tiger-address-source') from error
         return ''
 
     def postal(self, case, row, address):
-        detail, record = case['detail'], case['record']
-        urls = {detail.get('reference_source_url'), (record.get('reference') or {}).get('source_url'),
-                *((check or {}).get('url') for check in record.get('source_checks', {}).values()),
-                *(proposal.get('url') for proposal in (record.get('research') or {}).get('proposals', []))}
         accepted = []
-        for url in sorted(filter(None, urls)):
+        urls = sorted(url for url in case_urls(case, {}) if re.fullmatch(CAMRA, url) or re.fullmatch(FSA, url))
+        if len(urls) > 6:
+            raise EvidenceHold('too-many-postal-sources')
+        for url in urls:
             try:
                 if match := re.fullmatch(CAMRA, url):
-                    canonical, html = self.camra(url, match[1])
-                    source = parse_camra(html)
+                    canonical, source, _ = self.premises(url, match[1])
                     name = re.split(r',| - ', source['name'], maxsplit=1)[0]
                     current = f"{source['address']}, {source['locality']} {source['postcode']}"
                     if norm(name) == norm(row['pub_name']) and same_address(address, current):
                         accepted.append((canonical, current, ''))
                 elif match := re.fullmatch(FSA, url):
-                    source = json.loads(self.fetch('https://api.ratings.food.gov.uk/Establishments/' + match[1],
-                                                   headers={'x-api-version': '2', 'Accept': 'application/json'}))
+                    source = self.fsa(match[1])
                     current = ', '.join(source.get(key) or '' for key in
                                         ('AddressLine1', 'AddressLine2', 'AddressLine3', 'AddressLine4', 'PostCode'))
-                    if (str(source.get('FHRSID')) == match[1] and norm(source.get('BusinessName', '')) == norm(row['pub_name'])
+                    if (norm(source.get('BusinessName') or '') == norm(row['pub_name'])
                             and same_address(address, current)):
                         accepted.append((url, current, ''))
-            except urllib.error.HTTPError as error:
-                if error.code != 404:
+            except ProviderHTTP as error:
+                if error.status != 404:
                     raise
         if row['venue_id'] == TIGER[0]:
             blocks = AddressBlocks()
@@ -139,70 +340,70 @@ class Evidence:
                 if len(matching) == 1 and (building := self.tiger_number('4 lock up yard')):
                     accepted.append((TIGER[1], matching.pop(), building))
         if not accepted:
-            raise NeedsOwner('address')
+            raise EvidenceHold('postal-address-unverified')
         return accepted[0]
 
-    def google(self, row, address, entry):
-        if not self.google_key:
-            raise RuntimeError('The Google Places API credential is not configured')
-        name = row['pub_name'].removesuffix(' (PMC)')
-        trusted = entry.get('google_listing') or {}
-        fields = 'id,displayName,formattedAddress,location,googleMapsUri,businessStatus'
-        headers = {'X-Goog-Api-Key': self.google_key, 'Content-Type': 'application/json'}
-        if re.fullmatch(r'[a-zA-Z0-9_-]{10,256}', trusted.get('place_id', '')):
-            url = 'https://places.googleapis.com/v1/places/' + trusted['place_id']
-            places = [json.loads(self.fetch(url, headers={**headers, 'X-Goog-FieldMask': fields}))]
-        else:
-            places = json.loads(self.fetch('https://places.googleapis.com/v1/places:searchText',
-                                           body={'textQuery': f'{name}, {address}', 'regionCode': 'GB', 'languageCode': 'en'},
-                                           headers={**headers, 'X-Goog-FieldMask': ','.join('places.' + f for f in fields.split(','))})).get('places', [])
-        matches = []
-        for place in places:
-            label = place.get('displayName', {}).get('text', '')
-            full = place.get('formattedAddress', '')
-            point = {'lat': place.get('location', {}).get('latitude'), 'lng': place.get('location', {}).get('longitude')}
-            place_id = place.get('id', '')
-            uri = urlsplit(place.get('googleMapsUri', ''))
-            cid = parse_qs(uri.query).get('cid', [])
-            expected = re.fullmatch(r'https://www\.google\.com/maps\?cid=([1-9][0-9]{0,19})', trusted.get('maps_url', ''))
-            names = {norm(name)}
-            if trusted.get('matched_name'):
-                names.add(norm(trusted['matched_name']))
-            if (norm(label) not in names or not re.fullmatch(r'[a-zA-Z0-9_-]{10,256}', place_id)
-                    or not pc_in(full) or not (same_address(address, full) if pc_in(address) else False)
-                    or not point_valid(point) or uri.scheme != 'https'
-                    or uri.netloc not in ('maps.google.com', 'www.google.com') or (expected and cid != [expected[1]])):
-                continue
-            matches.append(dict(point, name=label, address=full, place_id=place_id,
-                                url=(f"https://www.google.com/maps/place/{quote(label, safe='')}/"
-                                     f"@{point['lat']:.8f},{point['lng']:.8f},17z/data=!1s{place_id}!3d{point['lat']:.8f}!4d{point['lng']:.8f}"),
-                                provider_url=place['googleMapsUri'], status=place.get('businessStatus')))
-        if len(matches) != 1:
-            raise NeedsOwner('marker')
-        return matches[0]
-
-    def trading(self, old, row, entry, scope):
-        # This narrow path handles explicit closure / reopening facts. Other kinds of
-        # notice evidence continue through the existing dedicated structured review.
-        pin = entry.get('verified_pin') or {}
-        address = next((item['reference_address'] if pc_in(item['reference_address']) else
-                        f"{item['reference_address']}, {row['postcode']}" for item in pin.get('evidence', [])
-                        if item.get('reference_address') and (pc_in(item['reference_address']) or
-                            item.get('reference_postcode')) == row['postcode']), '')
-        if not address:
-            raise NeedsOwner('trading')
+    def pin(self, case, row, entry, scope):
+        if scope['pin_source'] == 'google':
+            raise EvidenceHold('exact-google-marker-unverified')
+        urls = case_urls(case, entry)
+        camra_id, url = source_route(urls, CAMRA)
+        fsa_id, fsa_url = source_route(urls, FSA)
+        canonical, source, _ = self.premises(url, camra_id)
+        record = self.fsa(fsa_id)
+        code, address = scope['postcode'], scope['address']
+        lines = [record.get(key) for key in ('AddressLine1', 'AddressLine2', 'AddressLine3', 'AddressLine4')]
+        geo = record.get('geocode')
         try:
-            place = self.google(row, address, entry)
-        except NeedsOwner:
-            raise NeedsOwner('trading') from None
+            fsa_point = {'lat': float(geo['latitude']), 'lng': float(geo['longitude'])}
+            if any(isinstance(geo[key], bool) for key in ('latitude', 'longitude')):
+                raise ValueError('invalid FSA coordinate')
+        except (TypeError, ValueError, KeyError) as error:
+            raise EvidenceHold('fsa-premises-coordinate-missing') from error
+        point = {key: source[key] for key in ('lat', 'lng')}
+        name = record.get('BusinessName')
+        if (not isinstance(name, str) or norm(name) != norm(row['pub_name'])
+                or camra_name(source) != norm(row['pub_name']) or not exact_street(address, source, code, lines)
+                or not isinstance(record.get('PostCode'), str) or pc_in(record['PostCode']) != code
+                or not any(isinstance(line, str) and words(line) == words(source['address']) for line in lines)):
+            raise EvidenceHold('premises-name-or-address-mismatch')
+        if (point != scope['point'] or not point_valid(fsa_point) or distance_metres(point, fsa_point) > 25):
+            raise EvidenceHold('premises-point-not-corroborated')
+        for proposal in (case.get('record', {}).get('research') or {}).get('proposals', []):
+            match = re.fullmatch(CAMRA, proposal.get('url') or '')
+            if (match and match[1] == camra_id
+                    and (not point_valid(proposal) or distance_metres(point, proposal) > 25
+                         or words(proposal.get('address') or '') != words(source['address'])
+                         or pc_in(proposal.get('postcode') or '') != code)):
+                raise EvidenceHold('current-case-premises-snapshot-changed')
+        return dict(point=point, camra=source, camra_url=canonical, camra_id=camra_id,
+                    fsa_point=fsa_point, fsa_name=name, fsa_url=fsa_url, fsa_id=fsa_id)
+
+    def trading(self, old, row, entry, scope, today):
+        old_closure = NOTICE_CLOSURE.fullmatch(old['text'])
         action = scope['action']
-        statuses = {'temporarily closed': 'CLOSED_TEMPORARILY', 'permanently closed': 'CLOSED_PERMANENTLY'}
-        if action == 'trading-amend':
-            if place['status'] == statuses[scope['status']]:
-                return place['provider_url'], f"Google Maps lists the premises as {scope['status']}. Check before travelling."
-        elif closure := re.fullmatch(r'(?:The (?:pub|venue) is |Google Maps lists the premises as )(temporarily closed|permanently closed)\. Check before travelling\.', old['text']):
-            if action == 'trading-keep' and place['status'] == statuses[closure[1]]:
-                return place['provider_url'], old['text']
-            if action == 'trading-withdraw' and place['status'] == 'OPERATIONAL':
-                return place['provider_url'], ''
-        raise NeedsOwner('trading')
+        if action in ('trading-withdraw', 'trading-keep') and not old_closure:
+            raise EvidenceHold('notice-is-not-a-simple-closure')
+        urls = case_urls({}, entry) | {old['source_url']}
+        source_id, url = source_route(urls, CAMRA)
+        canonical, source, page = self.premises(url, source_id)
+        code = row['postcode']
+        addresses = {item['reference_address'] for item in active_evidence(entry.get('verified_pin'))
+                     if item.get('reference_address') and (pc_in(item['reference_address'])
+                         or item.get('reference_postcode')) == code}
+        reviewed = entry.get('reviewed_postal_address') or {}
+        if reviewed.get('postcode') == code and reviewed.get('street'):
+            addresses.add(reviewed['street'])
+        if (camra_name(source) != norm(row['pub_name']) or not addresses
+                or not all(exact_street(address if pc_in(address) else f'{address}, {code}', source, code)
+                           for address in addresses)):
+            raise EvidenceHold('trading-premises-name-or-address-mismatch')
+        status, since = camra_status(page, today)
+        if action == 'trading-withdraw':
+            if status != 'reopened' or since <= date.fromisoformat(old['published_at']):
+                raise EvidenceHold('reopening-does-not-postdate-notice')
+            return canonical, '', since.isoformat()
+        expected = scope['status'] if action == 'trading-amend' else old_closure[1].lower()
+        if status != expected:
+            raise EvidenceHold('trading-status-disagrees-with-reply')
+        return canonical, f'CAMRA reports the premises as {status} (since {since}). Check before travelling.', since.isoformat()

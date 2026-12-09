@@ -233,9 +233,9 @@ permissions, then reads back its repository inventory before use. The token
 stays in the adapter's memory. The model subprocess uses its own installed
 Hermes sign-in and receives the reply, case type and current postcode.
 
-Set `BASS_HERMES_ACTOR_ID` to the diagnostic's `github_actor_id` and
-`BASS_GOOGLE_PLACES_KEY` to the Actions-only Places API (New) secret. Retain the
-existing SMTP settings and recipient.
+Set `BASS_HERMES_ACTOR_ID` to the diagnostic's `github_actor_id`. The public
+evidence reads use keyless endpoints. Retain the existing SMTP settings and
+recipient.
 
 Install from the full reviewed commit SHA after it is available locally, then
 create the script-only native job once. For a later revision rerun the
@@ -247,12 +247,43 @@ python -B install_hermes_owner_decisions.py --revision $reviewedSha --hermes-hom
 hermes cron create '20 6 * * *' --name 'BassBeerMap owner decisions' --no-agent --script bass_owner_decisions_daily.py --interpreter $hermesPython --deliver local
 ```
 
-Automatic coordinate publication covers a named Google marker with a matching
-full address from current, case-bound postal evidence. A postcode-only
-decision must preserve the displayed point and precision. Named closure,
-reopening and renewal of a simple closure notice use the corresponding Places
-business status. More complex trading facts, unverified address sources and
-physical relocations of already verified pins stay with the dedicated review.
+For a source-neutral pin decision on an unverified location, give the full
+street address and postcode on one line and explicitly approve the latitude
+and longitude on the next, for example `Use the map pin at 52.123456, -2.123456`.
+The case must already identify a CAMRA premises page and an FSA establishment.
+GitHub re-fetches both by ID and checks the name, street and postcode. The
+approved point must equal CAMRA's premises coordinate, be within 25 metres of
+the FSA establishment point, and be distinct from the postcode fallback. The
+result carries premises reference precision. A reply specifying Google Maps
+requires proof of that exact marker and is held by this publisher. Historical
+Google publication receipts still resolve against the exact recorded effects.
+
+Address and postcode decisions must preserve the displayed point and
+precision. Sources come from the bound case or committed venue evidence.
+Postcodes.io supplies a fallback coordinate when the approved postcode lacks
+one in the release. The publisher uses that coordinate only as a fallback.
+
+For simple closure notices, GitHub can corroborate an amend, retain or withdraw
+decision from the venue's committed CAMRA identity and street address. It
+requires a dated closure or explicit dated reopening and a CAMRA page update
+within 60 days. A withdrawal needs a reopening later than the notice's
+publication date. Opening hours and expected reopening dates do not establish
+that a venue has reopened. Complex trading facts and relocations of already
+verified pins use dedicated review. Missing owner authority can prompt a
+question. Missing, conflicting or unavailable independent evidence holds that
+case for review or a later retry. The protected promotion rechecks the
+original reply and re-fetches the evidence before publishing.
+
+These read-only probes exercise the public adapters. They need neither GitHub
+access nor a provider credential.
+
+```shell
+python -B -c "from venue_owner_evidence import Evidence; e=Evidence(); print(e.premises('https://camra.org.uk/pubs/three-crowns-willenhall-119695','119695')[:2]); print(e.fsa('863929')['BusinessName'])"
+python -B -c "from datetime import date; from venue_owner_evidence import Evidence, camra_status; _, _, page = Evidence().premises('https://camra.org.uk/pubs/boot-freston-183172','183172'); print(camra_status(page, date(2026,12,9)))"
+```
+
+The second probe uses the date of the December 2026 reopening check. A later
+edit to the source can make that historical probe hold.
 The GitHub API exposes App attribution and the original comment timestamps.
 Legacy receipts posted through the owner account are recognized by their
 receipt format. An unmarked automated comment posted through the same account

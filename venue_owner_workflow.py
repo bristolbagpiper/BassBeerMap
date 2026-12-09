@@ -13,7 +13,7 @@ from directory_release import read_json
 from promote_checked_commit import git, promote
 from request_pages_release import DIRECTORY_PATHS, PagesReleaseError, _git_bytes, publish_and_verify
 from send_trading_notice_email import deliver
-from venue_owner_evidence import Evidence, NeedsOwner
+from venue_owner_evidence import Evidence, EvidenceHold, NeedsOwner
 from venue_owner_intent import (BINDING, OWNER_ID, QUESTIONS, RECEIPT, REPOSITORY, body_hash, bot, bound_case,
                                check_payload, digest, identity, latest_owner, load_strict, original, owner_scope,
                                provenance, receipt_key, receipts, typed_intent)
@@ -248,6 +248,9 @@ class Workflow:
         except NeedsOwner as error:
             self.mail(context, error.question)
             return 'awaiting-owner'
+        except EvidenceHold as error:
+            print(f'Owner case #{number} awaits independent evidence ({error}).')
+            return 'awaiting-evidence'
         return 'promoted'
 
 
@@ -338,7 +341,7 @@ def main(env=os.environ):
                 or str(event.get('sender', {}).get('id')) != actor or str(env.get('GITHUB_ACTOR_ID')) != actor
                 or event.get('repository', {}).get('full_name') != REPOSITORY or len(raw) > 1000):
             raise ValueError('Rejecting dispatch outside the provisioned deterministic adapter')
-        result = workflow.consume(load_strict(raw), Evidence(env.get('BASS_GOOGLE_PLACES_KEY', '')),
+        result = workflow.consume(load_strict(raw), Evidence(),
                                   lambda *values: production_publish(workflow, env, *values))
         print(result)
     elif env['GITHUB_EVENT_NAME'] == 'issue_comment' and event.get('repository', {}).get('full_name') == REPOSITORY:

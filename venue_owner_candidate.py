@@ -3,19 +3,17 @@ import hashlib
 import shutil
 from pathlib import Path
 
-from approve_location import approve, validate_google_place
 from convert_pdf_to_csv import PdfReader, parse_pdf_rows
-from directory_release import (FIELDS, RELEASE_FILES, read_json, read_rows, reconcile, validate_pdf_listings,
+from directory_release import (FIELDS, RELEASE_FILES, distance_metres, read_json, read_rows, reconcile, validate_pdf_listings,
                                validate_release, venue_key, write_json, write_release)
-from ingest_directory import postcode_coordinates
 from trading_notice_candidate import stage as stage_trading
-from venue_owner_evidence import NeedsOwner
+from venue_owner_evidence import EvidenceHold, NeedsOwner
 
 
 EXTRAS = ('venue-coordinate-overrides.json', 'audit/manual-place-checks.csv', 'ingestion-decisions.json',
           'trading-notices.json', 'postcode-overrides.json')
 PDF = 'latest-bass-directory.pdf'
-MUTABLE = set(RELEASE_FILES) - {PDF, 'directory-meta.json'} | set(EXTRAS[:4])
+MUTABLE = set(RELEASE_FILES) - {PDF, 'directory-meta.json'} | {'ingestion-decisions.json', 'trading-notices.json'}
 
 
 def assert_only(mapping, previous, allowed, label):
@@ -23,7 +21,7 @@ def assert_only(mapping, previous, allowed, label):
         raise ValueError(f'The candidate changes another {label}')
 
 
-def stage_postcode(root, baseline, case, row, scope, postal, reply, owner, today, lookup=postcode_coordinates):
+def stage_postcode(root, baseline, case, row, scope, postal, reply, owner, today, lookup):
     identifier = row['venue_id']
     target = scope['postcode']
     decisions = read_json(root / 'ingestion-decisions.json')
@@ -45,7 +43,7 @@ def stage_postcode(root, baseline, case, row, scope, postal, reply, owner, today
         hold = decisions.get('pdf_postcode_holds', {}).get(incoming_key)
         if (not hold or hold['observation']['postcode'] != target or hold['previous_key'] != key
                 or details_row(raw, incoming_key) != hold['observation'] or incoming_key in decisions.get('identity_aliases', {})):
-            raise NeedsOwner('address')
+            raise EvidenceHold('current-pdf-postcode-hold-mismatch')
         del decisions['pdf_postcode_holds'][incoming_key]
         decisions.setdefault('identity_aliases', {})[incoming_key] = dict(review, previous_key=key,
             reference_postcode=target, competing_sources=[{'postcode': hold['reference_postcode'],
@@ -53,7 +51,7 @@ def stage_postcode(root, baseline, case, row, scope, postal, reply, owner, today
     else:
         observation = details_row(raw, key)
         if not observation or key in decisions.get('pdf_postcode_corrections', {}):
-            raise NeedsOwner('address')
+            raise EvidenceHold('current-pdf-postcode-correction-mismatch')
         decisions.setdefault('pdf_postcode_corrections', {})[key] = dict(review, pdf_sha256=pdf_hash,
             observation=observation, venue_id=identifier, postcode=target)
     projected, updated, report = reconcile(raw, registry, decisions, rows, pdf_sha256=pdf_hash)
@@ -77,10 +75,7 @@ def stage_postcode(root, baseline, case, row, scope, postal, reply, owner, today
                                          'source_url': old_evidence['url']}
     coordinates = read_json(root / 'pub-coordinates.json')['coordinates']
     if target not in coordinates:
-        found = lookup([target_row], coordinates)
-        if target not in found:
-            raise NeedsOwner('address')
-        coordinates[target] = found[target]
+        coordinates[target] = lookup(target)
     coordinates = {code: point for code, point in coordinates.items() if code in {item['postcode'] for item in projected}}
     write_json(root / 'ingestion-decisions.json', decisions)
     write_release(root, projected, updated, read_json(root / 'directory-meta.json'), coordinates, source_root=baseline)
@@ -92,7 +87,41 @@ def details_row(rows, key):
     return matches[0] if len(matches) == 1 else None
 
 
-def stage(root, target, tag, case, row, scope, evidence, reply, owner, today, *, lookup=postcode_coordinates):
+def stage_pin(target, root, row, pin, reply, owner, today):
+    identifier, key = row['venue_id'], venue_key(row)
+    registry = read_json(target / 'venue-registry.json')
+    entry = registry['venues'][identifier]
+    postcodes = read_json(target / 'pub-coordinates.json')['coordinates']
+    centre = postcodes[row['postcode']]
+    point = pin['point']
+    if (not 2 < distance_metres(centre, point) <= 6000
+            or distance_metres(centre, pin['fsa_point']) <= 2):
+        raise EvidenceHold('pin-does-not-establish-premises-precision')
+    overrides = read_json(target / 'venue-coordinate-overrides.json')['venues']
+    original = read_json(root / 'venue-registry.json')['venues'][identifier]
+    if key in overrides or original['current_key'] in overrides:
+        raise EvidenceHold('existing-manual-pin-override')
+    review = dict(review_url=reply['html_url'], reviewed_by=owner, checked_at=today.isoformat())
+    camra = pin['camra']
+    previous = entry.get('verified_pin')
+    entry['verified_pin'] = dict(point, source='owner-reviewed-camra', evidence=[
+        dict(review, source='camra', url=pin['camra_url'], provider_premises_id=pin['camra_id'],
+             match='owner_approved_point_matches_named_camra_premises', reference_coordinate=point,
+             reference_name=camra['name'], reference_address=camra['address'], reference_locality=camra['locality'],
+             reference_postcode=row['postcode']),
+        dict(review, source='food-standards-agency', url=pin['fsa_url'], provider_premises_id=pin['fsa_id'],
+             match='same_named_street_address_and_nearby_premises_point', reference_coordinate=pin['fsa_point'],
+             reference_name=pin['fsa_name'], reference_address=camra['address'], reference_postcode=row['postcode']),
+    ])
+    # The providers identify a premises point. The release builder gives it
+    # reference precision unless there is separate reviewed building evidence.
+    entry.setdefault('location_approvals', []).append(dict(review, comment_id=reply['id'],
+        source_url=pin['camra_url'], previous_pin=previous, approved_point=point, venue_key=key))
+    write_release(target, read_rows(target / 'pubs.csv'), registry, read_json(target / 'directory-meta.json'),
+                  postcodes, source_root=root)
+
+
+def stage(root, target, tag, case, row, scope, evidence, reply, owner, today):
     identifier = row['venue_id']
     for path in (*RELEASE_FILES, *EXTRAS):
         destination = target / path
@@ -107,40 +136,26 @@ def stage(root, target, tag, case, row, scope, evidence, reply, owner, today, *,
         old = tag[2]['notice']
         if 'review_by' in scope and scope['review_by'] <= today.isoformat():
             raise NeedsOwner('trading')
-        source_url, wording = evidence.trading(old, row, entry, scope)
-        expected = None if action == 'trading-withdraw' else dict(old, text=wording, source='Google Maps',
+        source_url, wording, evidence_date = evidence.trading(old, row, entry, scope, today)
+        expected = None if action == 'trading-withdraw' else dict(old, text=wording, source='CAMRA',
             source_url=source_url, published_at=today.isoformat(), review_by=scope['review_by'])
         stage_trading(target, [{'old': old, 'expected': expected}], today)
-        effect = {'notice': expected}
+        effect = {'notice': expected, 'source_url': source_url, 'evidence_date': evidence_date}
     else:
-        postal = evidence.postal(case, row, scope['address'])
-        corrected = scope['postcode'] != row['postcode']
-        google = evidence.google(row, scope['address'], entry) if action == 'pin' else None
-        if corrected:
-            row = stage_postcode(target, root, case, row, scope, postal, reply, owner, today, lookup=lookup)
+        pin = None
         if action == 'pin':
             if not case['can_place']:
-                raise NeedsOwner('marker')
-            command = dict(kind='google', venue_id=identifier, lat=google['lat'], lng=google['lng'],
-                           url=google['url'], reference_name=google['name'], reference_address=google['address'])
-            centre = read_json(target / 'pub-coordinates.json')['coordinates'][row['postcode']]
-            try:
-                validate_google_place(command, row, centre)
-            except ValueError as error:
-                raise NeedsOwner('marker') from error
-            intermediate = target / 'approved'
-            approve(target, intermediate, [command], reply, owner)
-            approved = read_json(intermediate / 'venue-registry.json')
-            venue = approved['venues'][identifier]
-            venue['google_listing'] = {key: row[key] for key in ('pub_name', 'place_name', 'postcode')} | {
-                'place_id': google['place_id'], 'checked_at': today.isoformat()}
-            venue['verified_pin']['evidence'][0].update(provider_place_id=google['place_id'],
-                provider_url=google['provider_url'], corroborating_address_url=postal[0], corroborating_address=postal[1])
-            write_release(intermediate, read_rows(intermediate / 'pubs.csv'), approved,
-                          read_json(intermediate / 'directory-meta.json'),
-                          read_json(intermediate / 'pub-coordinates.json')['coordinates'], source_root=root)
-            for path in (*RELEASE_FILES, *EXTRAS[:2]):
-                shutil.copyfile(intermediate / path, target / path)
+                raise EvidenceHold('verified-pin-requires-dedicated-review')
+            pin = evidence.pin(case, row, entry, scope)
+            postal = (pin['camra_url'], pin['camra']['address'], pin['fsa_url'])
+        else:
+            postal = evidence.postal(case, row, scope['address'])
+        corrected = scope['postcode'] != row['postcode']
+        if corrected:
+            row = stage_postcode(target, root, case, row, scope, postal, reply, owner, today,
+                                 evidence.postcode_point)
+        if pin:
+            stage_pin(target, root, row, pin, reply, owner, today)
         else:
             updated = read_json(target / 'venue-registry.json')
             updated['venues'][identifier]['reviewed_postal_address'] = {
@@ -153,12 +168,12 @@ def stage(root, target, tag, case, row, scope, evidence, reply, owner, today, *,
                           read_json(target / 'pub-coordinates.json')['coordinates'], source_root=root)
         point = read_json(target / 'directory-release.json')['locations'][identifier]
         coords = {key: point[key] for key in ('lat', 'lng', 'precision')}
-        if google:
-            if coords != {'lat': google['lat'], 'lng': google['lng'], 'precision': 'venue'}:
-                raise ValueError('The candidate does not show the exact verified named pin')
+        if pin:
+            if coords != dict(pin['point'], precision='venue'):
+                raise ValueError('The candidate does not show the exact approved premises point')
         elif coords != {key: previous_point[key] for key in coords}:
             raise NeedsOwner('postcode-pin')
-        if not google and point['directions_address']['street'] != scope['address']:
+        if not pin and point['directions_address']['street'] != scope['address']:
             raise ValueError('The candidate does not show the approved street address')
         effect = {'postcode': row['postcode'], 'point': coords}
     verify_candidate(root, target, tag, action, identifier)
@@ -183,14 +198,14 @@ def verify_candidate(root, target, tag, action, identifier):
         for path, field in (('venue-registry.json', 'venues'), ('location-review.json', 'records')):
             before, after = (read_json(base / path)[field] for base in (root, target))
             assert_only(after, before, {identifier}, path)
+        old_row, new_row = old_rows[identifier], new_rows[identifier]
+        for path, field, allowed_keys in (
+                ('venue-coordinates.json', 'venues', {venue_key(old_row), venue_key(new_row)}),
+                ('pub-coordinates.json', 'coordinates',
+                 {old_row['postcode'], new_row['postcode']} if old_row['postcode'] != new_row['postcode'] else set())):
+            old_values, new_values = (read_json(base / path)[field] for base in (root, target))
+            assert_only(new_values, old_values, allowed_keys, path)
         if action in ('address', 'postcode'):
-            if changes & set(EXTRAS[:2]):
-                raise ValueError('An address decision cannot change stored pin overrides or manual audit')
-            for path, field in (('venue-coordinates.json', 'venues'), ('pub-coordinates.json', 'coordinates')):
-                old_values, new_values = (read_json(base / path)[field] for base in (root, target))
-                allowed_keys = ({venue_key(old_rows[identifier]), venue_key(new_rows[identifier])} if field == 'venues'
-                                else {old_rows[identifier]['postcode'], new_rows[identifier]['postcode']})
-                assert_only(new_values, old_values, allowed_keys, path)
             previous_pin, updated_pin = ((read_json(base / 'venue-registry.json')['venues'][identifier].get('verified_pin') or {})
                                          for base in (root, target))
             assert_only(updated_pin, previous_pin, {'metadata_issue'}, 'saved pin field')

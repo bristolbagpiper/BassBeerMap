@@ -18,10 +18,10 @@ from hermes_owner_decisions import collect, run
 from hermes_owner_interpreter import BASE_URL, MODEL, InterpreterFailure, interpret
 from tests.test_venue_review_cases import CARDIGAN, ROOT, THREE_CROWNS, TIGER, Transports
 from venue_owner_candidate import EXTRAS, stage
-from venue_owner_evidence import Evidence, TIGER as TIGER_SOURCE, TIGER_BUILDING
+from venue_owner_evidence import Evidence, EvidenceHold, TIGER as TIGER_SOURCE, TIGER_BUILDING
 from venue_owner_intent import OWNER_ID, REPOSITORY, body_hash, identity, owner_scope, provenance
 from venue_owner_transport import BassGitHub
-from venue_owner_workflow import Workflow
+from venue_owner_workflow import Workflow, production_publish
 from venue_review_cases import BOT, case_marker, load_cases, sync_cases
 
 
@@ -36,20 +36,32 @@ DECISION = {
 }
 POINTS = {27: (52.5858706, -2.056515), 28: (52.0873919, -4.6543211)}
 POSTAL_COORDS = {'WV13 1RT': {'lat': 52.5863, 'lng': -2.0568}, 'DE1 2DG': {'lat': 52.9225, 'lng': -1.4765}}
+THREE_CAMRA = 'https://camra.org.uk/pubs/three-crowns-willenhall-119695'
+THREE_FSA = 'https://ratings.food.gov.uk/business/123456'
+NEUTRAL_PIN = '72-73 Stafford St, Willenhall WV13 1RT\nUse the map pin at 52.5858706, -2.056515.'
 
 
-def camra(name, street, locality, code):
+def camra(name, street, locality, code, *, point=POINTS[27], extra=''):
     return '<script type="application/ld+json">' + json.dumps({'@type': 'BarOrPub', 'name': name,
-        'geo': {'latitude': 52.58, 'longitude': -2.05},
-        'address': {'streetAddress': street, 'addressLocality': locality, 'postalCode': code}}) + '</script>'
+        'geo': {'latitude': point[0], 'longitude': point[1]},
+        'address': {'streetAddress': street, 'addressLocality': locality, 'postalCode': code}}) + '</script>' + extra
+
+
+def three_fsa(**overrides):
+    return {'FHRSID': 123456, 'BusinessName': 'The Three Crowns', 'AddressLine1': '72-73 Stafford Street',
+            'AddressLine2': 'Willenhall', 'PostCode': 'WV13 1RT',
+            'geocode': {'latitude': '52.585850', 'longitude': '-2.056500'}, **overrides}
 
 
 def mock_provider(request, timeout):
     url = request.full_url
+    assert request.get_method() == 'GET' and request.data is None
+    assert request.get_header('Cache-control') == 'no-cache, max-age=0'
     if url == 'https://camra.org.uk/pubs/119695':
         raise HTTPError(url, 301, 'Moved', {'Location': '/pubs/three-crowns-willenhall-119695'}, None)
-    if url == 'https://camra.org.uk/pubs/three-crowns-willenhall-119695':
-        body = camra('Three Crowns, Willenhall', '72-73 Stafford Street', 'Willenhall', 'WV13 1RT')
+    if url == THREE_CAMRA:
+        body = camra('Three Crowns, Willenhall', '72-73 Stafford Street', 'Willenhall', 'WV13 1RT',
+                     extra=f'<link rel="canonical" href="{THREE_CAMRA}">')
     elif url == 'https://camra.org.uk/pubs/143461':
         body = camra('Tiger', '4 Lock Up Yard', 'Derby', 'DE1 2DQ')
     elif url == TIGER_SOURCE[1]:
@@ -75,17 +87,14 @@ def mock_provider(request, timeout):
     elif url == 'https://api.ratings.food.gov.uk/Establishments/863929':
         body = json.dumps({'FHRSID': 863929, 'BusinessName': 'Cardigan Bowls Club',
                            'AddressLine1': 'Gwbert Road', 'AddressLine2': 'New Town, Cardigan', 'PostCode': 'SA43 1PH'})
-    elif url == 'https://places.googleapis.com/v1/places:searchText':
-        assert request.headers['X-goog-api-key'] == 'fixture-key'
-        query = json.loads(request.data)['textQuery']
-        if 'Cardigan' in query:
-            number, name, address, cid = 28, 'Cardigan Bowls Club', 'Gwbert Road, New Town, Cardigan SA43 1PH', '4439654293868520770'
-        else:
-            number, name, address, cid = 27, 'The Three Crowns', '72-73 Stafford Street, Willenhall WV13 1RT', '16917013948016149685'
-        lat, lng = POINTS[number]
-        body = json.dumps({'places': [{'displayName': {'text': name}, 'formattedAddress': address,
-            'location': {'latitude': lat, 'longitude': lng}, 'id': f'ChIJfixtureplace{number}',
-            'googleMapsUri': f'https://maps.google.com/?cid={cid}', 'businessStatus': 'OPERATIONAL'}]})
+    elif url == 'https://api.ratings.food.gov.uk/Establishments/123456':
+        assert request.get_header('X-api-version') == '2'
+        body = json.dumps(three_fsa())
+    elif url.startswith('https://api.postcodes.io/postcodes/'):
+        from urllib.parse import unquote
+        code = unquote(url.rsplit('/', 1)[1])
+        point = POSTAL_COORDS[code]
+        body = json.dumps({'result': {'postcode': code, 'latitude': point['lat'], 'longitude': point['lng']}})
     else:
         raise AssertionError(f'Unexpected provider attempt {url}')
     return io.BytesIO(body.encode())
@@ -168,6 +177,8 @@ class VenueWorkerTests(unittest.TestCase):
         self.root = Path(temp.name)
         fixture = read_json(ROOT / 'tests/fixtures/venue-review-cases.json')
         registry = {key: fixture[key] for key in ('venues', 'pdf_postcode_holds')}
+        registry['venues'][THREE_CROWNS[1]]['verification_attempt'].setdefault('sources', {})['fsa'] = {
+            'url': THREE_FSA, 'status': 'evidence_found'}
         self.registry = registry
         rows = [dict(entry['listing'], venue_id=identifier) for identifier, entry in registry['venues'].items()]
         self.fixture_source = [next(iter(registry['pdf_postcode_holds'].values()))['approval']['observation'].copy()
@@ -216,7 +227,8 @@ class VenueWorkerTests(unittest.TestCase):
         self.assertIn('owner_reply', prompt)
         return dict(payload, intent=decision or DECISION[number][1])
 
-    def test_plain_replies_stage_three_exact_effects(self):
+    def test_neutral_pin_and_postcode_stage_exact_scoped_effects(self):
+        self.comment(27, 307, NEUTRAL_PIN)
         def project(_reader, highlighted):
             return self.fixture_source
 
@@ -226,19 +238,19 @@ class VenueWorkerTests(unittest.TestCase):
             actual = (effect['point']['lat'], effect['point']['lng'])
             self.assertEqual(actual, POINTS[number] if number != 29 else (baseline['lat'], baseline['lng']))
             self.assertEqual((target / 'latest-bass-directory.pdf').read_bytes(), (self.root / 'latest-bass-directory.pdf').read_bytes())
+            entry = read_json(target / 'venue-registry.json')['venues'][tag[1]]
+            if number == 27:
+                self.assertEqual([item['url'] for item in entry['verified_pin']['evidence']], [THREE_CAMRA, THREE_FSA])
+                self.assertNotIn('google_listing', entry)
+                self.assertEqual(read_json(target / 'directory-release.json')['locations'][tag[1]]['premises_precision'], 'reference')
+            for filename in ('audit/manual-place-checks.csv', 'venue-coordinate-overrides.json', 'trading-notices.json'):
+                self.assertEqual((target / filename).read_bytes(), (self.root / filename).read_bytes())
 
-        def lookup(rows, existing):
-            return {rows[0]['postcode']: POSTAL_COORDS[rows[0]['postcode']]}
-
-        def stage_with_fixture_lookups(*args):
-            return stage(*args, lookup=lookup)
-
-        evidence = Evidence('fixture-key', mock_provider)
+        evidence = Evidence(mock_provider)
         with patch('venue_owner_candidate.PdfReader'), patch('convert_pdf_to_csv.PdfReader'), \
              patch('venue_owner_candidate.parse_pdf_rows', side_effect=project), \
-             patch('convert_pdf_to_csv.parse_pdf_rows', side_effect=project), \
-             patch('venue_owner_candidate.stage', side_effect=stage_with_fixture_lookups):
-            for number in DECISION:
+             patch('convert_pdf_to_csv.parse_pdf_rows', side_effect=project):
+            for number in (27, 29):
                 with self.subTest(number=number):
                     self.assertEqual(self.work.consume(self.payload(number), evidence, apply), 'promoted')
         self.assertFalse(self.mail)
@@ -269,25 +281,111 @@ class VenueWorkerTests(unittest.TestCase):
         self.assertEqual(self.api.payloads[0]['hash'], body_hash(DECISION[27][0]))
         self.assertNotIn(DECISION[27][0], json.dumps(self.api.payloads))
 
-    def test_provider_disagreement_needs_owner_and_owner_links_are_never_requested(self):
+    def test_google_specific_approval_holds_even_with_stray_key_and_owner_links_are_never_requested(self):
         payload = self.payload(28)
-        self.assertEqual(self.work.consume(payload, Evidence('fixture-key', lambda *_args, **_kw: io.BytesIO(b'{}')),
-                                          lambda *_: self.fail('Unexpected candidate')), 'awaiting-owner')
-        self.assertEqual(len(self.mail), 1)
+        evidence = Evidence(lambda *_args, **_kw: self.fail('Unexpected provider request'))
+        with patch.dict(os.environ, {'BASS_GOOGLE_PLACES_KEY': 'stray-key', 'GOOGLE_PLACES_ENABLED': 'true',
+                                     'GOOGLE_PLACES_API_KEY': 'stray-key'}):
+            self.assertEqual(self.work.consume(payload, evidence, lambda *_: self.fail('Unexpected candidate')),
+                             'awaiting-evidence')
+        self.assertFalse(self.mail)
         self.comment(28, 302, 'Correct the postcode to NE1 1AA. See https://127.0.0.1/internal')
-        self.assertEqual(self.work.consume(self.payload(28, {'action': 'clarify'}),
-                                          Evidence('key', lambda *_: self.fail('Unexpected network request')), None), 'awaiting-owner')
+        self.assertEqual(self.work.consume(self.payload(28, {'action': 'clarify'}), evidence, None), 'awaiting-owner')
+        self.assertEqual(len(self.mail), 1)
 
     def test_camra_redirect_is_limited_to_the_identical_venue_id_and_host(self):
         asked = []
 
-        def redirect(request, timeout):
-            asked.append(request.full_url)
-            raise HTTPError(request.full_url, 302, 'Moved', {'Location': 'https://127.0.0.1/pubs/119695'}, None)
-
+        self.comment(27, 307, NEUTRAL_PIN)
         payload = self.payload(27)
-        self.assertEqual(self.work.consume(payload, Evidence('fixture-key', redirect), None), 'awaiting-owner')
-        self.assertEqual(asked, ['https://camra.org.uk/pubs/119695'])
+        for destination in ('http://camra.org.uk/pubs/119695', 'https://127.0.0.1/pubs/119695',
+                            '/pubs/another-119696', '/pubs/119695?redirect=other'):
+            with self.subTest(destination=destination):
+                def redirect(request, timeout):
+                    asked.append(request.full_url)
+                    raise HTTPError(request.full_url, 302, 'Moved', {'Location': destination}, None)
+
+                self.assertEqual(self.work.consume(payload, Evidence(redirect), None), 'awaiting-evidence')
+                self.assertEqual(asked.pop(), 'https://camra.org.uk/pubs/119695')
+                self.assertFalse(asked)
+
+    def test_provider_failure_and_identity_conflicts_hold_only_that_case(self):
+        self.comment(27, 307, NEUTRAL_PIN)
+        self.comment(28, 308, 'Correct the address to Gwbert Road, New Town, Cardigan SA43 1PH')
+        scenarios = (
+            TimeoutError('a provider timed out'),
+            HTTPError('https://api.ratings.food.gov.uk/Establishments/123456', 503, 'Busy', {}, None),
+            three_fsa(FHRSID=999),
+            three_fsa(BusinessName='The Crown'),
+            three_fsa(AddressLine1='73 Stafford Street'),
+            three_fsa(PostCode='WV13 1RZ'),
+            three_fsa(geocode=None),
+            three_fsa(geocode={'latitude': '52.59', 'longitude': '-2.06'}),
+        )
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario):
+                def observations(request, timeout):
+                    if request.full_url.endswith('/123456'):
+                        if isinstance(scenario, OSError):
+                            raise scenario
+                        return io.BytesIO(json.dumps(scenario).encode())
+                    return mock_provider(request, timeout)
+
+                self.assertEqual(self.work.consume(self.payload(27), Evidence(observations),
+                                                   lambda *_: self.fail('Unexpected publication')), 'awaiting-evidence')
+        self.assertEqual(self.service.issues[27]['state'], 'open')
+        self.assertFalse(self.mail)
+        with patch('convert_pdf_to_csv.PdfReader'), patch('convert_pdf_to_csv.parse_pdf_rows', return_value=self.fixture_source):
+            self.assertEqual(self.work.consume(self.payload(28, {'action': 'address', 'postcode': 'SA43 1PH'}),
+                                              Evidence(mock_provider), lambda *_: None), 'promoted')
+
+    def test_model_cannot_supply_a_point_or_expand_authority(self):
+        payload = self.payload(27)
+        with self.assertRaisesRegex(ValueError, 'Invalid decision fields'):
+            self.work.consume(dict(payload, intent=dict(payload['intent'], lat='52.5858706')), None, None)
+        self.comment(27, 307, NEUTRAL_PIN.replace('-2.056515', '-2.056514'))
+        self.assertEqual(self.work.consume(self.payload(27), Evidence(mock_provider),
+                                           lambda *_: self.fail('Unexpected publication')), 'awaiting-evidence')
+
+    def test_protected_promotion_refetches_evidence_and_holds_on_transient_failure(self):
+        self.comment(27, 307, NEUTRAL_PIN)
+        payload = self.payload(27)
+        from request_pages_release import DIRECTORY_PATHS
+        initial = {name: (self.root / name).read_bytes() for name in {*RELEASE_FILES, *EXTRAS, *DIRECTORY_PATHS}}
+        candidate_sha = '2' * 40
+        hits = []
+
+        def provider(request, timeout):
+            if request.full_url.endswith('/123456'):
+                hits.append(request.full_url)
+                if len(hits) == 2:
+                    raise TimeoutError('lost the provider during protected validation')
+            return mock_provider(request, timeout)
+
+        def published_bytes(sha, path):
+            return initial[path] if sha == HEAD else (self.root / path).read_bytes()
+
+        def protected_gate(repository, token, execution, *, before_publish, owner_venue):
+            self.assertTrue(owner_venue)
+            before_publish()
+            self.fail('The failed recheck must stop main promotion')
+
+        with patch('venue_owner_candidate.PdfReader'), patch('convert_pdf_to_csv.PdfReader'), \
+             patch('venue_owner_candidate.parse_pdf_rows', return_value=self.fixture_source), \
+             patch('convert_pdf_to_csv.parse_pdf_rows', return_value=self.fixture_source), \
+             patch('venue_owner_workflow.git', side_effect=lambda *args: candidate_sha if args[0] == 'rev-parse' else ''), \
+             patch('venue_owner_workflow._git_bytes', side_effect=published_bytes), \
+             patch('venue_owner_workflow.public_assets_match', return_value={'assets': True}), \
+             patch('venue_owner_workflow.promote', side_effect=protected_gate), \
+             patch('venue_owner_workflow.publish_and_verify') as pages:
+            environment = {'GITHUB_RUN_ID': '10', 'GITHUB_RUN_ATTEMPT': '1'}
+            result = self.work.consume(payload, Evidence(provider),
+                                       lambda *args: production_publish(self.work, environment, *args))
+            self.assertEqual(result, 'awaiting-evidence')
+            self.assertEqual(len(hits), 2)
+            pages.assert_not_called()
+        self.assertEqual(self.service.issues[27]['state'], 'open')
+        self.assertFalse(self.mail)
 
     def test_unconfirmed_smtp_outcome_never_resends(self):
         self.comment(27, 300, 'Which one should we use?')
@@ -339,7 +437,7 @@ class VenueWorkerTests(unittest.TestCase):
 
         with patch('convert_pdf_to_csv.PdfReader'), patch('convert_pdf_to_csv.parse_pdf_rows', return_value=self.fixture_source):
             self.assertEqual(self.work.consume(self.payload(28, {'action': 'address', 'postcode': 'SA43 1PH'}),
-                                               Evidence('fixture-key', mock_provider), publish), 'promoted')
+                                               Evidence(mock_provider), publish), 'promoted')
 
     def test_exact_readback_lag_and_closure_retry(self):
         payload = self.payload(27)
@@ -387,9 +485,10 @@ class VenueWorkerTests(unittest.TestCase):
                          ('trading', THREE_CROWNS[1]))
 
     def test_plain_trading_reply_with_fresh_named_evidence_stages_notice_only(self):
-        registry = read_json(ROOT / 'venue-registry.json')
         current = self.registry['venues'][CARDIGAN[1]]
-        current['verified_pin'] = registry['venues'][CARDIGAN[1]]['verified_pin']
+        camra_url = 'https://camra.org.uk/pubs/cardigan-bowls-club-456789'
+        current['reviewed_postal_address'] = {'postcode': 'SA43 1PH', 'street': 'Gwbert Road, Cardigan SA43 1PH',
+                                              'source_url': camra_url}
         notice = {'venue_id': CARDIGAN[1], 'text': 'The venue is temporarily closed. Check before travelling.',
                   'source': 'Google Maps', 'source_url': 'https://www.google.com/maps?cid=4439654293868520770',
                   'published_at': '2026-12-02', 'review_by': '2026-12-08'}
@@ -403,17 +502,78 @@ class VenueWorkerTests(unittest.TestCase):
         self.comment(40, 400, 'Withdraw the trading notice. The pub has reopened.')
         work = Workflow(self.api, self.root, HEAD, lambda: True)
         payload = self.payload(40, {'action': 'trading-withdraw'})
-        with patch('convert_pdf_to_csv.PdfReader'), patch('convert_pdf_to_csv.parse_pdf_rows', return_value=self.fixture_source):
+        asked = []
+
+        def reopened(request, timeout):
+            asked.append(request.full_url)
+            self.assertEqual(request.full_url, camra_url)
+            body = camra('Cardigan Bowls Club, Cardigan', 'Gwbert Road', 'Cardigan', 'SA43 1PH',
+                point=POINTS[28], extra='<h1>Cardigan Bowls Club, Cardigan</h1>'
+                '<p>Pub reopened on 8th December 2026 under new management.</p>'
+                '<p>Information for this venue is provided by the local Branch of CAMRA</p>'
+                '<dl><dt>Last updated</dt><dd>08/12/2026</dd></dl>')
+            return io.BytesIO(body.encode())
+
+        with patch('convert_pdf_to_csv.PdfReader'), patch('convert_pdf_to_csv.parse_pdf_rows', return_value=self.fixture_source), \
+             patch('venue_owner_workflow.today', return_value=date(2026, 12, 9)):
             def publish(target, key, number, payload, tag, case, row, scope, reply, evidence, effect):
-                self.assertEqual(effect, {'notice': None})
+                self.assertEqual(effect, {'notice': None, 'source_url': camra_url, 'evidence_date': '2026-12-08'})
                 self.assertEqual(read_json(target / 'trading-notices.json')['notices'], [])
                 self.assertEqual((target / 'pubs.csv').read_bytes(), (self.root / 'pubs.csv').read_bytes())
-            self.assertEqual(work.consume(payload, Evidence('fixture-key', mock_provider), publish), 'promoted')
+                self.assertEqual((target / 'venue-registry.json').read_bytes(), (self.root / 'venue-registry.json').read_bytes())
+            self.assertEqual(work.consume(payload, Evidence(reopened), publish), 'promoted')
+        self.assertEqual(asked, [camra_url])
+
+
+class TradingEvidenceTests(unittest.TestCase):
+    def test_explicit_dated_camra_status_at_transport_boundary(self):
+        url = THREE_CAMRA
+        row = {'pub_name': 'Three Crowns', 'postcode': 'WV13 1RT'}
+        old = {'text': 'Google Maps lists the premises as temporarily closed. Check before travelling.',
+               'published_at': '2026-12-02', 'source_url': 'https://www.google.com/maps?cid=1234'}
+        entry = {'reviewed_postal_address': {'source_url': url, 'street': '72-73 Stafford Street, Willenhall WV13 1RT',
+                                             'postcode': 'WV13 1RT'}}
+        today = date(2026, 12, 9)
+        banner = 'Please note this Pub is Temporarily Closed 03/12/2026 and is expected to reopen on or before 24/12/2026.'
+        cases = (
+            (banner, 'Keep the notice. Review on 2026-12-20', 'temporarily closed'),
+            (banner.replace('Temporarily', 'Permanently').split(' and ')[0],
+             'Amend the notice to say permanently closed. Review by 2026-12-20', 'permanently closed'),
+            ('<p>Pub reopened on 8 December 2026.</p>', 'Withdraw the notice. It has reopened.', ''),
+            ('<p>Opens at Noon</p>', 'Withdraw the notice. It has reopened.', None),
+            ('<figure><figcaption>Reopened on 8 December 2026.</figcaption></figure>',
+             'Withdraw the notice. It has reopened.', None),
+            ('<p>Pub reopened on 1 December 2026.</p>', 'Withdraw the notice. It has reopened.', None),
+            ('<p>Pub reopened on 10 December 2026.</p>', 'Withdraw the notice. It has reopened.', None),
+            ('<p>Pub will reopen on 8 December 2026.</p>', 'Withdraw the notice. It has reopened.', None),
+            (banner.replace('24/12/2026', '07/12/2026'), 'Keep the notice. Review on 2026-12-20', None),
+            (banner + '<p>Pub reopened on 8 December 2026.</p>', 'Keep the notice. Review on 2026-12-20', None),
+            (banner.replace('03/12/2026', '03/09/2026'), 'Keep the notice. Review on 2026-12-20', None),
+        )
+        for content, reply, status in cases:
+            with self.subTest(reply=reply, content=content):
+                def page(request, timeout):
+                    self.assertEqual(request.full_url, url)
+                    html = camra('Three Crowns, Willenhall', '72-73 Stafford Street', 'Willenhall', 'WV13 1RT',
+                                 extra='<h1>Three Crowns, Willenhall</h1>' + content +
+                                 '<p>Information for this venue is provided by the CAMRA branch</p>'
+                                 '<dl><dt>Last updated</dt><dd>08/12/2026</dd></dl>')
+                    return io.BytesIO(html.encode())
+
+                scope = owner_scope(reply, 'trading', row['postcode'])
+                if status is None:
+                    with self.assertRaises(EvidenceHold):
+                        Evidence(page).trading(old, row, entry, scope, today)
+                else:
+                    source_url, wording, _ = Evidence(page).trading(old, row, entry, scope, today)
+                    self.assertEqual(source_url, url)
+                    self.assertEqual(wording, f'CAMRA reports the premises as {status} (since 2026-12-03). Check before travelling.'
+                                     if status else '')
 
 
 @unittest.skipUnless(os.getenv('BASS_TEST_ARCHIVE'), 'opt-in checked historical PDF and full archived directory')
 class HistoricalVenueStageTests(unittest.TestCase):
-    def test_exact_archived_pdf_and_three_named_effects(self):
+    def test_exact_archived_pdf_google_holds_and_address_still_stages(self):
         revision = os.environ['BASS_TEST_ARCHIVE']
         self.assertRegex(revision, r'^[a-f0-9]{7,40}$')
         for tag, number in [(THREE_CROWNS, 27), (CARDIGAN, 28), (TIGER, 29)]:
@@ -426,11 +586,17 @@ class HistoricalVenueStageTests(unittest.TestCase):
                 _, cases = load_cases(root)
                 row = next(row for row in read_rows(root / 'pubs.csv') if row['venue_id'] == tag[1])
                 scope = owner_scope(DECISION[number][0], tag[0], row['postcode'])
-                effect = stage(root, Path(directory) / 'checked', (*tag, None), cases[tag], row, scope,
-                    Evidence('fixture-key', mock_provider), {'id': number, 'html_url': f'https://github.com/{REPOSITORY}/issues/{number}#issuecomment-{number}'},
-                    OWNER['login'], date.today(), lookup=lambda rows, existing: POSTAL_COORDS)
-                self.assertEqual(effect['postcode'], DECISION[number][1]['postcode'])
+                args = (root, Path(directory) / 'checked', (*tag, None), cases[tag], row, scope,
+                        Evidence(mock_provider), {'id': number, 'html_url': f'https://github.com/{REPOSITORY}/issues/{number}#issuecomment-{number}'},
+                        OWNER['login'], date.today())
+                if number in POINTS:
+                    with self.assertRaisesRegex(EvidenceHold, 'exact-google-marker-unverified'):
+                        stage(*args)
+                else:
+                    self.assertEqual(stage(*args)['postcode'], DECISION[number][1]['postcode'])
 
+
+class HistoricalReceiptTests(unittest.TestCase):
     def test_main_provenance_matches_each_existing_reply(self):
         registry, bundle = read_json(ROOT / 'venue-registry.json'), read_json(ROOT / 'directory-release.json')
         for tag, number, comment in ((THREE_CROWNS, 27, 7517585205), (CARDIGAN, 28, 7517614400), (TIGER, 29, 7517630644)):

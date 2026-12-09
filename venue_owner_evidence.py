@@ -356,6 +356,46 @@ class Evidence:
             raise EvidenceHold('postal-address-unverified')
         return accepted[0]
 
+    def maps_address(self, row, entry, *, address='', fsa_id=''):
+        """Read the venue's official food-registration address and cross-check known directory sources."""
+        urls = case_urls({}, entry)
+        urls.update(source.get('url', '') for source in (entry.get('verification_attempt') or {}).get('sources', {}).values()
+                    if isinstance(source, dict))
+        ids = {match[1] for url in urls if (match := re.fullmatch(FSA, url))}
+        if fsa_id:
+            if not re.fullmatch(r'[1-9][0-9]{0,11}', fsa_id) or (ids and fsa_id not in ids):
+                raise EvidenceHold('maps-address-conflicting-fsa-identity')
+            ids.add(fsa_id)
+        if len(ids) != 1:
+            raise EvidenceHold('maps-address-needs-one-fsa-establishment')
+        identifier = ids.pop()
+        info = self.fsa(identifier)
+        street = (info.get('AddressLine1') or '').strip()
+        locality = tuple(value.strip() for key in ('AddressLine2', 'AddressLine3', 'AddressLine4')
+                         if (value := info.get(key)) and value.strip())
+        code = pc_in(info.get('PostCode') or '')
+        expected_locality = {words(part) for part in row['place_name'].split(':') if words(part)}
+        name = norm(row['pub_name'])
+        if (norm(info.get('BusinessName') or '') != name or not code or not 5 <= len(street) <= 160
+                or len(words(street).split()) < 2 or pc_in(street)
+                or not expected_locality & {words(value) for value in locality}):
+            raise EvidenceHold('maps-address-fsa-name-street-locality-mismatch')
+        other = ''
+        camra_ids = {match[1] for url in urls if (match := re.fullmatch(CAMRA, url))}
+        if len(camra_ids) > 1:
+            raise EvidenceHold('maps-address-conflicting-camra-identity')
+        if camra_ids:
+            camra_id, url = source_route(urls, CAMRA)
+            other, record, _ = self.premises(url, camra_id)
+            if (camra_name(record) != name or words(record['address']) != words(street)
+                    or pc_in(record['postcode']) != code):
+                raise EvidenceHold('maps-address-authoritative-sources-disagree')
+        if address and not exact_street(address, {'address': street, 'locality': locality[0], 'postcode': code},
+                                        code, locality):
+            raise EvidenceHold('maps-address-reply-does-not-match-official-address')
+        return {'street': street, 'postcode': code, 'address': ', '.join((street, *locality, code)),
+                'source_url': f'https://ratings.food.gov.uk/business/{identifier}', 'corroborating_source_url': other}
+
     def google_pin(self, row, entry, scope, public_link, registry):
         from venue_owner_maps import MapsHold, listing_cid, observe
 
@@ -370,6 +410,20 @@ class Evidence:
             if (listing_cid(listing.get('maps_url')) == observed.cid
                     or (observed.place_id and observed.place_id in (listing.get('place_id'), listing.get('observed_place_id')))):
                 raise EvidenceHold('google-business-already-belongs-to-another-venue')
+        return observed
+
+    def maps_place(self, row, entry, address, public_link, registry, cid=None):
+        from venue_owner_maps import listing_cid
+
+        source = entry.get('google_listing') or {}
+        saved = listing_cid(public_link.get('maps_url'))
+        # A prior published naming decision supplies an alias only for that CID.
+        alias = source.get('matched_name') if saved and cid == saved else ''
+        observed = self.google_pin(dict(row, pub_name=alias or row['pub_name']), entry,
+                                  {'address': address['address'], 'postcode': address['postcode'], 'google_cid': cid},
+                                  public_link, registry)
+        if cid and observed.cid != cid:
+            raise EvidenceHold('maps-observed-cid-differs-from-approved-cid')
         return observed
 
     def pin(self, case, row, entry, scope):

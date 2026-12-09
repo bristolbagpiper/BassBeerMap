@@ -150,7 +150,9 @@ def stage(root, target, tag, case, row, scope, evidence, reply, owner, today):
     registry = read_json(root / 'venue-registry.json')
     entry = registry['venues'][identifier]
     action = scope['action']
-    if action.startswith('trading-'):
+    if tag[0] == 'maps-audit':
+        effect = stage_maps(target, root, row, scope, evidence, reply, owner, today, registry, previous_point)
+    elif action.startswith('trading-'):
         old = tag[2]['notice']
         if 'review_by' in scope and scope['review_by'] <= today.isoformat():
             raise NeedsOwner('trading')
@@ -207,9 +209,68 @@ def stage(root, target, tag, case, row, scope, evidence, reply, owner, today):
     return effect
 
 
+def stage_maps(target, root, row, scope, evidence, reply, owner, today, registry, previous):
+    identifier = row['venue_id']
+    entry = registry['venues'][identifier]
+    proof = evidence.maps_address(row, entry, address=scope.get('address', ''), fsa_id=scope.get('fsa_id', ''))
+    review = dict(checked_at=today.isoformat(), reviewed_by=owner, review_url=reply['html_url'],
+                  source_url=proof['source_url'], corroborating_source_url=proof['corroborating_source_url'])
+    action = scope['action']
+    if action == 'maps-directions':
+        entry['reviewed_postal_address'] = dict(review, venue_key=venue_key(row), street=proof['street'],
+                                              postcode=proof['postcode'], directory_postcode=row['postcode'])
+        expected = {'directions_address': {'street': proof['street'], 'postcode': proof['postcode'],
+                                           'checked_at': review['checked_at'], 'owner_reviewed': True,
+                                           'directory_postcode': row['postcode']}}
+    elif action in ('maps-link', 'maps-point'):
+        public_link = previous.get('google_listing') or {}
+        google = evidence.maps_place(row, entry, proof, public_link, registry, scope['cid'])
+        expected = {'google_listing': {'maps_url': google.link}}
+        approval = dict(
+            review, google_link=expected['google_listing'], google_title=google.title, google_address=google.address,
+            google_postcode=proof['postcode'], google_point=google.point, google_place_id=google.place_id,
+            previous_google_listing=entry.get('google_listing'))
+        if action == 'maps-link':
+            entry.setdefault('maps_link_approvals', []).append(approval)
+            entry['google_listing'] = dict({key: row[key] for key in IDENTITY}, maps_url=google.link,
+                                           checked_at=review['checked_at'], matched_name=google.title)
+            if google.place_id:
+                entry['google_listing']['observed_place_id'] = google.place_id
+        else:
+            postcodes = read_json(target / 'pub-coordinates.json')['coordinates']
+            overrides = read_json(target / 'venue-coordinate-overrides.json')['venues']
+            if (public_link != expected['google_listing'] or venue_key(row) in overrides
+                    or distance_metres(postcodes[row['postcode']], google.point) > 6000):
+                raise EvidenceHold('maps-point-must-match-the-current-link-and-respect-existing-override')
+            previous_pin = entry.get('verified_pin') or {}
+            entry.setdefault('maps_point_approvals', []).append(dict(approval, previous_pin=previous_pin))
+            entry['verified_pin'] = dict(google.point, source='owner-reviewed-google-maps', evidence=[
+                dict(review, source='google-maps-named-place', url=google.link, provider_premises_id=google.cid,
+                     match='owner_approved_current_named_panel_and_exact_google_marker',
+                     reference_coordinate=google.point, reference_name=google.title, reference_address=google.address,
+                     reference_postcode=proof['postcode'])])
+            if previous_pin.get('metadata_issue'):
+                entry['verified_pin']['metadata_issue'] = previous_pin['metadata_issue']
+            expected.update(google.point, precision='venue')
+    else:
+        raise EvidenceHold('unsupported-maps-audit-publication')
+    write_release(target, read_rows(target / 'pubs.csv'), registry, read_json(target / 'directory-meta.json'),
+                  read_json(target / 'pub-coordinates.json')['coordinates'], source_root=root)
+    location = read_json(target / 'directory-release.json')['locations'][identifier]
+    if location != dict(previous, **expected) or read_rows(target / 'pubs.csv') != read_rows(root / 'pubs.csv'):
+        raise EvidenceHold('maps-audit-candidate-exceeds-approved-field')
+    old = read_json(root / 'venue-registry.json')['venues'][identifier]
+    allowed = {'maps-directions': {'reviewed_postal_address'}, 'maps-link': {'google_listing', 'maps_link_approvals'},
+               'maps-point': {'verified_pin', 'maps_point_approvals'}}[action]
+    assert_only(entry, old, allowed, 'Maps review venue field')
+    return expected
+
+
 def verify_candidate(root, target, tag, action, identifier):
     changes = {path for path in (*RELEASE_FILES, *EXTRAS) if (target / path).read_bytes() != (root / path).read_bytes()}
     allowed = {'trading-notices.json', 'directory-release.json'} if tag[0] == 'trading' else MUTABLE - {'trading-notices.json'}
+    if tag[0] == 'maps-audit' and action != 'maps-point':
+        allowed = {'venue-registry.json', 'directory-release.json'}
     if not changes or not changes <= allowed or tag[0] == 'trading' and changes != allowed:
         raise ValueError('Candidate paths exceed the named venue decision')
     old, new = (read_json(base / 'directory-release.json') for base in (root, target))

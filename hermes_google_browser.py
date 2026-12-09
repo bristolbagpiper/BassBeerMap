@@ -364,14 +364,23 @@ def _resolve_page(browser, task_id, expected_name, expected_postcodes, ref_names
             'point': point, 'address': address, 'body': str(last.get('body') or ''), 'stop': False}
 
 
-def _observe_venue(browser, task_id, item, entry, deadline, sleeper):
-    search_url = item['google_named_search_url']
+def _observe_venue(browser, task_id, item, entry, deadline, sleeper, *, accepted_link=''):
+    search_url = accepted_link or item['google_named_search_url']
     error = _navigate(browser, search_url, task_id, deadline, sleeper)
     if error:
         return {'category': 'unavailable', 'stop': True, 'detail': error}
     name, town = item['pub_name'], item.get('place_name', '')
     names, postcodes = _reference_expectations(item, entry)
+    if accepted_link:
+        alias = (entry.get('google_listing') or {}).get('matched_name')
+        if alias:
+            names.add(primary_title(alias))
     page = _resolve_page(browser, task_id, name, postcodes, names, search_url, place_name=town)
+    if accepted_link:
+        if page['category'] != 'unavailable' and not valid_google_result_url(
+                page.get('result_url', ''), require_named_place=False):
+            return {'category': 'unavailable', 'stop': False}
+        return page
     if not page.get('address_only') or not town or time.monotonic() + PAGE_DEADLINE >= deadline:
         return page
     # An address-heavy query can resolve to a geographic feature. Try the
@@ -462,7 +471,7 @@ def _rotated(queue, prior, limit, now=None):
 
 
 def run(root, receipts_path, limit=45, venue_ids=(), debug=False, browser=None, cleanup=None,
-        clock=utc_now, sleeper=time.sleep):
+        clock=utc_now, sleeper=time.sleep, *, priority_ids=()):
     if not 1 <= limit <= MAX_BATCH:
         raise ValueError(f'limit must be between 1 and {MAX_BATCH}')
     root, receipts_path = Path(root), Path(receipts_path)
@@ -486,6 +495,12 @@ def run(root, receipts_path, limit=45, venue_ids=(), debug=False, browser=None, 
         if venue_ids:
             if len(venue_ids) != len(set(venue_ids)) or len(selected) != len(venue_ids) or len(selected) > limit:
                 raise ValueError('selected venue IDs must be unique, active, and within limit')
+        priority = set(priority_ids)
+        if priority:
+            if venue_ids or len(priority) != len(priority_ids) or not priority <= by_id.keys() or len(priority) > limit:
+                raise ValueError('invalid targeted priority selection')
+            selected = ([by_id[venue] for venue in priority_ids]
+                        + [item for item in selected if item['venue_id'] not in priority])[:limit]
         if len(selected) > MAX_BATCH:
             raise ValueError('batch exceeds hard maximum')
         if browser is None:
@@ -496,8 +511,11 @@ def run(root, receipts_path, limit=45, venue_ids=(), debug=False, browser=None, 
             search_url = item['google_named_search_url']
             attempted = clock()
             try:
+                accepted = (bundle['locations'][item['venue_id']].get('google_listing') or {}).get('maps_url', '')
+                options = {'accepted_link': accepted} if item['venue_id'] in priority and re.fullmatch(
+                    r'https://www\.google\.com/maps\?cid=[1-9]\d{0,19}', accepted) else {}
                 page = _observe_venue(browser, task_id, item, registry['venues'][item['venue_id']],
-                                      deadline, sleeper)
+                                      deadline, sleeper, **options)
                 if page['category'] == 'identity_and_pin_consistent':
                     cats = classify(item, registry['venues'][item['venue_id']], page)
                     checked = clock()

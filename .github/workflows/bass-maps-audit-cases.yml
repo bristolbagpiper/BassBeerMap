@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       audit_cases:
-        description: Typed projection of the installed audit snapshot
+        description: Verified audit projection or targeted browser result
         required: true
         type: string
       correlation:
@@ -24,7 +24,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.actor_id == '366681427' &&
       github.event.sender.id == 366681427 && github.run_attempt == '1'
     concurrency:
-      group: bass-maps-audit-cases
+      group: directory-data
       queue: max
       cancel-in-progress: false
     runs-on: ubuntu-latest
@@ -37,12 +37,6 @@ jobs:
       - name: Record audit cases and receipts
         env:
           GH_TOKEN: ${{ github.token }}
-          SMTP_HOST: ${{ secrets.SMTP_HOST }}
-          SMTP_PORT: ${{ secrets.SMTP_PORT }}
-          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
-          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-          ALERT_TO: ${{ secrets.ALERT_TO }}
-          ALERT_FROM: ${{ secrets.ALERT_FROM }}
         run: python3 -B bass_maps_case_intake.py
       - name: Retain per-venue receipts
         if: always() && !cancelled()

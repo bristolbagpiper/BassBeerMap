@@ -212,8 +212,7 @@ def observe(row, scope, current, saved, *, browser=anonymous_browser):
     return place
 
 
-def visitor_popup(driver, venue, point, expected_url, site):
-    """Read the actual Leaflet marker and its rendered popup action for this stable venue ID."""
+def open_venue_popup(driver, venue, point, site, *, precision='venue'):
     from selenium.webdriver.support.ui import WebDriverWait
 
     driver.get(site)
@@ -235,15 +234,21 @@ def visitor_popup(driver, venue, point, expected_url, site):
                 return false;
             }}
             const latLng = item.marker.getLatLng();
-            if (item.locationPrecision !== 'venue' || latLng.lat !== arguments[1] || latLng.lng !== arguments[2])
+            if (item.locationPrecision !== arguments[3] || latLng.lat !== arguments[1] || latLng.lng !== arguments[2])
                 return 'point-mismatch';
             item.marker.openPopup();
             const panel = item.marker.getPopup()?.getElement();
             return panel?.isConnected ? 'opened' : false;
-        ''', venue, point['lat'], point['lng'])
+        ''', venue, point['lat'], point['lng'], precision)
 
     if WebDriverWait(driver, 25).until(opened) != 'opened':
         raise MapsHold('public-venue-marker-mismatch')
+    return locate
+
+
+def visitor_popup(driver, venue, point, expected_url, site, *, precision='venue'):
+    """Read the actual Leaflet marker and its rendered popup action for this stable venue ID."""
+    locate = open_venue_popup(driver, venue, point, site, precision=precision)
     href = driver.execute_script(f'''
         const item = (() => {{ {locate} }})();
         const panel = item?.marker.getPopup()?.getElement();
@@ -257,12 +262,33 @@ def visitor_popup(driver, venue, point, expected_url, site):
     return href
 
 
+def verify_directions(row, location, approval, site, *, browser=anonymous_browser):
+    precision = location['precision']
+    point = location if precision == 'venue' else location['postcode_location']
+    with browser() as driver:
+        locate = open_venue_popup(driver, row['venue_id'], point, site, precision=precision)
+        text = driver.execute_script(f'''
+            const item = (() => {{ {locate} }})();
+            const panel = item?.marker.getPopup()?.getElement();
+            const address = panel?.querySelector('.reviewed-directions-address');
+            return address?.getClientRects().length ? address.textContent : null;
+        ''', row['venue_id'])
+    if text != f"{approval['street']}, {approval['postcode']}":
+        raise MapsHold('public-directions-address-mismatch')
+
+
 def verify_visitor(row, point, approval, site, *, browser=anonymous_browser):
     href = approval['google_link']['maps_url']
+    marker = approval.get('google_point', point)
+    name = approval.get('google_title') if 'google_point' in approval else row['pub_name']
+    code = approval.get('google_postcode', row['postcode'])
     expected = NamedPlace(listing_cid(href), approval['google_title'], approval['google_address'],
-                          point['lat'], point['lng'], approval.get('google_place_id', ''))
+                          marker['lat'], marker['lng'], approval.get('google_place_id', ''))
     with browser() as driver:
-        destination = visitor_popup(driver, row['venue_id'], point, href, site)
-        actual = open_panel(driver, destination, row, expected.address, row['postcode'])
+        if 'google_point' in approval and point.get('precision') == 'postcode':
+            destination = visitor_popup(driver, row['venue_id'], point['postcode_location'], href, site, precision='postcode')
+        else:
+            destination = visitor_popup(driver, row['venue_id'], point, href, site)
+        actual = open_panel(driver, destination, dict(row, pub_name=name), expected.address, code)
         if actual != expected:
             raise MapsHold('public-venue-google-panel-changed')

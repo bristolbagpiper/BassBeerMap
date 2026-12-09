@@ -98,7 +98,7 @@ def fetch_inputs(destination, lookup=public_json):
     return commit
 
 
-def execute(state_dir=DEFAULT_STATE, limit=45, venue_ids=(), fetch=True, browser_run=browse):
+def execute(state_dir=DEFAULT_STATE, limit=45, venue_ids=(), fetch=True, browser_run=browse, *, priority_ids=()):
     state_dir = Path(state_dir).resolve()
     state_dir.mkdir(parents=True, exist_ok=True)
     lock = state_dir / 'runner.lock'
@@ -130,7 +130,8 @@ def execute(state_dir=DEFAULT_STATE, limit=45, venue_ids=(), fetch=True, browser
                     'FIRECRAWL_API_URL', 'AGENT_BROWSER_CDP', 'AGENT_BROWSER_PROFILE'):
             os.environ.pop(key, None)
         stage = 'compare venues in Google Maps'
-        result = browser_run(data, receipt_path, limit=limit, venue_ids=venue_ids)
+        options = {'priority_ids': priority_ids} if priority_ids else {}
+        result = browser_run(data, receipt_path, limit=limit, venue_ids=venue_ids, **options)
         stage = 'build review report'
         batch = {key: result.get(key, 0) for key in ('selected', 'attempted', 'checked', 'ambiguous', 'unavailable')}
         observations = receipt_path.read_bytes()

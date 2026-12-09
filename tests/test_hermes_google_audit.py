@@ -12,11 +12,12 @@ import unittest
 from unittest.mock import patch
 
 from build_place_review_queue import build_queue
+from bass_maps_recheck import REQUESTS, outcome_file, target
 from hermes_google_audit import (AuditBlocked, MAIN_REF, PUBLIC_RELEASE, audit, baseline, main, prior_snapshot,
                                  read_json, sha256, utc_now)
 from hermes_google_browser import _record, _rotated
 from hermes_google_runner import atomic_json, execute
-from install_hermes_google_audit import APP_FILES, LAUNCHER, install
+from install_hermes_google_audit import APP_FILES, LAUNCHER, LEGACY_APP_FILES, install, launcher_bytes
 
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -56,11 +57,14 @@ class AuditTests(unittest.TestCase):
         raise AssertionError(url)
 
     def runner(self, *categories, selected=None, stopped=False, post=None):
-        def browser(root, path, limit, venue_ids):
+        def browser(root, path, limit, venue_ids, priority_ids=()):
             queue = build_queue(self.bundle, self.registry, {})
             prior = read_json(path) if path.exists() else {'schema_version': 1, 'observations': []}
             records = list(prior['observations'])
-            for item, category in zip(_rotated(queue, prior, limit), categories):
+            rotation = _rotated(queue, prior, limit)
+            selected_items = ([next(item for item in queue if item['venue_id'] == venue) for venue in priority_ids]
+                              + [item for item in rotation if item['venue_id'] not in priority_ids])
+            for item, category in zip(selected_items, categories):
                 timestamp = utc_now().isoformat()
                 checked = None if category == 'unavailable' else timestamp
                 records.append(_record(item, category, timestamp, checked, PLACE, item['google_named_search_url']))
@@ -133,6 +137,26 @@ class AuditTests(unittest.TestCase):
                 with redirect_stdout(io.StringIO()) as text:
                     self.assertEqual(main(self.state, REVISION, JOB, []), 1)
                 self.assertEqual(json.loads(text.getvalue())['reason'], 'native_audit_scheduler_context_required')
+
+    def test_due_target_runs_in_the_read_only_audit_even_if_the_batch_is_unavailable(self):
+        from build_place_review_queue import digest
+
+        self.state.mkdir()
+        item = build_queue(self.bundle, self.registry, {})[-1]
+        venue, binding = item['venue_id'], item['binding_signature']
+        due = (utc_now() - timedelta(days=1)).isoformat()
+        generation = 'b' * 64
+        token = digest([venue, binding, 55, 100055, generation, 1, due])
+        request = target(dict(issue=55, issue_id=100055, due=due, generation=generation, attempt=1, token=token),
+                         venue, binding)
+        atomic_json(self.state / REQUESTS, [request])
+        result = audit(self.state, REVISION, lookup=self.lookup, scheduler=(JOB, 'd' * 32),
+                       runner=self.runner('unavailable'))
+        proof = read_json(outcome_file(self.state, token))
+        self.assertEqual(result['state'], 'unavailable')
+        self.assertEqual(proof['audit'], result['audit_id'])
+        self.assertEqual(proof['request'], request)
+        self.assertEqual([(row['venue_id'], row['category']) for row in proof['rows']], [(venue, 'unavailable')])
 
     def test_adoption_binds_receipts_copies_only_new_observations_and_never_runs_browser(self):
         self.source.mkdir()
@@ -211,6 +235,37 @@ class InstallerTests(unittest.TestCase):
             (app / 'hermes_google_browser.py').write_text('tampered', encoding='utf-8')
             proc = subprocess.run([sys.executable, '-I', '-B', str(launcher)], env=env, capture_output=True, check=False)
             self.assertEqual((proc.returncode, json.loads(proc.stdout)['reason']), (1, 'installed_payload_hash_mismatch'))
+
+
+    def test_upgrade_old_audit_launcher_keeps_original_receipts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            state, repo, runtime = (root / name for name in ('audit', 'repo', 'legacy-hermes'))
+            (state / 'state').mkdir(parents=True)
+            (runtime / 'tools').mkdir(parents=True)
+            for name in ('browser_tool.py', 'browser_tool_lifecycle.py'):
+                (runtime / 'tools' / name).touch()
+            (state / 'bass-google-audit-install.json').write_bytes(
+                b'{"mode": "bass-google-browser-audit", "schema_version": 1}\n')
+            old, new = COMMIT, REVISION
+            inventory = {revision: {name: f'{revision} {name}'.encode()
+                                   for name in (*filenames, 'implementation.json')}
+                         for revision, filenames in ((old, LEGACY_APP_FILES), (new, APP_FILES))}
+            previous = state / ('app-' + old)
+            previous.mkdir()
+            for name, data in inventory[old].items():
+                (previous / name).write_bytes(data)
+            original = state / 'state' / 'current.json'
+            original.write_bytes(b'retained observation pointer')
+            python = Path(sys.executable).resolve()
+            (state / LAUNCHER).write_bytes(launcher_bytes(state, old, inventory[old], python, runtime, JOB))
+            with patch('install_hermes_google_audit.committed_files',
+                       side_effect=lambda _repo, _git, revision, _files=APP_FILES: inventory[revision]):
+                args = repo, root / 'git.exe', new, state, python, runtime, JOB
+                result = install(*args)
+                self.assertEqual(result, install(*args, check=True))
+            self.assertEqual(original.read_bytes(), b'retained observation pointer')
+            self.assertEqual((previous / 'hermes_google_audit.py').read_bytes(), inventory[old]['hermes_google_audit.py'])
 
 
 if __name__ == '__main__':

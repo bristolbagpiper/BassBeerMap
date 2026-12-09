@@ -17,7 +17,7 @@ from venue_owner_evidence import Evidence, EvidenceHold, NeedsOwner
 from venue_owner_intent import (BINDING, OWNER_ID, QUESTIONS, RECEIPT, REPOSITORY, body_hash, bot, bound_case,
                                check_payload, digest, google_approval, identity, latest_owner, load_strict, original,
                                owner_scope, provenance, receipt_key, receipts, typed_intent)
-from venue_owner_maps import MapsHold, verify_visitor
+from venue_owner_maps import MapsHold, verify_directions, verify_visitor
 from venue_owner_transport import BassGitHub, open_exact, public_assets_match
 from venue_review_cases import load_cases, owner_user
 
@@ -28,11 +28,12 @@ def today():
 
 class Workflow:
     def __init__(self, api, root, head, public, *, send=deliver, binding_time=None, pages_retry=None,
-                 visitor=verify_visitor):
+                 visitor=verify_visitor, directions_visitor=verify_directions):
         self.api, self.root, self.head = api, root, head
         self.public, self.send = public, send
         self.pages_retry = pages_retry
         self.visitor = visitor
+        self.directions_visitor = directions_visitor
         self.registry = read_json(root / 'venue-registry.json')
         self.bundle = read_json(root / 'directory-release.json')
         _, self.cases = load_cases(root)
@@ -233,6 +234,10 @@ class Workflow:
         self.record(number, 'mail', delivery_key, f'Targeted email result: {result.replace("_", " ")}.', result)
 
     def authorize(self, payload, *, require_public=True):
+        if payload.get('intent', {}).get('action') in ('maps-directions', 'maps-link', 'maps-point'):
+            from bass_maps_owner import authorize
+
+            return authorize(self, payload) if not require_public or self.public() else None
         self.assert_main()
         context = self.context(payload['issue'])
         if not context:
@@ -323,7 +328,10 @@ def production_publish(workflow, env, target, key, number, payload, tag, case, r
         # Re-run the canonical provider reads and exact stage from the parent.
         with tempfile.TemporaryDirectory(prefix='bass-owner-recheck-') as directory:
             baseline, refreshed = Path(directory) / 'base', Path(directory) / 'checked'
-            for path in (*RELEASE_FILES, *EXTRAS):
+            sources = (*RELEASE_FILES, *EXTRAS)
+            if tag[0] == 'maps-audit':
+                sources += ('audit/closed-review-decisions.json',)
+            for path in sources:
                 file = baseline / path
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(_git_bytes(workflow.head, path))
@@ -342,6 +350,10 @@ def production_publish(workflow, env, target, key, number, payload, tag, case, r
     except PagesReleaseError:
         print('::warning::The checked change is on main. Exact Pages readback is pending.')
     after = workflow_at(workflow.api, candidate)
+    if tag[0] == 'maps-audit':
+        from bass_maps_owner import recover
+
+        return recover(after, number, today=today()) or 'awaiting-readback'
     if context := after.context(number):
         result = after.recover(context)
         if 'google_link' in effect:
@@ -394,10 +406,38 @@ def main(env=os.environ):
                                   lambda *values: production_publish(workflow, env, *values))
         print(result)
     elif env['GITHUB_EVENT_NAME'] == 'issue_comment' and event.get('repository', {}).get('full_name') == REPOSITORY:
-        print(workflow.intake(event['issue']['number'], event))
+        from bass_maps_owner import review
+
+        number = event['issue']['number']
+        result = 'ignored'
+        if (event.get('action') == 'created' and owner_user(event.get('sender') or {}, api.owner, OWNER_ID)
+                and owner_user(event['comment'].get('user') or {}, api.owner, OWNER_ID)
+                and not event['issue'].get('pull_request')):
+            result = review(workflow, number, Evidence(), lambda *args: production_publish(workflow, env, *args),
+                            today(), event=event)
+        print(result if result != 'ignored' else workflow.intake(number, event))
     elif env['GITHUB_EVENT_NAME'] in ('schedule', 'workflow_dispatch') and not inputs.get('owner_decision'):
         issues = [issue['number'] for issue in api.pages(query='state=open&') if identity(issue)]
         print(json.dumps({number: workflow.intake(number) for number in issues}))
+        if env['GITHUB_EVENT_NAME'] == 'schedule':
+            from bass_maps_owner import MAX_CASES, candidates, review
+
+            day = today()
+            numbers = sorted(candidates(api))
+            if len(numbers) > MAX_CASES:
+                offset = day.toordinal() * MAX_CASES % len(numbers)
+                numbers = (numbers[offset:] + numbers[:offset])[:MAX_CASES]
+            results = {}
+            for number in numbers:
+                try:
+                    results[number] = review(workflow, number, Evidence(),
+                        lambda *args: production_publish(workflow, env, *args), day,
+                        allow_mail=env.get('BASS_MAPS_OWNER_EMAIL') == '1')
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                    results[number] = f'retry-needed:{type(error).__name__}'
+                if api.head() != workflow.head:
+                    break  # The next scheduled pass must bind any remaining decisions to the new main.
+            print(json.dumps({'maps_owner_cases': results}))
 
 
 if __name__ == '__main__':

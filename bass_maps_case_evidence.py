@@ -4,9 +4,8 @@ import re
 import unicodedata
 from urllib.parse import unquote_plus, urlencode, urlsplit
 
-from bass_maps_cases import IDENTITY, NUMBER, PERMANENT, PIN, REPO, TEMPORARY, TRADING, google_result
+from bass_maps_cases import IDENTITY, NUMBER, PERMANENT, PIN, REPO, TEMPORARY, TRADING, google_result, named_marker
 from directory_release import active_evidence
-from hermes_google_browser import _point_from_url
 
 
 RELEASE_LINK = 'https://bassbeermap.com/directory-release.json'
@@ -155,7 +154,7 @@ def appraised_observation(flag, url):
     name = unquote_plus(urlsplit(url).path.split('/')[3])
     google = (f'{link("Observed Maps candidate", url)} · URL label “{literal(name, 160)}”. '
               'This label comes from the URL. The audit retained no separate panel address or postcode.')
-    if flag & PIN and (point := _point_from_url(url)):
+    if flag & PIN and (point := named_marker(url)):
         google += f' Candidate marker {coordinate(point)}.'
     if flag & TRADING:
         state = ('temporarily closed' if flag & TEMPORARY else 'permanently closed' if flag & PERMANENT else 'possible closure')
@@ -163,7 +162,7 @@ def appraised_observation(flag, url):
     return google
 
 
-def describe(case, row, location, entry, notice, payload, head, question):
+def describe(case, row, location, entry, notice, payload, head):
     _, _, _, codes, observations = case
     name, published = plain(row['pub_name'], 80), plain(row['postcode'], 20)
     compared = references(entry, row)
@@ -228,7 +227,6 @@ def describe(case, row, location, entry, notice, payload, head, question):
         body.append(previous)
     else:
         body.append(registry)
-    body.append(f'**Owner decision requested.** {question} Please reply here with the evidence.' if question
-                else '**No owner action requested.**')
+    body.append('**No owner action requested.**')
     body.append(f'<!-- bass-maps-audit-browser:{payload["browser"]} release:{payload["release"]} -->')
     return opening[:220], '\n\n'.join(body)

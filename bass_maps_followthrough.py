@@ -1,0 +1,239 @@
+"""Field-level disposition and durable follow-up for an authenticated Maps issue."""
+
+import base64
+from datetime import timedelta
+import re
+from urllib.parse import unquote_plus, urlsplit
+
+from bass_maps_case_evidence import link, literal, references
+from bass_maps_cases import (IDENTITY, MAX_RECHECKS, PIN, TRIAGE_ONLY, digest, encode, feature, load_strict,
+                             named_marker, parse_utc)
+from bass_maps_recheck import target
+from directory_release import distance_metres
+from google_listings import norm
+from hermes_google_review import identity_review_signature, marker_signature
+from venue_owner_intent import POSTCODE, bot, latest_owner
+
+
+JOURNAL = re.compile(r'^<!-- bass-maps-followup:v1:([A-Za-z0-9_-]{1,10000}) -->$', re.M)
+SETTLED = {'source_preserved', 'reviewed_directions', 'no_discrepancy', 'approved_saved_point',
+           'retained_reviewed_point', 'exact_visitor_readback', 'owner_retained', 'directions_readback'}
+
+
+def accepted_cid(location):
+    url = (location.get('google_listing') or {}).get('maps_url', '')
+    return url.partition('=')[2] if re.fullmatch(r'https://www\.google\.com/maps\?cid=[1-9]\d{0,19}', url) else None
+
+
+def candidate(flag, url):
+    cid = feature(url)
+    if not cid:
+        return None
+    label = unquote_plus(urlsplit(url).path.split('/')[3])
+    codes = sorted({value.upper().replace(' ', '') for value in re.findall(rf'\b{POSTCODE}\b', label, re.I)})
+    return [flag, cid, norm(label.split(',')[0]), named_marker(url), codes]
+
+
+def known_reference(entry, row):
+    compared = {code for _, _, _, code, _ in references(entry, row) if code}
+    metadata = (entry.get('verified_pin') or {}).get('metadata_issue') or {}
+    if metadata.get('field') == 'postcode' and metadata.get('listed') == row['postcode'] and metadata.get('reference'):
+        compared.add(metadata['reference'])
+    keys = {code.upper().replace(' ', '') for code in compared} - {row['postcode'].upper().replace(' ', '')}
+    return sorted(keys)
+
+
+def field_decisions(case, row, location, entry):
+    _, binding, _, _, observations = case
+    published_pin = {key: location[key] for key in ('lat', 'lng')}
+    premises = (entry.get('verified_pin') or {}).get('premises_review') or {}
+    same_pin = any((item.get('approved_coordinate') or item.get('approved_point')) == published_pin
+                   for item in entry.get('location_approvals', []))
+    same_pin |= (premises.get('venue_key') == entry.get('current_key') and premises.get('point') == published_pin
+                 and premises.get('precision') == 'building')
+    postal = known_reference(entry, row)
+    directions = location.get('directions_address') or {}
+    reference = (entry.get('verified_pin') or {}).get('metadata_issue') or {}
+    postal_hold = 'follow-up' in ((reference.get('owner_review') or {}).get('owner_instruction') or '').casefold()
+    reviewed_address = (directions.get('street') and not postal_hold
+                        and postal == [directions.get('postcode', '').replace(' ', '').upper()])
+    point_conflicts = [url for flag, _, url in observations if flag & PIN and not flag & TRIAGE_ONLY]
+    identity = entry.get('google_identity_review') or {}
+    point = entry.get('google_marker_review') or {}
+    alias = norm((entry.get('google_listing') or {}).get('matched_name') or row['pub_name'])
+    accepted = accepted_cid(location)
+    place_id = (location.get('google_listing') or {}).get('place_id')
+    named = [(flag, url, item) for flag, _, url in observations
+             if not flag & TRIAGE_ONLY and (item := candidate(flag, url))]
+    reviewed_codes = {row['postcode'].replace(' ', '').upper(), directions.get('postcode', '').replace(' ', '').upper()}
+    exact_name = bool(named and accepted and identity.get('decision') == 'verified_directory_identity' and all(
+        item[1] == accepted and (identity.get('identity_review_signature') == identity_review_signature(binding, url)
+                                 or (identity.get('conclusion') == 'same_venue' and item[2] == alias
+                                     and set(item[4]) <= reviewed_codes))
+        for _, url, item in named))
+    for _, url, item in named:
+        if item[1] == accepted and item[3] and distance_metres(published_pin, item[3]) > 50 and url not in point_conflicts:
+            point_conflicts.append(url)
+    exact_point = bool(point_conflicts and point.get('decision') == 'keep_saved_pin' and all(
+        named_marker(url) and point.get('marker_signature') == marker_signature(binding, url) for url in point_conflicts))
+    fields = {
+        'directory_postcode': 'source_preserved',
+        'postal_directions': ('no_discrepancy' if not postal else 'reviewed_directions' if reviewed_address
+                              else 'independent_postal_evidence_needed'),
+        'maps_name': 'recorded_name_comparison' if exact_name else 'check_named_business',
+        'maps_link': ('candidate_matches_saved_cid' if exact_name else 'check_saved_link' if accepted
+                      else 'saved_place_id_needs_verification' if place_id else 'no_verified_public_link'),
+        'maps_point': ('retained_reviewed_point' if exact_point else 'check_marker_disagreement' if point_conflicts
+                       else 'approved_saved_point' if same_pin else 'check_marker'),
+    }
+    # Ignore dates, search failure wording and camera coordinates. A change in an
+    # exact business ID, normalized name or identity-bound marker is material.
+    material = sorted({(item[0], item[1], item[2], item[3]['lat'], item[3]['lng'], ','.join(item[4])) for _, _, item in named
+                       if item[3] and item[0] & (IDENTITY | PIN)})
+    material = [list(item) for item in material]
+    basis = digest([binding, postal, directions.get('street'), directions.get('postcode'), postal_hold,
+                    accepted, place_id, alias, identity.get('identity_review_signature'), point.get('marker_signature'),
+                    same_pin])
+    return fields, basis, material, {'directory': row['postcode'], 'references': postal,
+                                     'directions': directions.get('postcode')}
+
+
+def next_due(now):
+    # The installed browser starts at 07:40 Europe/London. A task eligible at
+    # 06:00 UTC can be selected by that job on either side of the clock change.
+    return (now + timedelta(days=1)).replace(hour=6, minute=0, second=0, microsecond=0).isoformat()
+
+
+def request_for(state):
+    if state['status'] != 'scheduled':
+        return None
+    request = {key: state[key] for key in ('issue', 'issue_id', 'generation', 'due')}
+    request['attempt'] = state['attempts'] + 1
+    request['token'] = digest([state['venue'], state['binding'], request['issue'], request['issue_id'],
+                               request['generation'], request['attempt'], request['due']])
+    return target(request, state['venue'], state['binding'])
+
+
+def initial_state(issue, case, row, location, entry, previous):
+    fields, basis, material, postcodes = field_decisions(case, row, location, entry)
+    if previous and (previous.get('question') or previous.get('retained_readback')) and previous['binding'] == case[1] and (
+            not material or all(item in previous['material'] for item in material)):
+        return previous
+    if previous and previous['basis'] == basis:
+        known = previous['material']
+        if not material or all(item in known for item in material):
+            return previous
+    generation = digest([basis, material])
+    if previous and generation in previous['generations']:
+        return previous
+    return dict(issue=issue['number'], issue_id=issue['id'], venue=case[0], binding=case[1],
+                basis=basis, material=material, generation=generation,
+                generations=[*(previous['generations'] if previous else []), generation][-16:],
+                fields=dict(fields, postal_directions=previous['fields']['postal_directions'])
+                if previous and previous['basis'] == basis and previous['fields']['postal_directions'] in SETTLED else fields,
+                last_owner_disposition=previous.get('last_owner_disposition') if previous else None,
+                postcodes=postcodes, attempts=0, visits=0, due=None, result=None,
+                status='assessment', event=None, revision=(previous['revision'] + 1 if previous else 1))
+
+
+def resolve_state(state, location, check, now):
+    if state.get('event') == check['token']:
+        return state
+    current = request_for(state)
+    if (not current or any(current[key] != check[key] for key in ('issue', 'issue_id', 'token', 'due'))
+            or not parse_utc(check['due']) <= parse_utc(check['observed']) <= now):
+        return None
+    fields = dict(state['fields'])
+    accepted = accepted_cid(location)
+    good = next((url for category, url in check['results']
+                 if category == 'identity_and_pin_consistent' and named_marker(url)), '')
+    if good:
+        fields['maps_name'] = 'candidate_needs_exact_panel_check'
+        if not accepted or feature(good) != accepted:
+            fields['maps_link'] = 'candidate_differs_from_public_link'
+        else:
+            fields['maps_link'] = 'candidate_matches_saved_cid'
+        if fields['maps_point'] not in SETTLED:
+            fields['maps_point'] = 'awaiting_exact_marker_comparison'
+    visited = check['results'] != [['not_reached', 'unavailable']]
+    return dict(state, fields=fields, event=check['token'], attempts=state['attempts'] + 1,
+                visits=state['visits'] + int(visited),
+                status='assessment', revision=state['revision'] + 1,
+                result={'at': check['observed'], 'observations': check['results']})
+
+
+def read_journal(issue, comments, venue):
+    records = []
+    for comment in comments:
+        if not bot(comment.get('user')):
+            continue
+        markers = JOURNAL.findall(comment.get('body') or '')
+        if not markers:
+            continue
+        if len(markers) != 1:
+            raise ValueError('ambiguous_followup_journal')
+        token = markers[0]
+        state = load_strict(base64.urlsafe_b64decode(token + '=' * (-len(token) % 4)))
+        if (state['issue'] != issue['number'] or state['issue_id'] != issue['id'] or state['venue'] != venue
+                or type(state['revision']) is not int or state['revision'] < 1):
+            raise ValueError('wrong_followup_journal_binding')
+        records.append(state)
+    records.sort(key=lambda state: state['revision'])
+    if any(state['revision'] != index for index, state in enumerate(records, 1)):
+        raise ValueError('followup_journal_gap')
+    return records[-1] if records else None
+
+
+def journal_comment(state):
+    token = base64.urlsafe_b64encode(encode(state).encode('ascii')).decode('ascii').rstrip('=')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,10000}', token):
+        raise ValueError('oversize_followup_journal')
+    postcodes = state['postcodes']
+    report = ['### Maps audit follow-through',
+              f"Directory source postcode {literal(postcodes['directory'])}.",
+              f"Reference postcodes {literal(', '.join(f'{code[:-3]} {code[-3:]}' for code in postcodes['references']) or 'none recorded')}.",
+              f"Published directions postcode {literal(postcodes['directions'] or 'none recorded')}."]
+    report.extend(f"- {field.replace('_', ' ').capitalize()} · {status.replace('_', ' ')}."
+                  for field, status in state['fields'].items())
+    if state['result']:
+        categories = ', '.join(kind.replace('_', ' ') for kind, _ in state['result']['observations'])
+        report.append(f"Targeted audit result at {state['result']['at']} · {categories}.")
+        for url in dict.fromkeys(url for _, url in state['result']['observations'] if url.startswith('https://')):
+            report.append(link('Observed Maps result', url))
+    if state['status'] == 'scheduled':
+        report.append(f"Targeted browser check {state['attempts'] + 1} of {MAX_RECHECKS} eligible from {state['due']}.")
+    elif state['status'] in ('exhausted', 'publisher_review') and state['attempts'] >= MAX_RECHECKS:
+        report.append(f"Both targeted audit opportunities are recorded, with {state['visits']} browser visits attempted. "
+                      'Unresolved fields stay open '
+                      'for the checked publisher’s evidence and owner-decision review.')
+    elif state['status'] == 'complete':
+        report.append('Closing because every recorded field is settled by the current release or verified evidence.')
+    elif state['status'] == 'owner_reply_preserved':
+        report.append('Existing owner reply preserved. Review of this reply is outside this automated route.')
+    elif state['status'] == 'postal_evidence_held':
+        report.append('The checked publisher will resolve the remaining directions question.')
+    elif state['status'] == 'publisher_review':
+        report.append('The next scheduled publisher review checks the remaining fields.')
+    elif state['status'] == 'retained_readback':
+        report.append('The owner has chosen to retain the change. The case stays open until the published field '
+                      'passes rendered readback.')
+    if decision := state.get('last_owner_disposition'):
+        if decision.get('url', '').startswith('https://github.com/'):
+            report.append(f"Owner disposition for {decision['field'].replace('_', ' ')} was recorded from "
+                          + link('the original reply', decision['url']) + '.')
+    if failure := state.get('evidence_failure'):
+        if failure['attempts'] >= 3:
+            report.append('The original decision reached its evidence retry limit. A new original reply can supply '
+                          'fresh evidence or explicitly retain the current field.')
+        else:
+            report.append(f"The publisher will retry the independent check on or after {failure['retry_on']} UTC.")
+    if readback := state.get('readback_failure'):
+        if readback['reason'] != 'release-assets' and readback['attempts'] >= 3:
+            report.append('The rendered change failed three readbacks. The publisher will review the current field '
+                          'again before requesting a new original disposition.')
+        elif readback['attempts'] >= 3:
+            report.append('The publisher will check for the exact public release on its daily run. '
+                          'The Pages retry budget is exhausted.')
+        else:
+            report.append(f"Public readback is pending. The next check is due {readback['retry_on']} UTC.")
+    return '\n\n'.join(report) + f'\n\n<!-- bass-maps-followup:v1:{token} -->'

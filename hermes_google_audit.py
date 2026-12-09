@@ -15,6 +15,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 
 from build_place_review_queue import signatures
+from bass_maps_recheck import due_requests, retain_results
 from hermes_file_lock import acquire_file_lock, release_file_lock
 from hermes_google_review import build_status, parse_utc
 from hermes_google_runner import REPOSITORY, atomic_json, execute, validate_inputs
@@ -227,6 +228,12 @@ def audit(state, revision, *, scheduler=None, adoption=None, lookup=public_json,
         before = baseline(lookup)
         identity, bundle, registry = before
         output.update(identity)
+        requested = []
+        if scheduler:
+            try:
+                requested = due_requests(state, bundle, utc_now(), read_json)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                output['followup_error'] = type(error).__name__
         with tempfile.TemporaryDirectory(prefix='audit-work-', dir=state) as temporary:
             work = Path(temporary)
             for name, payload in zip(INPUT_FILES, (bundle, registry)):
@@ -252,14 +259,18 @@ def audit(state, revision, *, scheduler=None, adoption=None, lookup=public_json,
                 phase = 'browser'
                 atomic_json(work / 'observations.json', prior)
                 with redirect_stdout(sys.stderr):
-                    execution = runner(work, limit=MAX_BATCH, fetch=False)
+                    options = {'priority_ids': tuple(item['venue'] for item in requested)} if requested else {}
+                    execution = runner(work, limit=MAX_BATCH, fetch=False, **options)
                 output.update(browser_execution_id=execution['execution_id'], browser_state=execution['state'])
                 if execution['state'] == 'failed':
+                    if (requested and execution['implementation_commit'] == revision
+                            and re.fullmatch(r'[0-9a-f]{32}', execution['execution_id']) and baseline(lookup) == before):
+                        retain_results(state, requested, [], output, execution['finished_at'])
                     raise AuditBlocked('browser_execution_failed')
                 if (execution['implementation_commit'] != revision or execution['source_commit'] is not None
                         or execution['release_id'] != identity['release_id']):
                     raise AuditBlocked('browser_input_identity_mismatch')
-                _, status, _ = verified_result(work, execution, bundle, prior, now=utc_now())
+                _, status, additions = verified_result(work, execution, bundle, prior, now=utc_now())
                 batch = execution['batch']
                 output['batch'] = batch
                 if execution['state'] == 'blocked' or batch['attempted'] != batch['selected']:
@@ -277,6 +288,8 @@ def audit(state, revision, *, scheduler=None, adoption=None, lookup=public_json,
                    for name, expected in zip(INPUT_FILES, (bundle, registry))):
                 raise AuditBlocked('staged_baseline_changed')
             phase = 'retain_observations'
+            if requested:
+                retain_results(state, requested, additions, output, execution['finished_at'])
             output.update(counts=status['counts'], findings=[{
                 field: str(finding[field])[:180] for field in ('venue_id', 'pub_name', 'postcode', 'reason')
             } for finding in status['findings'][:5]])

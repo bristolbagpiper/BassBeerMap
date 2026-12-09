@@ -16,9 +16,11 @@ from zipfile import ZipFile
 from bass_maps_case_evidence import literal, source
 from bass_maps_case_intake import API_ISSUES, ISSUES, Intake, event_payload
 from bass_maps_cases import (APP_ACTOR, APP_LOGIN, CASE_LIMIT, DISPATCH_LIMIT, IDENTITY, INPUT_LIMIT, MAX_PARTS,
-                             RECEIPT_VERSION, REPO, TRADING, case_key, digest, encode, google_result, payloads, project, sha256,
-                             signatures, snapshot, validate_payload)
+                             RECEIPT_VERSION, REPO, TRADING, case_key, digest, encode, google_result, named_marker,
+                             parse_utc, payloads, project, sha256, signatures, snapshot, validate_payload)
+from bass_maps_recheck import REQUESTS, due_requests, outcome_file, retain_results
 from hermes_bass_maps_cases import API, DISPATCH, RECEIPT, RUN_NAME, WORKFLOW, Actions, consume, reconcile, verify_receipt
+from hermes_google_audit import read_json
 from hermes_google_review import build_status
 from install_hermes_bass_maps_cases import install
 from venue_review_cases import BOT, VenueIssues
@@ -60,7 +62,8 @@ class MemoryIssues:
     def add_comment(self, number, body, user=OWNER):
         comment_id = len(self.comments) + 1
         item = dict(id=comment_id, body=body, user=user, issue_url=f'{API_ISSUES}/{number}',
-                    html_url=f'{ISSUES}/{number}#issuecomment-{comment_id}')
+                    html_url=f'{ISSUES}/{number}#issuecomment-{comment_id}',
+                    created_at='2026-12-09T10:00:00Z', updated_at='2026-12-09T10:00:00Z')
         self.comments.append(item)
         return item
 
@@ -78,6 +81,12 @@ class MemoryIssues:
             page = int(query.partition('page=100&page=')[2])
             return copy.deepcopy(values[100 * (page - 1):100 * page])
         self.writes.append((method, endpoint))
+        if method == 'PATCH':
+            issue = self.issues[int(endpoint.lstrip('/'))]
+            issue.update(payload)
+            if payload.get('state') == 'closed':
+                issue['closed_by'] = BOT
+            return copy.deepcopy(issue)
         if method != 'POST':
             raise AssertionError('Unexpected issue mutation')
         if endpoint:
@@ -95,9 +104,9 @@ def public_at(root=ROOT):
                  directory_edition=bundle['metadata']['directory_month_year']), bundle, registry)
 
 
-def run(api, payload, public, send=lambda _: 'accepted'):
+def run(api, payload, public, *, now=NOW):
     receipt = {'cases': []}
-    Intake(api, payload, public, send=send).run(receipt)
+    Intake(api, payload, public, now=now).run(receipt)
     return receipt
 
 
@@ -109,7 +118,7 @@ def build_projection(public, *, ids, now=NOW):
         binding = signatures(rows[identifier], bundle['locations'][identifier])
         checked = (now - timedelta(minutes=number)).isoformat()
         url = ('https://www.google.com/maps/search?q=Review' if category == 'ambiguous' else
-               'https://www.google.com/maps/place/Example/@51.5,-0.1,20z/data=!1s0x23:0x489!3d51.5!4d-0.1')
+               'https://www.google.com/maps/place/Example/@51.5,-0.1,20z/data=!1s0x23:0x489!8m2!3d51.5!4d-0.1')
         if result:
             url = result[0]
         observations.append(dict(schema_version=1, provider='hermes-browser', venue_id=identifier, **binding,
@@ -179,47 +188,42 @@ class CaseTests(unittest.TestCase):
         api = MemoryIssues('a' * 40)
         for number in range(100, 201):
             api.seed(number, f'<!-- bass-maps-audit-case:{self.fresh}:named-listing -->', STRANGER)
-        send = []
-        notify = lambda mail: send.append(mail) or 'accepted'
-        first = run(api, payload, self.public, notify)
+        first = run(api, payload, self.public)
         number = first['cases'][0]['issue']
         self.assertEqual(first['cases'][0]['disposition'], 'created')
         self.assertEqual(first['cases'][0]['issue_id'], api.issues[number]['id'])
-        self.assertEqual(first['cases'][0]['reminder'], 'accepted')
+        self.assertEqual(first['cases'][0]['followup']['status'], 'scheduled')
         self.assertTrue(any('page=2' in read for read in api.reads))
-        self.assertEqual(len(send), 1)
-        self.assertIn(f'{ISSUES}/{number}', send[0]['body'])
         writes = api.writes[:]
         # Bot-owned evidence in its own comment survives arbitrary body edits.
         api.issues[number]['body'] = 'Human-edited case body'
-        self.assertEqual(run(api, payload, self.public, notify)['cases'][0]['disposition'], 'reused')
+        self.assertEqual(run(api, payload, self.public)['cases'][0]['disposition'], 'reused')
         another_audit = dict(payload, audit='f' * 32)
-        repeat = run(api, another_audit, self.public, notify)['cases'][0]
+        repeat = run(api, another_audit, self.public)['cases'][0]
         self.assertEqual((repeat['disposition'], repeat['issue_id']), ('reused', first['cases'][0]['issue_id']))
         self.assertEqual(api.writes, writes)
         api.add_comment(number, 'Keep the existing pin. Human decision remains on the issue.')
         api.issues[number]['state'] = 'closed'
-        self.assertEqual(run(api, payload, self.public, notify)['cases'][0]['disposition'], 'closed_identical')
+        self.assertEqual(run(api, payload, self.public)['cases'][0]['disposition'], 'closed_identical')
         changed = self.package([(self.fresh, 'pin_conflict')])
-        self.assertEqual(run(api, changed, self.public, notify)['cases'][0]['disposition'], 'changed_closed_for_review')
-        self.assertEqual(run(api, changed, self.public, notify)['cases'][0]['disposition'], 'closed_identical')
+        self.assertEqual(run(api, changed, self.public)['cases'][0]['disposition'], 'changed_closed_for_review')
+        self.assertEqual(run(api, changed, self.public)['cases'][0]['disposition'], 'closed_identical')
         self.assertEqual(api.issues[number]['state'], 'closed')
         self.assertEqual(api.issues[number]['body'], 'Human-edited case body')
-        self.assertEqual(len(send), 1)
 
     def test_empty_repo_creates_named_case_and_routes_charles_separately(self):
         payload = self.package([(self.fresh, 'ambiguous'), (CHARLES, 'trading_conflict')])
         api = MemoryIssues('a' * 40)
-        receipt = run(api, payload, self.public, lambda _: self.fail('No owner reminder due'))
+        receipt = run(api, payload, self.public)
         result = {case['venue_id']: case for case in receipt['cases']}
         self.assertEqual(result[self.fresh]['disposition'], 'created')
         self.assertEqual(result[CHARLES]['disposition'], 'separate_trading_review')
         self.assertEqual(result[CHARLES]['review_by'], '2026-12-10')
         self.assertEqual(len(api.issues), 1)
-        self.assertEqual(len(api.writes), 2)
+        self.assertEqual(len(api.writes), 3)
         again = {case['venue_id']: case for case in run(api, payload, self.public)['cases']}
         self.assertEqual(again[self.fresh]['disposition'], 'reused')
-        self.assertEqual(len(api.writes), 2)
+        self.assertEqual(len(api.writes), 3)
 
     def test_fresh_ticket_evidence_from_named_and_search_results(self):
         waveney_url = ('https://www.google.com/maps/place/The+Waveney%2C+132-134+Bridge+Road/'
@@ -231,7 +235,7 @@ class CaseTests(unittest.TestCase):
                                 (AMBER, 'ambiguous', 'https://www.google.com/maps/search?q=private&source=private'),
                                 (BREWERY, 'identity_conflict', brewery_url)])
         api = MemoryIssues('a' * 40)
-        rows = run(api, payload, self.public, lambda _: self.fail('A prior decision or ambiguity needs no reminder'))
+        rows = run(api, payload, self.public)
         cases = {row['venue_id']: api.issues[row['issue']] for row in rows['cases']}
         waveney, amber, brewery = (cases[identifier] for identifier in (WAVENEY, AMBER, BREWERY))
         self.assertEqual(waveney['title'], 'Waveney — directory postcode NR32 3LN, CAMRA reference NR33 9JT')
@@ -315,9 +319,9 @@ class CaseTests(unittest.TestCase):
         issue = api.issues[first['issue']]
         issue['body'] = 'Edited by the owner'
         reply = api.add_comment(first['issue'], 'Keep the existing pin.')
-        later = run(api, self.package([(self.fresh, 'identity_conflict')]), self.public,
-                    lambda _: self.fail('An existing owner reply must prevent another reminder'))['cases'][0]
+        later = run(api, self.package([(self.fresh, 'identity_conflict')]), self.public)['cases'][0]
         self.assertEqual((later['disposition'], later['issue_id']), ('changed', first['issue_id']))
+        self.assertEqual(later['followup']['status'], 'scheduled')
         self.assertEqual(issue['body'], 'Edited by the owner')
         self.assertEqual(reply['body'], 'Keep the existing pin.')
         self.assertEqual(issue['state'], 'open')
@@ -338,22 +342,136 @@ class CaseTests(unittest.TestCase):
         evidence = replay(current, status, cases, public, live_comparison(head, lookup=github_get))
         self.assertEqual(calls, [f'https://api.github.com/repos/{REPO}/compare/{source}...{head}'] * 3)
         self.assertEqual(evidence['mock_issues_created'], 1)
-        self.assertEqual(evidence['mock_mail_once'], 1)
         self.assertNotEqual(evidence['mock_new_audit_id'], current['audit_id'])
         false_history = lambda _: {'status': 'diverged', 'merge_base_commit': {'sha': 'c' * 40}}
         with self.assertRaisesRegex(ValueError, 'audit_source_is_not_on_main'):
             replay(current, status, cases, public, live_comparison(head, lookup=false_history))
 
-    def test_reconcile_lost_issue_write_and_uncertain_mail(self):
+    def test_reconcile_lost_issue_create(self):
         payload = self.package([(self.fresh, 'identity_conflict')])
         api = MemoryIssues('a' * 40)
         api.drop = True
         self.assertEqual(run(api, payload, self.public)['state'], 'partial')
-        recovered = run(api, payload, self.public, lambda _: 'uncertain')['cases'][0]
-        self.assertEqual((recovered['disposition'], recovered['reminder']), ('recovered', 'delivery_held'))
-        repeated = run(api, payload, self.public, lambda _: self.fail('Duplicate email'))['cases'][0]
-        self.assertEqual(repeated['reminder'], 'delivery_held')
+        recovered = run(api, payload, self.public)['cases'][0]
+        self.assertEqual((recovered['disposition'], recovered['followup']['status']), ('recovered', 'scheduled'))
+        writes = list(api.writes)
+        repeated = run(api, payload, self.public)['cases'][0]
+        self.assertEqual(repeated['followup'], recovered['followup'])
+        self.assertEqual(api.writes, writes)
         self.assertEqual(len(api.issues), 1)
+
+    def test_saved_point_and_cid_candidate_do_not_settle_independent_fields(self):
+        api = MemoryIssues('a' * 40)
+        waveney = self.package([(WAVENEY, 'ambiguous')])
+        first = run(api, waveney, self.public)['cases'][0]
+        fields = first['followup']['fields']
+        self.assertEqual(fields['maps_point'], 'approved_saved_point')
+        self.assertEqual(fields['postal_directions'], 'independent_postal_evidence_needed')
+        self.assertEqual(fields['maps_link'], 'no_verified_public_link')
+        self.assertIsNone(named_marker('https://www.google.com/maps/place/1852/@52.5,-1.1,20z'))
+
+        cid = self.public[1]['locations'][BREWERY]['google_listing']['maps_url'].split('=')[-1]
+        target = ('https://www.google.com/maps/place/1852+Bar+%26+Grill/@53,-2,17z/'
+                  f'data=!1s0x487766e565a5b7cb:{hex(int(cid))}!8m2!3d52.5817592!4d-1.1222952')
+        confirmed = self.package([(BREWERY, 'identity_conflict', target)])
+        self.assertEqual(named_marker(target), {'lat': 52.5817592, 'lng': -1.1222952})
+        result = run(api, confirmed, self.public)['cases'][0]
+        issue = result['issue']
+        self.assertEqual(api.issues[issue]['state'], 'open')
+        self.assertEqual(result['followup']['status'], 'scheduled')
+        self.assertEqual(result['followup']['fields']['maps_link'], 'candidate_matches_saved_cid')
+        writes = list(api.writes)
+        self.assertEqual(run(api, confirmed, self.public)['cases'][0]['disposition'], 'reused')
+        self.assertEqual(api.writes, writes)
+
+    def test_two_targeted_events_reconciled_with_the_same_completed_audit(self):
+        current, status_observations, status = build_projection(self.public, ids=[(WAVENEY, 'ambiguous')])
+        cases = project(current, status_observations, status, self.public)
+        lookup = lambda *args, **kwargs: (current, status, cases)
+        api = MemoryIssues('a' * 40)
+        public = self.public
+        dispatched, receipts = [], {}
+        clock = NOW
+
+        class Remote:
+            def dispatch(self, data, correlation):
+                number = len(dispatched) + 100
+                dispatched.append(data)
+                receipt = run(api, data, public, now=clock)
+                receipts[number] = dict(receipt, v=RECEIPT_VERSION, run_id=number, correlation=correlation,
+                                        audit=data['audit'], browser=data['browser'], part=data['part'],
+                                        payload_sha256=digest(data))
+                return number
+
+            def run(self, number):
+                return dict(id=number, path=f'.github/workflows/{WORKFLOW}', head_branch='main',
+                            event='workflow_dispatch', run_attempt=1, repository={'full_name': REPO}, actor=ACTOR,
+                            display_title=RUN_NAME + receipts[number]['correlation'], status='completed',
+                            conclusion='success')
+
+            def artifact(self, number):
+                return receipts[number]
+
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary)
+            consume(state, state, Remote, now=clock, lookup=lookup)
+            consume(state, state, Remote, now=clock, lookup=lookup)
+            first = read_json(state / REQUESTS)[0]
+            due = parse_utc(first['due'])
+            self.assertEqual(due_requests(state, public[1], due - timedelta(seconds=1), read_json), [])
+            self.assertEqual(due_requests(state, public[1], due, read_json), [first])
+            for ordinal in (1, 2):
+                request = read_json(state / REQUESTS)[0]
+                self.assertEqual(request['attempt'], ordinal)
+                clock = parse_utc(request['due']) + timedelta(days=2 if ordinal == 1 else 0, hours=2)
+                selected = due_requests(state, public[1], clock, read_json)
+                self.assertEqual(selected, [request])
+                retain_results(state, selected, [], dict(audit_id=current['audit_id'],
+                               browser_execution_id=str(ordinal) * 32, source_commit=current['source_commit'],
+                               release_id=current['release_id']), clock.isoformat())
+                self.assertTrue(outcome_file(state, request['token']).is_file())
+                self.assertEqual(due_requests(state, public[1], clock, read_json), [])
+                consume(state, state, Remote, now=clock, lookup=lookup)
+                result = consume(state, state, Remote, now=clock, lookup=lookup)
+                state_row = receipts[99 + len(dispatched)]['cases'][0]['followup']
+                self.assertEqual(state_row['attempts'], ordinal)
+                self.assertEqual(state_row['visits'], 0)
+                self.assertEqual(state_row['result']['observations'], [['not_reached', 'unavailable']])
+            self.assertEqual(len(dispatched), 3)
+            self.assertEqual(len({payload['audit'] for payload in dispatched}), 1)
+            self.assertEqual(result['targeted_checks'], [])
+            self.assertEqual(state_row['status'], 'publisher_review')
+            self.assertEqual(api.issues[1]['state'], 'open')
+            writes = list(api.writes)
+            consume(state, state, Remote, now=clock, lookup=lookup)
+            self.assertEqual(api.writes, writes)
+
+    def test_audit_proximity_is_only_a_candidate_and_keeps_the_independent_postcode_open(self):
+        venue = next(row['venue_id'] for row in self.public[1]['rows']
+                     if row['pub_name'] == 'Rams Head' and row['postcode'] == 'WA3 2EY')
+        payload = self.package([(venue, 'ambiguous')])
+        api = MemoryIssues('a' * 40)
+        first = run(api, payload, self.public)['cases'][0]
+        request = first['recheck']
+        due = parse_utc(request['due'])
+        cid = self.public[1]['locations'][venue]['google_listing']['maps_url'].split('=')[-1]
+        url = ('https://www.google.com/maps/place/Rams+Head/'
+               f'data=!1s0x23:{hex(int(cid))}!8m2!3d53.4754262!4d-2.5811428')
+        check = {key: request[key] for key in ('issue', 'issue_id', 'token', 'due')}
+        check.update(observed=due.isoformat(), results=[['identity_and_pin_consistent', url]])
+        wire = dict(payload, finished=due.isoformat(), recheck=check)
+        writes = list(api.writes)
+        spoof = dict(wire, recheck=dict(check, token='a' * 64))
+        self.assertEqual(run(api, validate_payload(spoof), self.public, now=due)['cases'][0]['disposition'],
+                         'recheck_held')
+        self.assertEqual(api.writes, writes)
+        result = run(api, validate_payload(wire), self.public, now=due)['cases'][0]
+        self.assertEqual(result['followup']['status'], 'scheduled')
+        self.assertEqual(result['followup']['fields']['maps_link'], 'candidate_matches_saved_cid')
+        self.assertEqual(result['followup']['fields']['directory_postcode'], 'source_preserved')
+        self.assertEqual(result['followup']['fields']['postal_directions'], 'independent_postal_evidence_needed')
+        self.assertEqual(api.issues[result['issue']]['state'], 'open')
+        self.assertEqual(result['recheck']['attempt'], 2)
 
     def test_untrusted_dispatch_and_venue_binding(self):
         payload = self.package([(self.fresh, 'ambiguous')])
@@ -472,17 +590,16 @@ class CaseTests(unittest.TestCase):
         current, observations, status = build_projection(self.public, ids=[(self.fresh, 'ambiguous')])
         cases = project(current, observations, status, self.public)
         payload = next(payloads(current, status, cases))
-        previous = dict(payload, v=payload['v'] - 1, cases=[case[:4] for case in cases])
+        previous = dict(payload, v=2, cases=[case[:4] for case in cases])
         dispatched = []
         api = MemoryIssues(self.public[0]['source_commit'])
         receipts = {}
         public = self.public
-        send = lambda _: self.fail('No presentation email due')
 
         class Remote:
             def dispatch(self, data, correlation):
                 dispatched.append(data)
-                receipt = run(api, data, public, send)
+                receipt = run(api, data, public)
                 receipts[200] = dict(receipt, v=RECEIPT_VERSION, run_id=200, correlation=correlation,
                                      audit=data['audit'], browser=data['browser'], part=data['part'],
                                      payload_sha256=digest(data))
@@ -536,7 +653,7 @@ class CaseTests(unittest.TestCase):
                     install(*args, '123456abcdef', check=True)
 
     def test_upgrade_verifies_old_pinned_launcher_and_keeps_state(self):
-        from install_hermes_bass_maps_cases import FILES
+        from install_hermes_bass_maps_cases import CONSUMER_FILES, FILES, LEGACY_APP_FILES
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -548,8 +665,9 @@ class CaseTests(unittest.TestCase):
             (audit.parent / 'bass-google-audit-install.json').write_text(
                 '{"schema_version":1,"mode":"bass-google-browser-audit"}')
             old, new = 'a' * 40, 'b' * 40
-            old_files = {name: (name + ' old pinned bytes').encode() for name in FILES}
-            new_files = dict(old_files, **{'bass_maps_cases.py': b'v3 pinned bytes'})
+            old_files = {name: (name + ' old pinned bytes').encode()
+                         for name in (*LEGACY_APP_FILES, *CONSUMER_FILES, 'implementation.json')}
+            new_files = {name: (name + ' new pinned bytes').encode() for name in (*FILES, 'implementation.json')}
             arguments = (Path(sys.executable), audit, state, home, '12345', root / 'existing-key.pem', None, '123456abcdef')
             with patch('install_hermes_bass_maps_cases.committed_files',
                        side_effect=lambda _repo, _git, rev, _paths: {old: old_files, new: new_files}[rev]) as files:

@@ -603,12 +603,21 @@ def reviewed_directions_address(row, entry):
     comment = urlsplit(review.get('review_url', ''))
     street = review.get('street')
     checked = date.fromisoformat(review.get('checked_at', ''))
-    if (review.get('postcode') != row['postcode'] or checked.isoformat() != review['checked_at']
+    code = review.get('postcode')
+    source_bound = code == row['postcode'] if 'directory_postcode' not in review else (
+        review['directory_postcode'] == row['postcode']
+        and isinstance(code, str) and bool(re.fullmatch(r'[A-Z]{1,2}\d[A-Z\d]? \d[A-Z]{2}', code))
+        and source.netloc == 'ratings.food.gov.uk' and bool(re.fullmatch(r'/business/[1-9][0-9]{0,11}', source.path))
+        and not source.query and not source.fragment)
+    if (not source_bound or checked.isoformat() != review['checked_at']
             or checked > date.today() or not isinstance(street, str) or not 5 <= len(street) <= 300
             or not review.get('reviewed_by') or source.scheme != 'https' or not source.hostname
             or comment.scheme != 'https' or comment.netloc != 'github.com' or not comment.fragment.startswith('issuecomment-')):
         raise ValueError('Invalid reviewed postal address evidence')
-    return {'street': street, 'postcode': row['postcode'], 'checked_at': review['checked_at'], 'owner_reviewed': True}
+    result = {'street': street, 'postcode': code, 'checked_at': review['checked_at'], 'owner_reviewed': True}
+    if 'directory_postcode' in review:
+        result['directory_postcode'] = row['postcode']
+    return result
 
 
 def build_bundle(rows, metadata, postcodes, ledger, notices=None, registry=None):

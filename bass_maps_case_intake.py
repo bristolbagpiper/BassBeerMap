@@ -5,13 +5,14 @@ import os
 from pathlib import Path
 import re
 
-from bass_maps_cases import (APP_ACTOR, APP_LOGIN, HEX, IDENTITY, INPUT_LIMIT, MAX_SNAPSHOT_AGE,
-                             PIN, RECEIPT_VERSION, REPO, TRADING, UUID, VENUE, baseline,
+from bass_maps_cases import (APP_ACTOR, APP_LOGIN, HEX, INPUT_LIMIT, MAX_RECHECKS, MAX_RECHECK_AGE, MAX_SNAPSHOT_AGE,
+                             RECEIPT_VERSION, REPO, TRADING, UUID, VENUE, baseline,
                              case_key, digest, load_strict, matches, parse_utc, read_bytes, signatures, utc_now,
                              validate_payload)
 from bass_maps_case_evidence import describe
-from send_trading_notice_email import deliver
-from venue_owner_intent import OWNER_ID, bot, identity as venue_case_identity
+from bass_maps_followthrough import (SETTLED, initial_state, journal_comment, next_due, read_journal,
+                                     request_for, resolve_state)
+from venue_owner_intent import OWNER_ID, bot, identity as venue_case_identity, latest_owner, original, receipt_key
 from venue_owner_transport import BassGitHub
 from venue_review_cases import owner_user
 
@@ -23,13 +24,8 @@ TYPE = r'named-listing|trading-observation'
 MARKER = re.compile(rf'^<!-- bass-maps-audit-case:({VENUE}):({TYPE}) -->$', re.M)
 EVIDENCE = re.compile(rf'^<!-- bass-maps-audit-evidence:v1:({VENUE}):({TYPE}):({HEX}) -->$', re.M)
 RECORD = re.compile(rf'^<!-- bass-maps-audit-record:v1:([1-9][0-9]{{0,19}}):({VENUE}):({TYPE}) -->$', re.M)
-MAIL = re.compile(rf'^<!-- bass-maps-audit-mail:v1:({HEX}):([0-2]):(question|reserved|accepted|failed_pre_send|uncertain) -->$', re.M)
 PRESENTATION = re.compile(rf'^<!-- bass-maps-audit-presentation:v2:({HEX}):(review|informational) -->$', re.M)
 BODY_LIMIT = 24_000
-QUESTIONS = {
-    IDENTITY: 'Does the linked Maps candidate identify the published premises?',
-    PIN: 'Which point marks the venue entrance or building?',
-}
 
 
 def event_payload(env, event, now):
@@ -48,7 +44,8 @@ def event_payload(env, event, now):
     if not isinstance(raw, str) or len(raw) > INPUT_LIMIT:
         raise ValueError('oversize_dispatch')
     payload = validate_payload(load_strict(raw))
-    if not now - MAX_SNAPSHOT_AGE <= parse_utc(payload['finished']) <= now:
+    age = MAX_RECHECK_AGE if 'recheck' in payload else MAX_SNAPSHOT_AGE
+    if not now - age <= parse_utc(payload['finished']) <= now:
         raise ValueError('stale_dispatch')
     return payload, event['inputs']['correlation']
 
@@ -96,8 +93,8 @@ def presentation_key(case):
 
 
 class Intake:
-    def __init__(self, api, payload, public, *, send=deliver):
-        self.api, self.payload, self.send = api, payload, send
+    def __init__(self, api, payload, public, *, now=None):
+        self.api, self.payload, self.now = api, payload, now or utc_now()
         identity, self.bundle, self.registry = public
         self.head = identity['source_commit']
         if payload['release'] != identity['release_id']:
@@ -163,70 +160,15 @@ class Intake:
         venue, case_type = key
         self.comment(issue['number'], f"{text}\n\n<!-- bass-maps-audit-record:v1:{issue['id']}:{venue}:{case_type} -->")
 
-    def render(self, case, notice, question):
+    def render(self, case, notice):
         identifier = case[0]
         title, body = describe(case, self.rows[identifier], self.bundle['locations'][identifier],
-                               self.registry['venues'][identifier], notice, self.payload, self.head, question)
+                               self.registry['venues'][identifier], notice, self.payload, self.head)
         if len(body.encode('utf-8')) > BODY_LIMIT:
             raise ValueError('oversize_issue_evidence')
         return title, body
 
-    def question(self, case, comments):
-        identifier, _, _, codes, observations = case
-        if (codes not in (IDENTITY, PIN, IDENTITY | PIN)
-                or not any(flag & (IDENTITY if codes & IDENTITY else PIN) and url.startswith('https://')
-                           for flag, _, url in observations)):
-            return None
-        if any(owner_user(comment.get('user') or {}, OWNER, OWNER_ID)
-               and not comment.get('performed_via_github_app') for comment in comments):
-            return None
-        entry = self.registry['venues'][identifier]
-        question = IDENTITY if codes & IDENTITY else PIN
-        fields = ('location_approvals', 'identity_reviews', 'google_identity_review') if question == IDENTITY else (
-            'location_approvals', 'google_marker_review')
-        if any(entry.get(field) for field in fields):
-            return None
-        return QUESTIONS[question]
-
-    def remind(self, number, case, question):
-        if not question:
-            return 'triage_or_prior_decision'
-        key = digest([number, case[2], question])
-        for attempt in range(3):
-            issue, comments, _, _ = self.live_thread(number, case_key(case))
-            if issue['state'] != 'open' or self.question(case, comments) != question:
-                return 'prior_disposition'
-            milestones = {status for comment in comments if bot(comment.get('user'))
-                          for marker, ordinal, status in MAIL.findall(comment.get('body') or '')
-                          if marker == key and int(ordinal) == attempt}
-            if 'accepted' in milestones:
-                return 'accepted'
-            if 'uncertain' in milestones or ('reserved' in milestones and 'failed_pre_send' not in milestones):
-                return 'delivery_held'
-            if 'failed_pre_send' in milestones:
-                continue
-            marker = f'<!-- bass-maps-audit-mail:v1:{key}:{attempt}:'
-            if attempt == 0 and 'question' not in milestones:
-                self.comment(number, f'{marker}question -->')
-            self.comment(number, f'One owner email reserved for this decision.\n\n{marker}reserved -->')
-            # Re-read the thread after reserving. A reply can arrive during intake.
-            issue, comments, _, _ = self.live_thread(number, case_key(case))
-            if issue['state'] != 'open' or self.question(case, comments) != question:
-                return 'prior_disposition'
-            self.check_main()
-            try:
-                result = self.send({'subject': f'BassBeerMap case #{number} needs a decision',
-                                    'body': f'{question}\n\n{ISSUES}/{number}\n',
-                                    'messageId': f'<bass-maps-{key}@bassbeermap.com>'})
-            except (OSError, ValueError):
-                result = 'uncertain'
-            if result not in ('accepted', 'failed_pre_send'):
-                result = 'uncertain'
-            self.comment(number, f'Owner email delivery result: {result.replace("_", " ")}.\n\n{marker}{result} -->')
-            return 'delivery_held' if result == 'uncertain' else result
-        return 'delivery_failed'
-
-    def one(self, case):
+    def record_case(self, case):
         identifier, _, evidence, codes, _ = case
         key = case_key(case)
         result = dict(venue_id=identifier, kind=key[1], evidence=evidence)
@@ -246,8 +188,7 @@ class Intake:
         review_tag = f'<!-- bass-maps-audit-presentation:v2:{version}:review -->'
         info_tag = f'<!-- bass-maps-audit-presentation:v2:{version}:informational -->'
         if not numbers:
-            question = self.question(case, [])
-            title, readable = self.render(case, notice, question)
+            title, readable = self.render(case, notice)
             body = f'{readable}\n\n{evidence_tag}\n{review_tag}\n{marker}'
             self.check_main()
             issue = self.api.request('POST', '', {'title': title, 'body': body})
@@ -262,9 +203,20 @@ class Intake:
         else:
             number = numbers[0]
             issue, comments, prior, body_evidence = self.live_thread(number, key)
-            question = self.question(case, comments)
             closed = issue['state'] == 'closed'
             decision = dict(result, issue=number, issue_id=issue['id'])
+            if not prior:
+                title, readable = self.render(case, notice)
+                expected = f'{readable}\n\n{evidence_tag}\n{review_tag}\n{marker}'
+                if closed or issue['body'] != expected or issue['title'] != title or body_evidence != {evidence}:
+                    return dict(decision, disposition='case_identity_conflict', issues=[number])
+                self.evidence_comment(issue, key, f'Audit evidence recorded for this case.\n\n{evidence_tag}\n{review_tag}')
+                return dict(decision, disposition='recovered')
+            if key[1] == 'named-listing' and (previous := read_journal(issue, comments, key[0])):
+                current = initial_state(issue, case, self.rows[identifier], self.bundle['locations'][identifier],
+                                        self.registry['venues'][identifier], previous)
+                if current == previous:
+                    return dict(decision, disposition='closed_identical' if closed else 'reused')
             record_tag = (str(issue['id']), *key)
             seen = {item for comment in comments if bot(comment.get('user'))
                     and record_tag in RECORD.findall(comment.get('body') or '')
@@ -272,26 +224,93 @@ class Intake:
             if (version, 'review') in seen or (version, 'informational') in seen:
                 if closed:
                     return dict(decision, disposition='closed_identical')
-                return dict(decision, disposition='reused',
-                            reminder=self.remind(number, case, question if (version, 'review') in seen else None))
+                return dict(decision, disposition='reused')
             # An unchanged old-format case may still be present before rollout.
             # Its existing intake decision holds until new material is found.
             if evidence in prior and not seen:
                 return dict(decision, disposition='closed_identical' if closed else 'reused')
-            if evidence in body_evidence and not prior and review_tag in (issue.get('body') or '').splitlines():
-                self.evidence_comment(issue, key, f'Audit evidence recorded for this case.\n\n{evidence_tag}\n{review_tag}')
-                disposition = 'recovered'
-            else:
-                same_evidence = evidence in prior | body_evidence
-                if closed or same_evidence:
-                    question = None
-                _, readable = self.render(case, notice, question)
-                self.evidence_comment(issue, key, f'{readable}\n\n{evidence_tag}\n{review_tag if question else info_tag}')
-                disposition = 'recovered' if same_evidence else 'changed'
+            same_evidence = evidence in prior | body_evidence
+            _, readable = self.render(case, notice)
+            self.evidence_comment(issue, key, f'{readable}\n\n{evidence_tag}\n{info_tag}')
+            disposition = 'recovered' if same_evidence else 'changed'
             if closed:
                 return dict(decision, disposition='changed_closed_for_review')
-        return dict(result, disposition=disposition, issue=number, issue_id=issue['id'],
-                    reminder=self.remind(number, case, question))
+        return dict(result, disposition=disposition, issue=number, issue_id=issue['id'])
+
+    def followthrough(self, case, result, check=None):
+        key, number = case_key(case), result['issue']
+        issue, comments, anchored, _ = self.live_thread(number, key)
+        previous = read_journal(issue, comments, key[0])
+        owner = latest_owner(issue, comments)
+        accepted_owner = (previous or {}).get('last_owner_disposition') or {}
+        may_reopen = not owner or (original(owner) and accepted_owner.get('owner') == receipt_key(issue, owner))
+        if not anchored:
+            raise ValueError('followup_requires_immutable_issue_anchor')
+        if check and (not previous or case[2] not in anchored or issue['id'] != check['issue_id']):
+            return dict(result, disposition='recheck_held')
+        reopening = False
+        if issue['state'] != 'open' and not check and previous and bot(issue.get('closed_by')):
+            assessed = initial_state(issue, case, self.rows[key[0]], self.bundle['locations'][key[0]],
+                                     self.registry['venues'][key[0]], previous)
+            reopening = (previous['status'] == 'complete' and assessed != previous and bool(assessed['material'])
+                         and may_reopen)
+            if previous.get('reopen') and previous['binding'] == case[1] and may_reopen:
+                assessed, reopening = previous, True
+        if issue['state'] != 'open' and not reopening:
+            if previous and previous['binding'] == case[1]:
+                return dict(result, followup=(previous if previous['status'] == 'complete'
+                                              else dict(previous, status='closed_externally', due=None)))
+            return result
+        location = self.bundle['locations'][key[0]]
+        if reopening:
+            state = dict(assessed, reopen=True)
+        elif check:
+            state = resolve_state(previous, location, check, self.now)
+            if state is None:
+                return dict(result, disposition='recheck_held')
+        else:
+            state = initial_state(issue, case, self.rows[key[0]], location, self.registry['venues'][key[0]],
+                                  previous)
+            if previous and previous.get('question') and owner:
+                entry = self.registry['venues'][key[0]]
+                recorded = [entry.get('reviewed_postal_address') or {}, *entry.get('maps_link_approvals', []),
+                            *entry.get('maps_point_approvals', [])]
+                if any(item.get('review_url') == owner['html_url'] for item in recorded):
+                    state = previous
+        if state['status'] == 'assessment':
+            pending = {field for field, value in state['fields'].items() if value not in SETTLED}
+            if not pending:
+                status = 'publisher_review'
+            elif pending == {'postal_directions'} or state['attempts'] >= MAX_RECHECKS:
+                status = 'publisher_review'
+            else:
+                status = 'scheduled'
+            state = dict(state, status=status, due=next_due(self.now) if status == 'scheduled' else None)
+        if state != previous:
+            self.comment(number, journal_comment(state))
+        if reopening:
+            self.check_main()
+            reply = self.api.request('PATCH', f'/{number}', {'state': 'open'})
+            if issue_number(reply) != number or reply['id'] != issue['id'] or reply['state'] != 'open':
+                raise ValueError('issue_reopen_receipt_mismatch')
+        return dict(result, followup=state, recheck=request_for(state))
+
+    def one(self, case):
+        identifier, _, evidence, _, _ = case
+        key = case_key(case)
+        check = self.payload.get('recheck')
+        if check:
+            number = check['issue']
+            if key in self.conflicts or self.index.get(key) != [number]:
+                return dict(venue_id=identifier, kind=key[1], evidence=evidence, disposition='recheck_held')
+            result = dict(venue_id=identifier, kind=key[1], evidence=evidence, disposition='rechecked',
+                          issue=number, issue_id=self.issues[number]['id'])
+            return self.followthrough(case, result, check)
+        result = self.record_case(case)
+        if key[1] == 'named-listing' and result['disposition'] in {'created', 'recovered', 'reused', 'changed',
+                                                                  'closed_identical', 'changed_closed_for_review'}:
+            return self.followthrough(case, result)
+        return result
 
     def run(self, receipt):
         self.census()
@@ -314,9 +333,7 @@ class Intake:
                     result['issue'] = numbers[0]
                     result['issue_id'] = self.issues[numbers[0]]['id']
             receipt['cases'].append(result)
-        receipt['state'] = 'partial' if any(
-            item['disposition'] == 'failed' or item.get('reminder') == 'failed_pre_send' for item in receipt['cases']
-        ) else 'complete'
+        receipt['state'] = 'partial' if any(item['disposition'] == 'failed' for item in receipt['cases']) else 'complete'
 
 
 def main(env=os.environ):

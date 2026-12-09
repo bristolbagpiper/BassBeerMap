@@ -11,12 +11,14 @@ import sys
 import tempfile
 
 from hermes_file_lock import acquire_file_lock, release_file_lock
-from install_hermes_google_audit import APP_FILES as AUDIT_FILES, check_app, committed_files, digest
+from install_hermes_google_audit import (APP_FILES as AUDIT_FILES, LEGACY_APP_FILES, check_app,
+                                        committed_files, digest, installed_files)
 
 
 LAUNCHER = 'bass_maps_cases_daily.py'
-FILES = (*AUDIT_FILES, 'bass_maps_cases.py', 'github_owner_app.py', 'hermes_bass_maps_cases.py', 'location_review.py',
-         'request_pages_release.py', 'venue_owner_intent.py', 'venue_owner_transport.py', 'venue_review_cases.py')
+CONSUMER_FILES = ('bass_maps_cases.py', 'github_owner_app.py', 'hermes_bass_maps_cases.py', 'location_review.py',
+                  'request_pages_release.py', 'venue_owner_intent.py', 'venue_owner_transport.py', 'venue_review_cases.py')
+FILES = (*AUDIT_FILES, *CONSUMER_FILES)
 
 BOOTSTRAP = '''
 def entry():
@@ -99,9 +101,13 @@ def install(repo, git, revision, python, audit, state, home, app_id, key, packag
                 if not match:
                     raise ValueError('Existing consumer launcher is unverified')
                 previous = match[2].decode('ascii')
-                old_files = committed_files(repo, git, previous, FILES)
                 old_app = state / f'app-{previous}'
-                check_app(old_app, old_files)
+                if previous == revision:
+                    old_files = files
+                    check_app(old_app, old_files)
+                else:
+                    old_files = installed_files(repo, git, previous, old_app, FILES,
+                                                (*LEGACY_APP_FILES, *CONSUMER_FILES), read=committed_files)
                 if all(old != launcher_bytes(old_app, old_files, python, audit, state, home, app_id, key, packages,
                                              repo, accepted_job) for accepted_job in (job, 'unbound')):
                     raise ValueError('Existing consumer launcher does not match its committed bytes')

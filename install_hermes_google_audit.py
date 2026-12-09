@@ -18,7 +18,7 @@ LAUNCHER = 'run-bass-google-audit.py'
 MARKER = 'bass-google-audit-install.json'
 INSTALL_KIND = {'schema_version': 1, 'mode': 'bass-google-browser-audit'}
 PUBLISHER_JOB = '1353548e1bb7'
-APP_FILES = (
+LEGACY_APP_FILES = (
     'audit_google_places.py',
     'build_coordinate_verification.py',
     'build_place_review_queue.py',
@@ -35,6 +35,7 @@ APP_FILES = (
     'resolve_venue_coordinates_from_fhrs.py',
     'validate_csv.py',
 )
+APP_FILES = (*LEGACY_APP_FILES, 'bass_maps_recheck.py')
 
 
 def digest(data):
@@ -123,6 +124,15 @@ def check_app(app, files):
         raise ValueError('Installed audit payload differs from committed bytes')
 
 
+def installed_files(repo, git, revision, app, current, legacy, *, read=committed_files):
+    for names in (current, legacy):
+        if {path.name for path in app.iterdir()} == set(names) | {'implementation.json'}:
+            files = read(repo, git, revision, names)
+            check_app(app, files)
+            return files
+    raise ValueError('Unrecognized installed payload inventory')
+
+
 def install(repo, git, revision, state, python, runtime, job_id, *, check=False):
     repo, git, state, python, runtime = (path.resolve() for path in (repo, git, state, python, runtime))
     if not re.fullmatch(r'[0-9a-f]{40}', revision):
@@ -168,8 +178,8 @@ def install(repo, git, revision, state, python, runtime, job_id, *, check=False)
                 if not match:
                     raise ValueError('Existing launcher differs from its verified script')
                 previous = match[1].decode('ascii')
-                old_files = committed_files(repo, git, previous)
-                check_app(state / ('app-' + previous), old_files)
+                old_files = installed_files(repo, git, previous, state / ('app-' + previous),
+                                            APP_FILES, LEGACY_APP_FILES, read=committed_files)
                 if old != launcher_bytes(state, previous, old_files, python, runtime, job_id):
                     raise ValueError('Existing launcher differs from its verified script')
             with tempfile.TemporaryDirectory(prefix='install-audit-', dir=state) as temporary:

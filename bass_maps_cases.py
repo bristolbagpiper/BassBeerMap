@@ -8,6 +8,7 @@ import tempfile
 from urllib.parse import unquote_plus, urlsplit
 
 from build_place_review_queue import digest, signatures, valid_google_result_url
+from directory_release import point_valid
 from hermes_google_audit import AuditBlocked, baseline, read_bytes, read_json, sha256
 from hermes_google_review import MAX_AGE, build_status, identity_review_signature, marker_signature, parse_utc
 
@@ -16,14 +17,15 @@ WORKFLOW = 'bass-maps-audit-cases.yml'
 REPO = 'bristolbagpiper/BassBeerMap'
 APP_ACTOR = 366681427
 APP_LOGIN = 'bassbeermap-owner-replies[bot]'
-PAYLOAD_VERSION = 3
-RECEIPT_VERSION = 3
+PAYLOAD_VERSION = 4
+RECEIPT_VERSION = 4
 CASE_LIMIT = 160
 MAX_PARTS = 64
 INPUT_LIMIT = 48_000
 DISPATCH_LIMIT = 64_000
 GOOGLE_URL_LIMIT = 640
 MAX_SNAPSHOT_AGE = timedelta(hours=48)
+MAX_RECHECK_AGE = timedelta(days=14)
 VENUE = r'v-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 SHA = r'[0-9a-f]{40}'
 HEX = r'[0-9a-f]{64}'
@@ -42,6 +44,8 @@ CAMERA = rf'@{NUMBER},{NUMBER}(?:,{NUMBER}[amzythrd]){{0,8}}'
 MAP_DATA = re.compile(
     rf'(?:!\d{{1,3}}(?:[mdfebiz]{NUMBER}|s(?:0x[0-9a-f]{{1,16}}:0x[0-9a-f]{{1,16}}|%2[fF]g%2[fF][a-zA-Z0-9_]{{1,32}})))+')
 SLUG = re.compile(r"(?:[A-Za-z0-9_+.,~&!'=-]|%[0-9a-fA-F]{2}){1,420}")
+FEATURE = re.compile(r'!1s0x[a-f0-9]{1,16}:0x([a-f0-9]{1,16})(?=!|$)', re.I)
+MARKER = re.compile(r'!1s0x[a-f0-9]{1,16}:0x[a-f0-9]{1,16}!8m2!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)(?=!|$)', re.I)
 
 
 def matches(value, pattern):
@@ -100,6 +104,25 @@ def google_result(value):
 
 def kind(codes):
     return 'trading-observation' if codes & TRADING else 'named-listing'
+
+
+def feature(url):
+    if not url.startswith('https://'):
+        return None
+    ids = FEATURE.findall(urlsplit(url).path.partition('/data=')[2])
+    return str(int(ids[0], 16)) if len(ids) == 1 and int(ids[0], 16) else None
+
+
+def named_marker(url):
+    if not feature(url):
+        return None
+    data = urlsplit(url).path.partition('/data=')[2]
+    exact = MARKER.findall(data)
+    if len(exact) == 1 and len(re.findall(r'!3d-?\d+(?:\.\d+)?!4d-?\d+(?:\.\d+)?', data)) == 1:
+        lat, lng = map(float, exact[0])
+        point = dict(lat=lat, lng=lng)
+        return point if point_valid(point) else None
+    return None
 
 
 def case_key(case):
@@ -254,8 +277,8 @@ def valid_observations(items, codes, finished):
 
 
 def validate_payload(value):
-    if (type(value) is not dict or set(value) != {
-            'v', 'audit', 'browser', 'source', 'release', 'finished', 'parts', 'part', 'cases'}
+    fields = {'v', 'audit', 'browser', 'source', 'release', 'finished', 'parts', 'part', 'cases'}
+    if (type(value) is not dict or set(value) not in (fields, fields | {'recheck'})
             or type(value['v']) is not int or value['v'] != PAYLOAD_VERSION
             or any(not matches(value[k], pattern) for k, pattern in
                    (('audit', UUID), ('browser', UUID), ('source', SHA), ('release', HEX)))
@@ -276,7 +299,42 @@ def validate_payload(value):
         keys.add(case_key(row))
     if [case_key(row) for row in value['cases']] != sorted(keys):
         raise ValueError('unsorted_audit_cases')
+    if 'recheck' in value:
+        check = value['recheck']
+        if (value['parts'] != 1 or len(value['cases']) != 1 or kind(value['cases'][0][3]) != 'named-listing'
+                or not valid_recheck(check)
+                or not parse_utc(check['due']) <= parse_utc(check['observed']) <= parse_utc(value['finished'])):
+            raise ValueError('invalid_targeted_recheck')
     return value
+
+
+RECHECK_RESULTS = {'identity_and_pin_consistent', 'identity_conflict', 'pin_conflict',
+                   'trading_conflict', 'ambiguous', 'unavailable', 'not_reached'}
+MAX_RECHECKS = 2
+
+
+def valid_recheck_result(item):
+    if type(item) is not list or len(item) != 2 or item[0] not in RECHECK_RESULTS:
+        return False
+    category, url = item
+    if category in ('unavailable', 'not_reached'):
+        return url == 'unavailable'
+    return (isinstance(url, str) and ((category == 'ambiguous' and url == 'search')
+                                    or url == 'unavailable' or google_result(url) == url and url != 'search'))
+
+
+def valid_recheck(value):
+    return (type(value) is dict
+            and set(value) == {'issue', 'issue_id', 'token', 'due', 'observed', 'results'}
+            and all(type(value[key]) is int and 0 < value[key] < 10**20 for key in ('issue', 'issue_id'))
+            and matches(value['token'], HEX)
+            and all(matches(value[key], r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:\+00:00|Z)')
+                    for key in ('due', 'observed'))
+            and type(value['results']) is list and 1 <= len(value['results']) <= 2
+            and all(valid_recheck_result(item) for item in value['results'])
+            and (len(value['results']) == 1
+                 or ({item[0] for item in value['results']} == {'pin_conflict', 'trading_conflict'}
+                     and value['results'][0][1] == value['results'][1][1])))
 
 
 def project_live(root, *, now=None, lookup=baseline, inspect=False):

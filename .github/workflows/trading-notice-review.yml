@@ -34,7 +34,8 @@ jobs:
        !github.event.issue.pull_request && github.event.issue.state == 'open' &&
        github.event.comment.user.type == 'User' && github.event.comment.user.login == github.repository_owner &&
        (contains(github.event.issue.body, '<!-- bassbeermap-trading-review:v1:') ||
-        contains(github.event.issue.body, '<!-- bass-venue-review:')))
+        contains(github.event.issue.body, '<!-- bass-venue-review:') ||
+        contains(github.event.issue.body, '<!-- bass-maps-audit-case:')))
     concurrency:
       group: directory-data
       queue: max
@@ -65,13 +66,13 @@ jobs:
           ALERT_TO: ${{ secrets.ALERT_TO }}
           ALERT_FROM: ${{ secrets.ALERT_FROM }}
         run: python venue_owner_workflow.py consume
-      - name: Acknowledge a new reply on its own case
+      - name: Process the original owner reply on its case
         if: github.event_name == 'issue_comment'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python venue_owner_workflow.py intake
       - name: Handle repository owner response
-        if: github.event_name == 'issue_comment'
+        if: github.event_name == 'issue_comment' && !contains(github.event.issue.body, '<!-- bass-maps-audit-case:')
         env:
           GH_TOKEN: ${{ github.token }}
           BASS_OWNER_DECISION_WORKER: '1'
@@ -80,6 +81,7 @@ jobs:
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.owner_decision == '')
         env:
           GH_TOKEN: ${{ github.token }}
+          BASS_MAPS_OWNER_EMAIL: ${{ vars.BASS_MAPS_OWNER_EMAIL }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
           SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}

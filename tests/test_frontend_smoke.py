@@ -146,6 +146,25 @@ class FrontendSmokeTests(unittest.TestCase):
         self.assertEqual((grade, lat, lng), ('reference', location['lat'], location['lng']))
         self.assertIn(release['rows'][0]['pub_name'].removesuffix(' (PMC)'), query)
 
+    def test_reviewed_directions_postcode_is_separate_from_the_pdf_and_named_link(self):
+        release = json.loads((self.data_root / 'directory-release.json').read_text(encoding='utf-8'))
+        row = next(item for item in release['rows'] if item['pub_name'] == 'Rams Head' and item['postcode'] == 'WA3 2EY')
+        location = release['locations'][row['venue_id']]
+        location['directions_address'] = {'street': '248 Slag Lane', 'postcode': 'WA3 2ED',
+                                          'directory_postcode': 'WA3 2EY', 'checked_at': '2026-11-25',
+                                          'owner_reviewed': True}
+        type(self).release_override = release
+        self.addCleanup(setattr, type(self), 'release_override', None)
+        self.load_directory()
+        fields = self.driver.execute_script("""
+            const item = pubData.find(row => row.venue_id === arguments[0]);
+            const node = document.createElement('div');
+            node.innerHTML = makeVenueDetails(item) + venueMapsLink(item);
+            return [item.postcode, node.querySelector('.reviewed-directions-address')?.textContent,
+                    node.querySelector('a')?.href];
+        """, row['venue_id'])
+        self.assertEqual(fields, ['WA3 2EY', '248 Slag Lane, WA3 2ED', location['google_listing']['maps_url']])
+
     def test_dated_trading_notices_expire_to_review_prompt_and_manual_hides_remain(self):
         release = json.loads((self.data_root / 'directory-release.json').read_text(encoding='utf-8'))
         visible, hidden = (row['venue_id'] for row in release['rows'][:2])

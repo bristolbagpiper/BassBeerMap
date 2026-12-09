@@ -1,80 +1,83 @@
-# Bass Maps audit cases
+# BassBeerMap Maps audit follow-through
 
-The ordinary Hermes browser audit remains read-only. Its current snapshot is a two-slot pair selected by `state/current.json`. The consumer checks both digests, rebuilds the complete report from the retained observations and the live directory, and checks that it matches the stored report. The five-item preview is used for audit output only. A verified partial audit can supply evidence. A stale, unavailable, adoption-only, corrupt or superseded release snapshot produces a hold.
+The installed, read-only Maps browser audit supplies a digest-verified observation and status pair. The existing no-agent case consumer rebuilds the full report and dispatches typed evidence through the same repository App. The issue-only workflow binds each operation to the App actor, live release, venue signature and immutable issue identity. The existing authenticated venue publisher handles original replies, public changes and verified closure. Charles Roe stays with its trading-notice review.
 
-The dedicated no-agent Hermes consumer uses the existing repository-scoped App with Actions write, issues read and contents read. The App dispatches `bass-maps-audit-cases.yml` on `main`. GitHub authenticates App actor `366681427` and binds each submitted venue and pin signature to the current public release. The workflow token has issues write and contents read. The audit launcher receives no credential.
+The case comment records separate decisions for the directory source postcode, the reviewed directions address, and the Maps name, link and point. A saved pin approval covers the point. A published directions address can settle a recorded directions discrepancy without changing the directory input or asserting postal delivery. A label in a Maps URL is a comparison clue. A marker comparison requires an identity-bound coordinate in the place data. A camera centre supplies no marker evidence.
 
-The versioned dispatch carries the stable evidence digest, the observation date and either an allowlisted Maps place path or a search-only or unavailable indication. The relay drops observed query strings and fragments and caps each input at 48,000 bytes and each encoded dispatch request at 64,000 bytes. GitHub verifies that the release served by the public map matches the release on `main`. The issue names the disagreement or missing evidence first, then shows the published venue, the retained Maps URL label, any accepted Maps link, and the references and previous reviews recorded for the premises. Separate reference addresses and postcodes retain their source attribution.
+## Lifecycle
 
-The intake matches cases by venue and case type on authenticated bot issues. Each new case receives a bot comment with the immutable GitHub issue ID and venue binding, so an edited body can still be matched. Conflicting identities or multiple trusted matches produce a hold. Repeated evidence leaves the existing thread alone. Changed evidence is added to that thread while preserving any owner replies and the current open or closed state. A closure observation with a current, due-review trading notice stays with that trading workflow. This covers the Charles Roe notice with review date 10 December. A trading observation without a separate review route has its own triage case.
+- The first V4 assessment uses the current release, applicable recorded reviews, and the verified audit projection. Existing issue bodies, immutable IDs and replies are preserved.
+- Open Maps questions become eligible for the targeted audit at 06:00 UTC on the following day. The existing 07:40 Europe/London browser job gives up to ten due venues priority within its normal 45-venue cap. It tries the published CID for a venue that has one and uses the verified venue search otherwise. Oldest eligible requests run first. Eligibility is an earliest time, subject to the scheduler and cap.
+- The case job stores the next due time, attempt and request token in `maps-followups.json` and writes the queue to `maps-recheck-requests.json` in the audit state directory. The audit verifies its input and output, then saves one result file per selected token. That result identifies the exact venue binding and browser and audit execution. An attempted unavailable result and a selected venue the browser failed to reach are recorded separately. An audit that does not run leaves the request due.
+- The case job reconciles a targeted result even when the ordinary audit receipt is complete or the current scan produced no usable snapshot. After the first unresolved result, the next targeted check becomes eligible at 06:00 UTC on the following day. After two results, the existing daily publisher takes over, including cases with legacy exhausted, postal or reply holds.
+- Search-only repeats, unavailable results, camera movement and new audit IDs alone do not reset the budget. A materially different, identity-bound named comparison can reopen the same automation-closed issue for review. Human closures and a newer unprocessed owner reply hold automatic reopening. Issue identity or release mismatches hold the operation. Targeted outcomes older than fourteen days require review.
 
-The workflow asks a concrete question on the case and sends the link through the existing owner SMTP path when the release-bound evidence merits a new decision. Ambiguity, stale comparisons and prior decisions stay in triage. The case records replies as review evidence. An approved public change follows the existing checked approval workflow. The audit intake does not run the publisher. Email attempts are reserved on the case before SMTP. A confirmed pre-send failure can be retried up to three total attempts. If SMTP may already have accepted the message, the receipt reports a hold and the workflow leaves the delivery alone. Check SMTP evidence and the issue thread before resolving that hold separately.
+## Original owner replies and publication
 
-## Verify the implementation
+The existing venue publisher reviews candidates on its 05:23 UTC GitHub schedule and processes owner replies on their original issue. It binds one outstanding question to the immutable issue, evidence generation, field and exact published state. GitHub REST and edit metadata must agree on the latest owner-authored original reply. Older, edited, superseded, non-owner and out-of-scope replies never authorize a change. The issue records an unrecognised reply once and retains the original response choices. An explicit decision to retain a field is recorded as owner disposition.
 
-From the exact implementation worktree, use the existing installed Python. Set `$auditState` to the installed audit's `state` directory and `$receiptOut` to a local path outside the checkout.
+The publisher checks the named Food Standards Agency establishment and compares any available bound CAMRA source. A conflicting address cannot authorize publication. The directions question can accept a full address and numeric FSA establishment for a fresh check, or the explicit choice to retain the current directions setting. A verified directions change changes only the directions field. The PDF postcode remains the directory input and the website displays the directions address separately.
+
+Maps audit distance and URL labels supply leads. The publisher checks exact business, address and identity-bound marker evidence in an anonymous Google panel, checks the published CID and competing candidate CIDs, and verifies the rendered BassBeerMap marker and visitor destination. A CID and a nearby point alone never settle the visitor question. If the evidence is insufficient to propose a change, the publisher asks about the current link setting or published point. A link-only approval retains the saved BassBeerMap point. A marker change requires a separate explicit reply for the current verified CID.
+
+Every data change runs through the existing protected candidate, fresh evidence re-check and Pages readback. Directions publication also reads the rendered address. A Maps link or marker change must read back the exact rendered visitor destination. Three failed rendered readbacks return the field to publisher review for a fresh disposition, without repeating the publication. An unavailable exact public release is checked on each daily review with a bounded Pages retry. Evidence errors retry on the next two daily reviews for the same original. A fresh original can provide new evidence or explicitly retain the field. The publisher records the closure reason and retries a missed close against the same issue.
+
+The issue question and reply path operate with email disabled. After acceptance, the existing scheduled publisher can send one email per issue field when `BASS_MAPS_OWNER_EMAIL=1`. The email points to the original issue. Delivery retries only confirmed failures before sending, at most three attempts. An uncertain delivery or a reply stops subsequent sends for that field. The case workflow has no SMTP credentials or publication permission.
+
+Cases absent from the verified projection appear in `unmatched_cases`. A V2 or V3 receipt by itself cannot establish the original observations needed to migrate an unmatched case.
+
+The following public inventory cross-check used the branch base `1c1afa97e630ad5397d7a6675dc9b544dc690cab`. The case numbers and immutable bot anchors were checked against the live public issue threads. The expected steps below are provisional until the original local observations and the captured baseline pass inventory replay.
+
+| Case | Scope already recorded | Expected first step |
+| --- | --- | --- |
+| [#55 Waveney](https://github.com/bristolbagpiper/BassBeerMap/issues/55) | Saved point approved. PDF uses NR32 3LN and CAMRA and FSA use NR33 9JT. | Target the named listing. Independent directions postcode and public link remain open. |
+| [#56 Rams Head](https://github.com/bristolbagpiper/BassBeerMap/issues/56) | Saved point approved. PDF uses WA3 2EY and CAMRA uses WA3 2ED. | Recheck the published CID directly. Independent directions postcode remains open. |
+| [#57 Lime Kiln](https://github.com/bristolbagpiper/BassBeerMap/issues/57) | PDF DE4 4RF and reviewed directions DE4 4FR serve distinct purposes. | Recheck the published CID, which differs from the audit candidate, and compare its marker. |
+| [#58 Red Lion, Hollington](https://github.com/bristolbagpiper/BassBeerMap/issues/58) | Saved point approved. Pub menu and PDF use DE6 3HA, CAMRA uses DE6 3AG. | Recheck the published CID. Independent directions postcode remains open. |
+| [#59 White Hart, Tean](https://github.com/bristolbagpiper/BassBeerMap/issues/59) | Saved point approved. PDF uses ST10 4DZ and CAMRA uses ST10 4DY. | Recheck the published CID. Independent directions postcode remains open. |
+| [#60 Grey Horse](https://github.com/bristolbagpiper/BassBeerMap/issues/60) | Saved point approved. The earlier Maps marker decision covers its recorded comparison. PDF uses DH8 6NF and CAMRA and FSA use DH8 6NE. | Target the Maps candidate. Independent directions postcode and public link remain open. |
+| [#61 Amber Hotel](https://github.com/bristolbagpiper/BassBeerMap/issues/61) | Directions use DE55 7LL. A public link identifies The Amber and the audit retained a search. | Recheck the published CID directly for the name, listing and point. |
+| [#62 1852 Brewery Co](https://github.com/bristolbagpiper/BassBeerMap/issues/62) | Reviewed alias, published and observed CID match, directions use LE18 2DH, and the saved building point was reviewed. | Confirm the exact named panel and rendered visitor destination before settling the Maps fields. |
+| [#63 Nelson Inn](https://github.com/bristolbagpiper/BassBeerMap/issues/63) | Directions use ST8 6PW, PDF uses ST8 6PH, and the earlier review expressly retained the discrepancy for follow-up. | Target the named listing. Independent postcode and public link remain open. |
+| [#64 Arkwrights](https://github.com/bristolbagpiper/BassBeerMap/issues/64) | Published and observed CID agree. The reviewed DE56 1AP reference is separate from PDF DE56 1UP and the release has no directions address. | Target the published CID. The unresolved directions address stays open. |
+
+## No-write acceptance
+
+Run from this implementation worktree using the installed Python. An exact historical replay uses the matching production release checkout and an `--as-of` timestamp within 48 hours after the retained scheduled execution. Without `--as-of`, the command enforces freshness against the current clock.
 
 ~~~powershell
-& $python -B -m unittest discover -s tests -p test_bass_maps_cases.py -v
-& $python -B -m tests.accept_bass_maps_cases --audit-state $auditState --release-root . --git $git |
-    Set-Content -Encoding utf8 $receiptOut
-& $python -B -m tests.accept_bass_maps_cases --audit-state $auditState --live
+& $python -B -m unittest discover -s tests -v
+& $python -B -m unittest -v tests.test_bass_maps_owner tests.test_bass_maps_cases tests.test_hermes_google_audit tests.test_venue_owner_worker tests.test_venue_owner_maps
+& $python -B -m tests.accept_bass_maps_cases --audit-state $auditState --release-root $releaseCheckout --git $git --inventory $baselineIssues --expected-count 10 --as-of $replayUtc
+& $git diff --check
 ~~~
 
-The offline replay reads the release and registry from the specified Git checkout's HEAD. Use a checkout with the matching release and the audit source in its history. The live replay verifies public main and Pages and, when the audit source differs from current main, uses the same GitHub compare endpoint as production by anonymous GET.
+Use the captured `cache/scratch/maps-followthrough-baseline.json` as `$baselineIssues`. Inventory mode checks current issue bodies and anchors by anonymous GitHub GET, rebuilds the real observation projection, and then uses a local mock for all issue operations. It prints the disposition and UTC due time for each case and requires a repeat with zero mock writes. Run the same command with `--live` in place of `--release-root` and `--git` to verify the release served by Pages against current main. The checkout must still serve the same release as the retained evidence for that replay to work.
 
-Both modes start with an empty mock issue inventory and run the production intake. The JSON includes the source and release commits, real audit and browser execution IDs, mock issues and immutable IDs, and the rendered case text. It checks creation, a same-audit repeat and a repeat with a distinct mock audit ID. Both repeats must reuse the same cases with zero additional issue writes or email attempts.
+The regression tests cover V2 replay and upgrades from both old pinned install inventories, due and overdue targeted results, an entirely unavailable batch, original reply authorization, retained and rejected changes, evidence retries, exact public readback, and recovery after a lost close write. The browser smoke suite exercises the public directions address alongside the unchanged PDF postcode and named Maps link.
 
-The existing Validate coordinates workflow runs those unit tests as part of its full suite. The owner verifies the workflow run's `head_sha` against the reviewed implementation before promotion.
+## Installation and replay after review and promotion
 
-## Refresh the current installed job after the owner resets the issue inventory
-
-1. The owner completes the planned deletion of the original Maps audit cases and checks that no earlier Maps case intake is queued or running. Run the read-only `--live` mock replay against the current retained snapshot and confirm that it contains the expected named cases. The intake still requires a scheduled snapshot no older than 48 hours, a matching live release, and an audit source on `main`. Use a fresh ordinary audit if the snapshot no longer meets those checks.
-2. After protected validation and promotion, use the installer from the same checkout path that supplied the existing launcher. Keep its existing job ID, audit state, case state, Python, App configuration and scheduler context. Pass the full promoted implementation SHA with `--revision`. Run the installer and its `--check` command as described below, skipping the unbound stage and cron creation for this existing job. The installer verifies the old launcher against its pinned commit before replacing it.
-3. Run the existing native Maps case job after the issue reset and installation. Keep the old receipts in the existing state directory. The new dispatch version gives this audit its own receipt and lets the installed consumer submit it once with the new evidence. The workflow creates the new cases from the empty inventory and records their immutable IDs.
-4. After the Actions run finishes, run the same installed job again to reconcile its receipt. Verify the successful Actions run, each new issue title and body, and unchanged issue count and IDs across repeats. Use the installed job for dispatch and receipt reconciliation.
-
-## Activate after promotion
-
-1. Promote the reviewed implementation to `main` through the existing process. Check the ordinary audit install using the existing audit installer's `--check` with its existing pinned revision. Run the read-only live replay above. Keep the browser job and its schedule as they are.
-2. On the scheduler host, set `$revision` to the full promoted implementation SHA. Use the existing Hermes scheduler executable and Python, the existing App ID and private key path, and a new case-consumer state directory separate from the audit installation. Use the existing Hermes site-packages path only if the scheduler Python relies on it for cryptography. Retain the current NTFS ACL for the key. No App secret belongs in the worktree or browser invocation.
-3. Stage the inert launcher and reserve the native job. Skip this step if the case job already exists. The launcher cannot dispatch until it is bound to that job's ID. The example runs four times an hour after the existing 07:40 audit, giving late audits and retries another pass.
+Both existing pinned Maps jobs need the reviewed commit. Upgrade the browser audit job using `install_hermes_google_audit.py`, then upgrade the case consumer using `install_hermes_bass_maps_cases.py`. Keep their existing native job IDs, scripts, schedules and state paths. The installers verify the prior committed launcher and app inventory before replacing the launchers. The owner route runs from the promoted repository in the existing GitHub workflow. The native owner-reply job and its pinned launcher require no upgrade.
 
 ~~~powershell
-$appReadbackArgs = @(
-    '--github-app-readback', '--hermes-home', $hermesHome,
-    '--github-app-id', $appId, '--github-app-key-file', $appKeyPath
+$auditArgs = @(
+    '--revision', $revision, '--git', $git, '--state-dir', $auditInstall,
+    '--runtime', $auditRuntime, '--job-id', $auditJobId
 )
-if ($sitePackages) { $appReadbackArgs += @('--hermes-site-packages', $sitePackages) }
-& $python -B hermes_owner_decisions.py @appReadbackArgs
-
-$installArgs = @(
-    '--revision', $revision,
-    '--git', $git,
-    '--hermes-home', $hermesHome,
-    '--hermes-python', $python,
-    '--audit-state', $auditState,
-    '--state-dir', $caseState,
-    '--github-app-id', $appId,
-    '--github-app-key-file', $appKeyPath
+$caseArgs = @(
+    '--revision', $revision, '--git', $git, '--hermes-home', $hermesHome,
+    '--hermes-python', $casePython, '--audit-state', $auditState,
+    '--state-dir', $caseState, '--github-app-id', $appId,
+    '--github-app-key-file', $appKeyPath, '--job-id', $caseJobId
 )
-if ($sitePackages) { $installArgs += @('--hermes-site-packages', $sitePackages) }
-& $python -B install_hermes_bass_maps_cases.py @installArgs --job-id unbound
-& $hermes cron create '12,27,42,57 8-11 * * *' --name 'BassBeerMap Maps audit cases' --no-agent --script bass_maps_cases_daily.py --interpreter $python --deliver local
+if ($sitePackages) { $caseArgs += @('--hermes-site-packages', $sitePackages) }
+& $auditPython -B install_hermes_google_audit.py @auditArgs
+& $auditPython -B install_hermes_google_audit.py @auditArgs --check
+& $casePython -B install_hermes_bass_maps_cases.py @caseArgs
+& $casePython -B install_hermes_bass_maps_cases.py @caseArgs --check
 ~~~
 
-4. Take the native job ID returned by Hermes, set `$caseJobId` to that exact ID and bind and verify the launcher. If the case job already exists, use its ID and skip registration. Keep the existing publisher and owner reply worker on their own existing jobs.
+Use the full promoted SHA and the existing launchers' configured interpreter, runtime, paths and job IDs. `$auditInstall` is the directory containing the browser launcher, and `$auditState` is its `state` child. Use the exact checkout path already bound to the installed consumer. Keep the old receipts and existing issue inventory in place. Wait for old intake workflows to finish before upgrading.
 
-~~~powershell
-& $python -B install_hermes_bass_maps_cases.py @installArgs --job-id $caseJobId
-& $python -B install_hermes_bass_maps_cases.py @installArgs --job-id $caseJobId --check
-~~~
-
-5. Observe the next ordinary browser run and scheduled case intake. Compare the audit ID, scheduler execution ID, browser ID and release ID with the verified local snapshot. The consumer prints its per-part receipt filenames and GitHub Actions run IDs. Read `$caseState/receipt-*.json` for each attempt and per-venue issue number and disposition. Read the corresponding GitHub run metadata with the command below and confirm the actor, branch, workflow file and successful conclusion. Check the linked issue numbers and observe a later ordinary audit with unchanged material before calling the live proof complete.
-
-~~~powershell
-& curl.exe -fsS "https://api.github.com/repos/bristolbagpiper/BassBeerMap/actions/runs/$runId"
-Get-Content -LiteralPath (Join-Path $caseState $receiptName) -Raw
-~~~
-
-GitHub attaches `bass-maps-receipt` to each intake run. The consumer validates the archive digest and keeps the complete and partial per-venue results locally. An ambiguous dispatched response is reconciled by correlation ID before retry. Queued runs have a bounded wait. Failed or incomplete receipts are retried for the current snapshot, up to five dispatch attempts per part. A replacement snapshot supersedes old outstanding work after its results are read back. Check `needs_attention` for case identity conflicts or delivery gaps. The `unmatched_cases` summary identifies existing bot cases outside this audit's projection.
+A fresh, release-matching audit with a completed V2 or V3 intake receives one separate content-addressed V4 receipt. Reconciliation reuses the authenticated issues, records the lifecycle once, and leaves the old receipt files intact. If the recorded snapshot is stale, let the ordinary audit run first. After the case job's first dispatch, inspect the corresponding GitHub Actions artifact and its local receipt. On the next scheduled passes, check the queue, the browser execution-bound result, and the matching issue journal revision. Compare the issue IDs and write counts across repeat runs. Keep any unmatched or held cases visible in the readback.

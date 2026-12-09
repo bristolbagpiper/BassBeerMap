@@ -298,7 +298,7 @@ class VenueWorkerTests(unittest.TestCase):
 
         self.comment(27, 307, NEUTRAL_PIN)
         payload = self.payload(27)
-        for destination in ('http://camra.org.uk/pubs/119695', 'https://127.0.0.1/pubs/119695',
+        for destination in ('http://camra.org.uk/pubs/119695', 'https://127.0.0.1/pubs/119695', 'https://[',
                             '/pubs/another-119696', '/pubs/119695?redirect=other'):
             with self.subTest(destination=destination):
                 def redirect(request, timeout):
@@ -546,6 +546,7 @@ class TradingEvidenceTests(unittest.TestCase):
             ('<p>Pub reopened on 1 December 2026.</p>', 'Withdraw the notice. It has reopened.', None),
             ('<p>Pub reopened on 10 December 2026.</p>', 'Withdraw the notice. It has reopened.', None),
             ('<p>Pub will reopen on 8 December 2026.</p>', 'Withdraw the notice. It has reopened.', None),
+            ('<p>Pub reopened on 8 December 2026 but has closed again.</p>', 'Withdraw the notice. It has reopened.', None),
             (banner.replace('24/12/2026', '07/12/2026'), 'Keep the notice. Review on 2026-12-20', None),
             (banner + '<p>Pub reopened on 8 December 2026.</p>', 'Keep the notice. Review on 2026-12-20', None),
             (banner.replace('03/12/2026', '03/09/2026'), 'Keep the notice. Review on 2026-12-20', None),

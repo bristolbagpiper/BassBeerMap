@@ -239,7 +239,9 @@ recipient.
 
 Install from the full reviewed commit SHA after it is available locally, then
 create the script-only native job once. For a later revision rerun the
-installer with the same state and credential paths.
+installer with the same state and credential paths. The revised interpreter
+prompt recognizes source-neutral pin replies through the existing decision
+payload.
 
 ```powershell
 python -B install_hermes_owner_decisions.py --revision $reviewedSha --hermes-home $hermesRoot --state-dir $bassDecisionState --hermes-python $hermesPython --github-app-id $bassAppId --github-app-key-file $bassAppKeyFile

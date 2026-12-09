@@ -60,6 +60,17 @@ def source_route(urls, pattern):
     return next((item for item in matches if '-' in item[1]), matches[0])
 
 
+def camra_url(origin, target, source_id):
+    try:
+        resolved = urljoin(origin, target) if target else ''
+    except ValueError as error:
+        raise EvidenceHold('invalid-camra-location') from error
+    match = re.fullmatch(CAMRA, resolved)
+    if not match or match[1] != source_id:
+        raise EvidenceHold('camra-location-identity-mismatch')
+    return resolved
+
+
 def pc_in(value):
     matches = {postcode(item) for item in re.findall(rf'\b{POSTCODE}\b', value, re.I)}
     return next(iter(matches)) if len(matches) == 1 else None
@@ -195,7 +206,7 @@ def camra_status(page, today):
             raise EvidenceHold('camra-closure-stale-or-conflicting')
         return status, since
     if (len(reopening) == 1 and earliest <= (since := reopening.pop()) <= updated
-            and not re.search(r'\b(?:has not reopened|(?:remains|is (?:still |currently )?) '
+            and not re.search(r'\b(?:has not reopened|(?:remains |is (?:still |currently )?)'
                               r'(?:(?:temporarily|permanently) )?closed|closed again|will close|'
                               r'(?:but|and) (?:has )?closed)\b', prose, re.I)):
         return 'reopened', since
@@ -235,6 +246,7 @@ class Evidence:
             raise EvidenceHold('invalid-provider-response') from error
 
     def camra(self, url, source_id):
+        camra_url(url, url, source_id)
         try:
             return url, self.fetch(url)
         except ProviderHTTP as error:
@@ -247,8 +259,8 @@ class Evidence:
 
     def fsa(self, source_id):
         try:
-            source = load_strict(self.fetch(FSA_API + source_id, headers={'x-api-version': '2',
-                                                                          'Accept': 'application/json'}))
+            response = self.fetch(FSA_API + source_id, headers={'x-api-version': '2', 'Accept': 'application/json'})
+            source = load_strict(response)
         except EvidenceHold:
             raise
         except (ValueError, RecursionError) as error:

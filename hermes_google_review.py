@@ -89,7 +89,7 @@ def _reason(category):
     }.get(category)
 
 
-def build_status(root, receipts, now=None, *, batch=None):
+def build_status(root, receipts, now=None, *, batch=None, finding_evidence=None):
     root = Path(root)
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None or now.utcoffset() != timedelta(0):
@@ -103,7 +103,7 @@ def build_status(root, receipts, now=None, *, batch=None):
     if not isinstance(receipts, dict) or set(receipts) != {'schema_version', 'observations'} or type(receipts['schema_version']) is not int or receipts['schema_version'] != 1 or not isinstance(receipts['observations'], list):
         raise ValueError('Invalid Hermes receipt document')
     attempts, unavailable_attempts, conclusive, ambiguous, closures = {}, {}, {}, {}, {}
-    seen = set()
+    seen, evaluated = set(), {}
     for index, item in enumerate(receipts['observations']):
         if not isinstance(item, dict) or set(item) not in (OBSERVATION_FIELDS, OBSERVATION_FIELDS | {'business_status'}):
             raise ValueError(f'Malformed observation at index {index}: unsupported fields')
@@ -144,6 +144,8 @@ def build_status(root, receipts, now=None, *, batch=None):
         if unavailable:
             unavailable_attempts[item['venue_id']] = max(unavailable_attempts.get(item['venue_id'], attempted), attempted)
         if checked:
+            if finding_evidence is not None:
+                evaluated[(item['venue_id'], checked, category)] = item
             if 'business_status' in item:
                 closures[(item['venue_id'], checked)] = item['business_status']
             if category in CONFLICTS or category == 'identity_and_pin_consistent':
@@ -179,12 +181,17 @@ def build_status(root, receipts, now=None, *, batch=None):
                 finding.update(checked_at=checked.isoformat(), current_pin=item['current_pin'],
                                business_status=closure)
             findings.append(finding)
+            if finding_evidence is not None:
+                finding_evidence[identifier] = [evaluated[identifier, checked, category]
+                                                for category in sorted(categories & CONFLICTS)]
     for identifier, checked in ambiguous.items():
         if identifier not in conclusive or checked > conclusive[identifier][0]:
             item = by_id[identifier]
             findings.append(dict(venue_id=identifier, pub_name=item['pub_name'], place_name=item['place_name'],
                                  postcode=item['postcode'], status='review_needed', reason=_reason('ambiguous'),
                                  binding_signature=item['binding_signature']))
+            if finding_evidence is not None:
+                finding_evidence.setdefault(identifier, []).append(evaluated[identifier, checked, 'ambiguous'])
     total = len(queue)
     issues = []
     configured = True

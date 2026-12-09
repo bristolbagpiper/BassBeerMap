@@ -41,7 +41,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def committed_files(repo, git, revision):
+def committed_files(repo, git, revision, filenames=APP_FILES):
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GIT_')}
     env.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1',
                GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT='0')
@@ -53,15 +53,15 @@ def committed_files(repo, git, revision):
     if read_git('rev-parse', '--verify', revision + '^{commit}').strip().decode('ascii') != revision:
         raise ValueError('Use the full implementation commit SHA')
     files = {}
-    entries = read_git('ls-tree', '-z', revision, '--', *APP_FILES).rstrip(b'\0').split(b'\0')
+    entries = read_git('ls-tree', '-z', revision, '--', *filenames).rstrip(b'\0').split(b'\0')
     for entry in entries:
         fields, filename = entry.decode('ascii').split('\t')
         mode, kind, blob = fields.split()
-        if mode not in ('100644', '100755') or kind != 'blob' or filename not in APP_FILES:
+        if mode not in ('100644', '100755') or kind != 'blob' or filename not in filenames:
             raise ValueError('Audit payload must consist of tracked regular files')
         files[filename] = read_git('cat-file', 'blob', blob)
         compile(files[filename], filename, 'exec')
-    if set(files) != set(APP_FILES):
+    if set(files) != set(filenames):
         raise ValueError('Commit does not contain all pinned audit files')
     files['implementation.json'] = (json.dumps({'commit': revision}, sort_keys=True) + '\n').encode('ascii')
     return files

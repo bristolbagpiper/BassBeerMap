@@ -1,0 +1,54 @@
+name: Bass Maps audit cases
+run-name: Bass Maps audit ${{ inputs.correlation }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      audit_cases:
+        description: Typed projection of the installed audit snapshot
+        required: true
+        type: string
+      correlation:
+        description: Dispatch correlation ID
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  intake:
+    if: >-
+      github.repository == 'bristolbagpiper/BassBeerMap' &&
+      github.ref == 'refs/heads/main' && github.actor_id == '366681427' &&
+      github.event.sender.id == 366681427 && github.run_attempt == '1'
+    concurrency:
+      group: bass-maps-audit-cases
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Record audit cases and receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          ALERT_FROM: ${{ secrets.ALERT_FROM }}
+        run: python3 -B bass_maps_case_intake.py
+      - name: Retain per-venue receipts
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bass-maps-receipt
+          path: bass-maps-receipt.json
+          retention-days: 14
+          if-no-files-found: error

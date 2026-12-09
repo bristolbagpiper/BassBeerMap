@@ -7,6 +7,7 @@ import re
 import tempfile
 from urllib.parse import unquote_plus, urlsplit
 
+from bass_maps_recheck import on_demand_start
 from build_place_review_queue import digest, signatures, valid_google_result_url
 from directory_release import point_valid
 from hermes_google_audit import AuditBlocked, baseline, read_bytes, read_json, sha256
@@ -302,8 +303,11 @@ def validate_payload(value):
     if 'recheck' in value:
         check = value['recheck']
         if (value['parts'] != 1 or len(value['cases']) != 1 or kind(value['cases'][0][3]) != 'named-listing'
-                or not valid_recheck(check)
-                or not parse_utc(check['due']) <= parse_utc(check['observed']) <= parse_utc(value['finished'])):
+                or not valid_recheck(check)):
+            raise ValueError('invalid_targeted_recheck')
+        due, observed, completed = (parse_utc(raw) for raw in (check['due'], check['observed'], value['finished']))
+        start = on_demand_start(check['on_demand'], check['token'], due, completed) if 'on_demand' in check else due
+        if not start <= observed <= completed or ('on_demand' in check and check['results'] == [['not_reached', 'unavailable']]):
             raise ValueError('invalid_targeted_recheck')
     return value
 
@@ -324,8 +328,9 @@ def valid_recheck_result(item):
 
 
 def valid_recheck(value):
+    fields = {'issue', 'issue_id', 'token', 'due', 'observed', 'results'}
     return (type(value) is dict
-            and set(value) == {'issue', 'issue_id', 'token', 'due', 'observed', 'results'}
+            and set(value) in (fields, fields | {'on_demand'})
             and all(type(value[key]) is int and 0 < value[key] < 10**20 for key in ('issue', 'issue_id'))
             and matches(value['token'], HEX)
             and all(matches(value[key], r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:\+00:00|Z)')

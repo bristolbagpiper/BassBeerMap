@@ -246,7 +246,8 @@ class Intake:
         may_reopen = not owner or (original(owner) and accepted_owner.get('owner') == receipt_key(issue, owner))
         if not anchored:
             raise ValueError('followup_requires_immutable_issue_anchor')
-        if check and (not previous or case[2] not in anchored or issue['id'] != check['issue_id']):
+        if check and (not previous or previous['binding'] != case[1] or case[2] not in anchored
+                      or issue['id'] != check['issue_id']):
             return dict(result, disposition='recheck_held')
         reopening = False
         if issue['state'] != 'open' and not check and previous and bot(issue.get('closed_by')):
@@ -257,6 +258,8 @@ class Intake:
             if previous.get('reopen') and previous['binding'] == case[1] and may_reopen:
                 assessed, reopening = previous, True
         if issue['state'] != 'open' and not reopening:
+            if check and 'on_demand' in check:
+                return dict(result, disposition='recheck_held')
             if previous and previous['binding'] == case[1]:
                 return dict(result, followup=(previous if previous['status'] == 'complete'
                                               else dict(previous, status='closed_externally', due=None)))
@@ -265,7 +268,7 @@ class Intake:
         if reopening:
             state = dict(assessed, reopen=True)
         elif check:
-            state = resolve_state(previous, location, check, self.now)
+            state = resolve_state(previous, location, check, self.now, finished=parse_utc(self.payload['finished']))
             if state is None:
                 return dict(result, disposition='recheck_held')
         else:

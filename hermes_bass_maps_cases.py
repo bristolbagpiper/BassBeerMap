@@ -15,7 +15,7 @@ from zipfile import BadZipFile, ZipFile
 from bass_maps_cases import (APP_ACTOR, APP_LOGIN, DISPATCH_LIMIT, MAX_RECHECKS, MAX_RECHECK_AGE, PAYLOAD_VERSION, RECEIPT_VERSION,
                              REPO, UUID, WORKFLOW, case_key, digest, encode, google_result, load_strict,
                              matches, parse_utc, payloads, project_live, read_bytes, sha256, utc_now, validate_payload)
-from bass_maps_recheck import MAX_QUEUE, REQUESTS, outcome_file, target
+from bass_maps_recheck import MAX_QUEUE, REQUESTS, claimed_tokens, demand_runs, on_demand_start, outcome_file, target
 from github_owner_app import AppInstallationError, OwnerReplyApp, check_key_path, checked_site_packages
 from hermes_file_lock import acquire_file_lock, release_file_lock
 from hermes_google_runner import atomic_json
@@ -187,6 +187,14 @@ def verify_receipt(receipt, payload, run_id, correlation):
                 raise ValueError('missing_recheck_request_receipt')
         elif item.get('recheck'):
             raise ValueError('unexpected_recheck_request_receipt')
+        check = payload.get('recheck', {})
+        if 'on_demand' in check and item['disposition'] == 'rechecked':
+            result = (followup or {}).get('result') or {}
+            if (issue != check['issue'] or record != check['issue_id'] or not followup
+                    or followup.get('event') != check['token'] or result.get('on_demand') != check['on_demand']['issued_at']
+                    or result.get('digest') != check['on_demand']['digest'] or result.get('original_due') != check['due']
+                    or result.get('at') != check['observed'] or result.get('observations') != check['results']):
+                raise ValueError('wrong_on_demand_receipt')
         observed.add(key)
     if receipt['state'] == 'complete' and (observed != set(expected) or any(
             item['disposition'] == 'failed' for item in receipt['cases'])):
@@ -218,21 +226,21 @@ def keep_followups(store, payload, receipt):
                                  visits=latest['visits'], result=latest['result'])
 
 
-def recheck_payload(path, item, now):
+def recheck_payload(proof, item, now):
     request = item['request']
-    if path.is_symlink():
-        raise ValueError('linked_recheck_outcome')
-    proof = load_strict(read_bytes(path))
     if proof['request'] != request:
         raise ValueError('recheck_outcome_request_mismatch')
     finished, due = parse_utc(proof['finished']), parse_utc(request['due'])
     if finished < now - MAX_RECHECK_AGE:
         raise ValueError('recheck_outcome_expired')
+    grant = proof.get('on_demand')
+    earliest = on_demand_start(grant, request['token'], due, finished) if grant is not None else due
     rows = proof['rows']
-    if (not due <= finished <= now or not isinstance(rows, list) or len(rows) > 2
+    if (not earliest <= finished <= now or not isinstance(rows, list) or len(rows) > 2
+            or (grant is not None and not rows)
             or any(row['provider'] != 'hermes-browser' or row['venue_id'] != request['venue']
                    or row['binding_signature'] != request['binding']
-                   or not due <= parse_utc(row['attempted_at']) <= finished
+                   or not earliest <= parse_utc(row['attempted_at']) <= finished
                    or bool(row['checked_at']) == (row['category'] == 'unavailable')
                    or row['checked_at'] and not parse_utc(row['attempted_at']) <= parse_utc(row['checked_at']) <= finished
                    for row in rows)
@@ -243,20 +251,55 @@ def recheck_payload(path, item, now):
     check.update(observed=max((row['checked_at'] or row['attempted_at'] for row in rows),
                               key=parse_utc, default=proof['finished']),
                  results=results or [['not_reached', 'unavailable']])
+    if grant is not None:
+        check['on_demand'] = grant
     return validate_payload(dict(v=PAYLOAD_VERSION, audit=proof['audit'], browser=proof['browser'],
                                  source=proof['source'], release=proof['release'], finished=proof['finished'],
                                  part=1, parts=1, cases=[item['case']], recheck=check))
 
 
-def recheck_plans(audit_state, followups, now, gaps):
+def demand_outcomes(audit_state, authorized):
+    runs = demand_runs(audit_state, lambda path: load_strict(read_bytes(path)))
+    if authorized is not None:
+        if authorized not in runs or not runs[authorized].get('results'):
+            raise ValueError('on_demand_run_has_no_verified_results')
+        runs = {authorized: runs[authorized]}
+    outcomes = {}
+    for key, run in runs.items():
+        if 'results' not in run:
+            continue
+        grant = run['grant']
+        requests = {item['token']: item for item in run['requests']}
+        if (key != grant['digest'] or key != run['digest'] or sorted(requests) != grant['tokens']
+                or grant['issued_at'] != run['issued_at'] or set(run['results']) - requests.keys()):
+            raise ValueError('on_demand_proof_scope_mismatch')
+        for token, rows in run['results'].items():
+            if token in outcomes:
+                raise ValueError('duplicate_on_demand_outcome')
+            outcomes[token] = dict(request=requests[token], rows=rows, finished=run['finished'],
+                                   audit=run['audit'], browser=run['browser'], source=run['source_commit'],
+                                   release=run['release_id'], on_demand=grant)
+    return outcomes, claimed_tokens(runs)
+
+
+def recheck_plans(audit_state, followups, now, gaps, outcomes, *, demand_only):
     for item in followups.values():
         request = item['request']
         if request is None:
             continue
         try:
             path = outcome_file(audit_state, request['token'])
-            if path.exists() or path.is_symlink():
-                yield recheck_payload(path, item, now)
+            if path.is_symlink():
+                raise ValueError('linked_recheck_outcome')
+            if request['token'] in outcomes:
+                if path.exists():
+                    raise ValueError('conflicting_recheck_outcomes')
+                yield recheck_payload(outcomes[request['token']], item, now)
+            elif not demand_only and path.exists():
+                proof = load_strict(read_bytes(path))
+                if 'on_demand' in proof:
+                    raise ValueError('unexpected_on_demand_proof')
+                yield recheck_payload(proof, item, now)
         except (OSError, ValueError, KeyError, TypeError) as error:
             reason = str(error) if type(error) is ValueError and matches(str(error), r'[a-z_]{1,80}') else type(error).__name__
             gaps.append({'issue': request['issue'], 'disposition': 'recheck_outcome_held', 'reason': reason})
@@ -321,27 +364,37 @@ def reconcile(record, actions, now, save, *, current):
     save()
 
 
-def consume(audit_state, state, get_actions, *, now=None, lookup=project_live):
+def consume(audit_state, state, get_actions, *, now=None, lookup=project_live, authorized=None):
     now = now or utc_now()
     lock = acquire_file_lock(state / 'consumer.lock')
     if lock is None:
         return {'state': 'already_running'}
     try:
         followups, gaps = read_followups(state), []
-        error = None
-        try:
-            current, status, cases = lookup(audit_state, now=now)
-            plans = {digest(payload): payload for payload in payloads(current, status, cases)}
-        except (OSError, ValueError, KeyError, TypeError) as failure:
-            plans, error = {}, str(failure) if re.fullmatch(r'[a-z_]{1,80}', str(failure)) else type(failure).__name__
+        plans, error = {}, None
+        if authorized is None:
+            try:
+                current, status, cases = lookup(audit_state, now=now)
+                plans = {digest(payload): payload for payload in payloads(current, status, cases)}
+            except (OSError, ValueError, KeyError, TypeError) as failure:
+                error = str(failure) if re.fullmatch(r'[a-z_]{1,80}', str(failure)) else type(failure).__name__
         # Targeted receipts are independent of the rotating snapshot. An
         # already completed audit or a fully unavailable batch cannot mask them.
-        follow_plans = {digest(payload): payload for payload in recheck_plans(audit_state, followups, now, gaps)}
+        try:
+            outcomes, claimed = demand_outcomes(audit_state, authorized)
+        except (OSError, ValueError, KeyError, TypeError) as failure:
+            if authorized is not None:
+                raise
+            outcomes, claimed = {}, set()
+            gaps.append(dict(disposition='on_demand_store_held', reason=type(failure).__name__))
+        follow_plans = {digest(payload): payload for payload in recheck_plans(
+            audit_state, followups, now, gaps, outcomes, demand_only=authorized is not None)}
         plans = {**follow_plans, **plans}
         active = {}
         candidates = list(state.glob('receipt-*.json'))
         for path in candidates:
-            if path.stat().st_mtime < (now - timedelta(days=3)).timestamp() and path.stem.removeprefix('receipt-') not in plans:
+            if (authorized is None and path.stat().st_mtime < (now - timedelta(days=3)).timestamp()
+                    and path.stem.removeprefix('receipt-') not in plans):
                 continue
             if path.is_symlink():
                 raise ValueError('invalid_local_receipt_path')
@@ -351,10 +404,13 @@ def consume(audit_state, state, get_actions, *, now=None, lookup=project_live):
                 # lifecycle. Keep the original bytes and reconcile the V4
                 # projection under its own content-addressed receipt.
                 continue
+            if (authorized is not None
+                    and record['payload'].get('recheck', {}).get('on_demand', {}).get('digest') != authorized):
+                continue
             key = digest(validate_payload(record['payload']))
             if path.name != f'receipt-{key}.json':
                 raise ValueError('invalid_local_receipt_path')
-            if key in plans or record['state'] not in TERMINAL:
+            if key in plans or record['state'] not in TERMINAL or authorized is not None:
                 active[key] = record
         for key, payload in plans.items():
             active.setdefault(key, dict(payload=payload, attempts=[], state='pending'))
@@ -392,13 +448,31 @@ def consume(audit_state, state, get_actions, *, now=None, lookup=project_live):
             encoded = load_strict(read_bytes(queue_path)) if queue_path.exists() else []
             if requests != encoded:
                 atomic_json(queue_path, requests)
+        if authorized is not None:
+            parts = []
+            for record in active.values():
+                check = record['payload']['recheck']
+                last = record['attempts'][-1] if record['attempts'] else {}
+                observed = last.get('receipt', {}).get('cases', [])
+                parts.append(dict(issue=check['issue'], issue_id=check['issue_id'], state=record['state'],
+                                  run_id=last.get('run_id'), error=record.get('last_error'),
+                                  disposition=observed[0]['disposition'] if observed else None))
+            accepted = sum(part['disposition'] == 'rechecked' and part['state'] == 'complete' for part in parts)
+            result = 'complete' if accepted == len(outcomes) else 'pending'
+            if (len(parts) != len(outcomes) or any(part['state'] in ('attempts_exhausted', 'superseded')
+                                                  or part['disposition'] == 'recheck_held' for part in parts)):
+                result = 'blocked'
+            return dict(state=result, digest=authorized, verified_results=len(outcomes), accepted=accepted,
+                        receipts=sorted(parts, key=lambda part: part['issue']), needs_attention=gaps)
         for item in followups.values():
             if item['status'] in ('exhausted', 'postal_evidence_held', 'owner_reply_preserved', 'publisher_review',
                                   'owner_question', 'retained_readback'):
                 gaps.append({field: item[field] for field in ('issue', 'status', 'attempts', 'visits')})
-            elif item['request'] and parse_utc(item['due']) <= now and not outcome_file(
-                    audit_state, item['request']['token']).exists():
-                gaps.append({'issue': item['issue'], 'due': item['due'], 'disposition': 'awaiting_targeted_audit'})
+            elif item['request'] and parse_utc(item['due']) <= now:
+                token = item['request']['token']
+                if token not in outcomes and not outcome_file(audit_state, token).exists():
+                    gaps.append(dict(issue=item['issue'], due=item['due'], disposition=(
+                        'on_demand_result_held' if token in claimed else 'awaiting_targeted_audit')))
         outside = {}
         audit_plans = {key for key, plan in plans.items() if 'recheck' not in plan}
         projected = {case_key(case) for key in audit_plans for case in plans[key]['cases']}
@@ -429,7 +503,7 @@ def consume(audit_state, state, get_actions, *, now=None, lookup=project_live):
         release_file_lock(lock)
 
 
-def scheduled(audit_state, state, home, identifier, key_file, packages, repo):
+def scheduled(audit_state, state, home, identifier, key_file, packages, repo, *, authorized=None):
     def app():
         key = check_key_path(key_file, repo=repo, home=home, state=state)
         if key.is_relative_to(audit_state.parent):
@@ -441,7 +515,7 @@ def scheduled(audit_state, state, home, identifier, key_file, packages, repo):
         return Actions(auth.installation_token())
 
     try:
-        result = consume(audit_state, state, app)
+        result = consume(audit_state, state, app, authorized=authorized)
     except (OSError, ValueError, KeyError, TypeError, AppInstallationError) as error:
         result = dict(state='blocked', reason=type(error).__name__)
     print(encode(result))

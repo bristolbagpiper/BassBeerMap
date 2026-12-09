@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,10 +19,13 @@ from bass_maps_case_intake import API_ISSUES, ISSUES, Intake, event_payload
 from bass_maps_cases import (APP_ACTOR, APP_LOGIN, CASE_LIMIT, DISPATCH_LIMIT, IDENTITY, INPUT_LIMIT, MAX_PARTS,
                              RECEIPT_VERSION, REPO, TRADING, case_key, digest, encode, google_result, named_marker,
                              parse_utc, payloads, project, sha256, signatures, snapshot, validate_payload)
-from bass_maps_recheck import REQUESTS, due_requests, outcome_file, retain_results
+from bass_maps_recheck import ON_DEMAND, REQUESTS, due_requests, on_demand_queue, outcome_file, retain_results
+from build_place_review_queue import build_queue
 from hermes_bass_maps_cases import API, DISPATCH, RECEIPT, RUN_NAME, WORKFLOW, Actions, consume, reconcile, verify_receipt
-from hermes_google_audit import read_json
+from hermes_google_audit import MAIN_REF, PUBLIC_RELEASE, on_demand_audit, read_json
+from hermes_google_browser import _record
 from hermes_google_review import build_status
+from hermes_google_runner import atomic_json, execute
 from install_hermes_bass_maps_cases import install
 from venue_review_cases import BOT, VenueIssues
 
@@ -446,6 +450,155 @@ class CaseTests(unittest.TestCase):
             consume(state, state, Remote, now=clock, lookup=lookup)
             self.assertEqual(api.writes, writes)
 
+    def test_on_demand_audit_and_intake_apply_ten_original_future_requests_once(self):
+        public = self.public
+        identity, bundle, registry = public
+        queue = build_queue(bundle, registry, {})
+        venues = [item['venue_id'] for item in queue[:10]]
+        by_venue = {item['venue_id']: item for item in queue}
+        current, observations, status = build_projection(public, ids=[(item, 'ambiguous') for item in venues])
+        cases = project(current, observations, status, public)
+        lookup = lambda *a, **k: (current, status, cases)
+        api = MemoryIssues(identity['source_commit'])
+        dispatched, receipts = [], {}
+
+        class Remote:
+            def dispatch(self, data, correlation):
+                number = 100 + len(dispatched)
+                env = dict(GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REPOSITORY=REPO, GITHUB_REF='refs/heads/main',
+                           GITHUB_RUN_ATTEMPT='1', GITHUB_ACTOR_ID=str(APP_ACTOR))
+                event = dict(sender=ACTOR, repository=dict(full_name=REPO, default_branch='main', owner=OWNER),
+                             ref='main', inputs={'audit_cases': encode(data), 'correlation': correlation})
+                receipt = run(api, event_payload(env, event, NOW)[0], public, now=NOW)
+                dispatched.append(data)
+                receipts[number] = dict(receipt, v=RECEIPT_VERSION, run_id=number, correlation=correlation,
+                                        audit=data['audit'], browser=data['browser'], part=data['part'],
+                                        payload_sha256=digest(data))
+                return number
+
+            def run(self, number):
+                return dict(id=number, path=f'.github/workflows/{WORKFLOW}', head_branch='main',
+                            event='workflow_dispatch', run_attempt=1, repository={'full_name': REPO}, actor=ACTOR,
+                            display_title=RUN_NAME + receipts[number]['correlation'], status='completed',
+                            conclusion='success')
+
+            def artifact(self, number):
+                return receipts[number]
+
+        def public_get(url):
+            if url == MAIN_REF:
+                return {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': identity['source_commit']}}
+            if url == PUBLIC_RELEASE or url.endswith('/directory-release.json'):
+                return bundle
+            self.assertTrue(url.endswith('/venue-registry.json'))
+            return registry
+
+        browser_calls = []
+        observed = (NOW - timedelta(seconds=1)).isoformat()
+
+        def browser(root, path, limit, venue_ids, priority_ids):
+            self.assertEqual(read_json(path)['observations'], [])
+            self.assertEqual((limit, venue_ids, set(priority_ids)), (10, (), set(venues)))
+            browser_calls.append(priority_ids)
+            rows = [_record(by_venue[venue], 'unavailable', observed, None, '', by_venue[venue]['google_named_search_url'])
+                    for venue in priority_ids]
+            atomic_json(path, {'schema_version': 1, 'observations': rows})
+            return dict(selected=10, attempted=10, unavailable=10, stopped=False)
+
+        revision = 'd' * 40
+
+        def runner(work, **options):
+            import hermes_google_runner
+
+            read = hermes_google_runner.read_json
+            with (patch.object(hermes_google_runner, 'now', side_effect=[(NOW - timedelta(seconds=2)).isoformat(),
+                                                                       NOW.isoformat()]),
+                  patch.object(hermes_google_runner, 'read_json', side_effect=lambda path, *args:
+                               {'commit': revision} if path.name == 'implementation.json' else read(path, *args)),
+                  patch.object(hermes_google_runner, 'build_status',
+                               side_effect=lambda root, rows, **kwargs: build_status(root, rows, now=NOW, **kwargs))):
+                return execute(work, browser_run=browser, **options)
+
+        with tempfile.TemporaryDirectory() as temporary, patch.dict('os.environ'):
+            audit_state, state = (Path(temporary) / name for name in ('audit', 'cases'))
+            audit_state.mkdir()
+            state.mkdir()
+            for _ in range(2):
+                consume(audit_state, state, Remote, now=NOW, lookup=lookup)
+            self.assertEqual(len(dispatched), 1)
+            ordinary_receipt = next(state.glob('receipt-*.json'))
+            ordinary_bytes = ordinary_receipt.read_bytes()
+            issues = {number: issue['id'] for number, issue in api.issues.items()}
+            authorization, tokens, requests = on_demand_queue(audit_state, read_json)
+            self.assertEqual(len(requests), 10)
+            self.assertEqual(due_requests(audit_state, bundle, NOW, read_json), [])
+            state_files = ('current.json', 'last-run.json', 'scheduled.json')
+            for name in state_files:
+                (audit_state / name).write_text(name, encoding='utf-8')
+
+            issue = requests[0]['issue']
+            fake_proof = dict(audit_id='a' * 32, browser_execution_id='b' * 32, **identity)
+            retain_results(audit_state, requests[:1], [], fake_proof, NOW.isoformat())
+            early = consume(audit_state, state, Remote, now=NOW, lookup=lookup)
+            self.assertIn(issue, [gap['issue'] for gap in early['needs_attention'] if 'issue' in gap])
+            self.assertEqual(len(dispatched), 1)
+            outcome_file(audit_state, requests[0]['token']).unlink()
+
+            with patch('hermes_google_audit.utc_now', side_effect=[NOW - timedelta(seconds=3), NOW]):
+                stale = on_demand_audit(audit_state, revision, '0' * 64, lookup=public_get, runner=runner)
+                self.assertEqual(stale['reason'], 'on_demand_queue_changed_or_claimed')
+                result = on_demand_audit(audit_state, revision, authorization, lookup=public_get, runner=runner)
+            self.assertEqual((result['state'], result.get('results')), ('complete', 10), result)
+            self.assertEqual(len(browser_calls), 1)
+            retained = (audit_state / ON_DEMAND).read_bytes()
+            self.assertEqual(on_demand_audit(audit_state, revision, authorization)['state'], 'duplicate')
+            self.assertEqual(due_requests(audit_state, bundle, NOW + timedelta(days=2), read_json), [])
+            atomic_json(audit_state / REQUESTS, requests[:-1])
+            overlap, _, _ = on_demand_queue(audit_state, read_json)
+            self.assertEqual(on_demand_audit(audit_state, revision, overlap)['reason'], 'on_demand_queue_changed_or_claimed')
+            atomic_json(audit_state / REQUESTS, requests)
+            self.assertEqual((audit_state / ON_DEMAND).read_bytes(), retained)
+
+            original = len(api.writes)
+            def no_snapshot(*args, **kwargs):
+                self.fail('on-demand consumer read the scheduled snapshot')
+
+            def apply():
+                return consume(audit_state, state, Remote, now=NOW, lookup=no_snapshot, authorized=authorization)
+
+            self.assertEqual(apply()['state'], 'pending')
+            result = apply()
+            self.assertEqual((result['state'], result['accepted']), ('complete', 10), result)
+            self.assertEqual({part['issue']: part['issue_id'] for part in result['receipts']}, issues)
+            self.assertTrue(all(parse_utc(data['finished']) < parse_utc(data['recheck']['due'])
+                                for data in dispatched[1:]))
+            self.assertEqual(len(api.writes), original + 10)
+            self.assertTrue(all('Early on-demand Maps check' in comment['body'] for comment in api.comments[-10:]))
+
+            replay = dispatched[1]
+            self.assertEqual(run(api, replay, public)['cases'][0]['followup']['attempts'], 1)
+            early_ordinary = copy.deepcopy(replay)
+            del early_ordinary['recheck']['on_demand']
+            with self.assertRaisesRegex(ValueError, 'invalid_targeted_recheck'):
+                validate_payload(early_ordinary)
+            wrong = copy.deepcopy(replay)
+            wrong['recheck']['observed'] = replay['finished']
+            self.assertEqual(run(api, validate_payload(wrong), public)['cases'][0]['disposition'], 'recheck_held')
+            wrong = copy.deepcopy(replay)
+            wrong['recheck']['token'] = next(token for token in tokens if token != replay['recheck']['token'])
+            self.assertEqual(run(api, validate_payload(wrong), public)['cases'][0]['disposition'], 'recheck_held')
+            for corrupt in ('issued_at', 'started_at', 'digest'):
+                wrong = copy.deepcopy(replay)
+                wrong['recheck']['on_demand'][corrupt] = '0' * 64 if corrupt == 'digest' else replay['recheck']['due']
+                with self.assertRaises(ValueError):
+                    validate_payload(wrong)
+            self.assertEqual(apply()['accepted'], 10)
+            consume(audit_state, state, Remote, now=NOW, lookup=lookup)
+            self.assertEqual(len(dispatched), 11)
+            self.assertEqual(len(api.writes), original + 10)
+            self.assertEqual(ordinary_receipt.read_bytes(), ordinary_bytes)
+            self.assertEqual([(audit_state / name).read_text(encoding='utf-8') for name in state_files], list(state_files))
+
     def test_audit_proximity_is_only_a_candidate_and_keeps_the_independent_postcode_open(self):
         venue = next(row['venue_id'] for row in self.public[1]['rows']
                      if row['pub_name'] == 'Rams Head' and row['postcode'] == 'WA3 2EY')
@@ -653,7 +806,7 @@ class CaseTests(unittest.TestCase):
                     install(*args, '123456abcdef', check=True)
 
     def test_upgrade_verifies_old_pinned_launcher_and_keeps_state(self):
-        from install_hermes_bass_maps_cases import CONSUMER_FILES, FILES, LEGACY_APP_FILES
+        from install_hermes_bass_maps_cases import CONSUMER_FILES, FILES, LAUNCHER, LEGACY_APP_FILES, launcher_bytes
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -672,6 +825,9 @@ class CaseTests(unittest.TestCase):
             with patch('install_hermes_bass_maps_cases.committed_files',
                        side_effect=lambda _repo, _git, rev, _paths: {old: old_files, new: new_files}[rev]) as files:
                 original = install(repo, root / 'git.exe', old, *arguments)
+                previous = state / f'app-{old}'
+                (home / 'scripts' / LAUNCHER).write_bytes(launcher_bytes(previous, old_files, *arguments[:-1], repo,
+                                                                       arguments[-1], legacy=True))
                 receipt = state / 'receipt-old.json'
                 receipt.write_bytes(b'prior completed receipt')
                 updated = install(repo, root / 'git.exe', new, *arguments)
@@ -681,3 +837,44 @@ class CaseTests(unittest.TestCase):
                 self.assertNotEqual(original['launcher_sha256'], updated['launcher_sha256'])
                 self.assertEqual(receipt.read_bytes(), b'prior completed receipt')
                 self.assertEqual((state / f'app-{old}' / 'bass_maps_cases.py').read_bytes(), old_files['bass_maps_cases.py'])
+
+    def test_v4_pin_upgrade_enables_only_the_explicit_targeted_apply(self):
+        import os
+        from install_hermes_bass_maps_cases import FILES, LAUNCHER, launcher_bytes
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            repo, home, state, audit = (root / name for name in ('repo', 'home', 'consumer', 'audit/state'))
+            audit.mkdir(parents=True)
+            (audit.parent / 'bass-google-audit-install.json').write_text(
+                '{"schema_version":1,"mode":"bass-google-browser-audit"}')
+            (home / 'scripts').mkdir(parents=True)
+            repo.mkdir()
+            old, new = 'd7c97b1f44b0dec5b83ef37768fde2d082e16237', 'b' * 40
+            previous = state / f'app-{old}'
+            previous.mkdir(parents=True)
+            old_files = {name: b'# v4 pin' for name in (*FILES, 'implementation.json')}
+            new_files = {**old_files, 'hermes_bass_maps_cases.py':
+                         b'def scheduled(*args, authorized=None):\n    print(authorized)\n    return 0\n'}
+            for name, data in old_files.items():
+                (previous / name).write_bytes(data)
+            python, key, job = Path(sys.executable), root / 'unused-key.pem', '123456abcdef'
+            launcher = home / 'scripts' / LAUNCHER
+            launcher.write_bytes(launcher_bytes(previous, old_files, python, audit, state, home, '12345', key,
+                                                None, repo, job, legacy=True))
+            with patch('install_hermes_bass_maps_cases.committed_files',
+                       side_effect=lambda _repo, _git, rev, _paths: {old: old_files, new: new_files}[rev]):
+                arguments = (repo, root / 'git.exe', new, python, audit, state, home, '12345', key, None, job)
+                updated = install(*arguments)
+                self.assertEqual(updated, install(*arguments, check=True))
+
+            env = {key: value for key, value in os.environ.items() if not key.startswith('HERMES_CRON_')}
+            command = [sys.executable, '-I', '-B', str(launcher)]
+            self.assertEqual(subprocess.run(command, capture_output=True, env=env).returncode, 1)
+            manual = subprocess.run([*command, '--apply-rechecks-now', 'a' * 64], capture_output=True, env=env)
+            self.assertEqual((manual.returncode, manual.stdout.decode().strip()), (0, 'a' * 64), manual.stderr)
+            env.update(HERMES_CRON_JOB_ID=job, HERMES_CRON_EXECUTION_ID='c' * 32)
+            ordinary = subprocess.run(command, capture_output=True, env=env)
+            self.assertEqual((ordinary.returncode, ordinary.stdout.decode().strip()), (0, 'None'), ordinary.stderr)
+            self.assertEqual(subprocess.run([*command, '--apply-rechecks-now', 'a' * 64], capture_output=True,
+                                            env=env).returncode, 1)

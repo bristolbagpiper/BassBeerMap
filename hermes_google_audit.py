@@ -15,7 +15,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 
 from build_place_review_queue import signatures
-from bass_maps_recheck import due_requests, retain_results
+from bass_maps_recheck import (ON_DEMAND, bindings, claimed_tokens, demand_runs, due_requests,
+                               has_outcome, on_demand_queue, on_demand_start, retain_results)
 from hermes_file_lock import acquire_file_lock, release_file_lock
 from hermes_google_review import build_status, parse_utc
 from hermes_google_runner import REPOSITORY, atomic_json, execute, validate_inputs
@@ -312,15 +313,103 @@ def audit(state, revision, *, scheduler=None, adoption=None, lookup=public_json,
     return output
 
 
+def on_demand_audit(state, revision, authorized, *, lookup=public_json, runner=execute):
+    output = dict(state='blocked', mode='on_demand_recheck', digest=authorized)
+    lock = acquire_file_lock(state / 'audit.lock')
+    if lock is None:
+        return dict(output, reason='audit_already_running')
+    try:
+        runs = demand_runs(state, read_json)
+        if authorized in runs:
+            claimed = runs[authorized]
+            return dict(output, state='duplicate', audit=claimed['audit'], browser=claimed.get('browser'),
+                        results=len(claimed.get('results', {})))
+        selected, tokens, requests = on_demand_queue(state, read_json)
+        if (selected != authorized or claimed_tokens(runs).intersection(tokens)
+                or any(has_outcome(state, token) for token in tokens)):
+            raise AuditBlocked('on_demand_queue_changed_or_claimed')
+        before = baseline(lookup)
+        identity, bundle, registry = before
+        live = bindings(bundle)
+        if any(live.get(item['venue']) != item['binding'] for item in requests):
+            raise AuditBlocked('on_demand_venue_binding_changed')
+        with tempfile.TemporaryDirectory(prefix='audit-on-demand-', dir=state) as temporary:
+            work = Path(temporary)
+            for name, payload in zip(INPUT_FILES, (bundle, registry)):
+                atomic_json(work / 'data' / name, payload)
+            atomic_json(work / 'observations.json', EMPTY)
+            if on_demand_queue(state, read_json) != (authorized, tokens, requests):
+                raise AuditBlocked('on_demand_queue_changed_before_start')
+            issued = utc_now()
+            if any(parse_utc(item['due']) <= issued for item in requests):
+                raise AuditBlocked('on_demand_request_already_due')
+            run = dict(digest=authorized, tokens=tokens, requests=requests, issued_at=issued.isoformat(),
+                       audit=uuid.uuid4().hex, **identity)
+            runs[authorized] = run
+            atomic_json(state / ON_DEMAND, runs)
+            output.update(audit=run['audit'], issued_at=run['issued_at'])
+            with redirect_stdout(sys.stderr):
+                execution = runner(work, limit=len(requests), fetch=False,
+                                   priority_ids=tuple(item['venue'] for item in requests))
+            if (execution['state'] == 'failed' or execution['implementation_commit'] != revision
+                    or execution['source_commit'] is not None or execution['release_id'] != identity['release_id']):
+                raise AuditBlocked('on_demand_browser_execution_invalid')
+            _, _, additions = verified_result(work, execution, bundle, EMPTY, now=utc_now())
+            finished = parse_utc(execution['finished_at'])
+            grant = dict(digest=authorized, tokens=tokens, issued_at=run['issued_at'],
+                         started_at=execution['started_at'])
+            venues = {item['venue']: item for item in requests}
+            for item in requests:
+                on_demand_start(grant, item['token'], parse_utc(item['due']), finished)
+            if (execution['batch']['selected'] != len(requests)
+                    or any(row['venue_id'] not in venues for row in additions)):
+                raise AuditBlocked('on_demand_browser_scope_mismatch')
+            if (baseline(lookup) != before or any(read_json(work / 'data' / name) != expected
+                                                   for name, expected in zip(INPUT_FILES, (bundle, registry)))
+                    or on_demand_queue(state, read_json) != (authorized, tokens, requests)):
+                raise AuditBlocked('on_demand_inputs_changed_during_run')
+            results = {}
+            for row in additions:
+                results.setdefault(venues[row['venue_id']]['token'], []).append(row)
+            run.update(grant=grant, browser=execution['execution_id'], finished=execution['finished_at'],
+                       results=results)
+            atomic_json(state / ON_DEMAND, runs)
+            return dict(output, state='complete' if len(results) == len(requests) else 'partial',
+                        browser=run['browser'], started_at=grant['started_at'], finished_at=run['finished'],
+                        results=len(results), requested=len(requests), batch=execution['batch'],
+                        not_reached=[item['issue'] for item in requests if item['token'] not in results])
+    except AuditBlocked as error:
+        return dict(output, reason=str(error))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return dict(output, reason=type(error).__name__)
+    finally:
+        release_file_lock(lock)
+
+
 def main(state, revision, job_id, argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--adopt', type=Path, metavar='VERIFIED_LOCAL_STATE')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--adopt', type=Path, metavar='VERIFIED_LOCAL_STATE')
+    mode.add_argument('--show-recheck-queue', action='store_true')
+    mode.add_argument('--run-rechecks-now', metavar='QUEUE_SHA256')
     parser.add_argument('--execution-id')
     parser.add_argument('--receipt-sha256')
     parser.add_argument('--source-commit', help='Independently verified source commit for a local fetch=False run')
     args = parser.parse_args(argv)
     observed_job = os.environ.get('HERMES_CRON_JOB_ID')
     execution = os.environ.get('HERMES_CRON_EXECUTION_ID')
+    if args.show_recheck_queue or args.run_rechecks_now is not None:
+        if (observed_job or execution or args.execution_id or args.receipt_sha256 or args.source_commit
+                or (not args.show_recheck_queue and not re.fullmatch(r'[0-9a-f]{64}', args.run_rechecks_now))):
+            parser.error('Use the standalone on-demand mode with an exact queue digest')
+        if args.show_recheck_queue:
+            digest, _, requests = on_demand_queue(state, read_json)
+            output = dict(digest=digest, requests=[{key: item[key] for key in ('issue', 'venue', 'attempt', 'due')}
+                                                   for item in requests])
+        else:
+            output = on_demand_audit(state, revision, args.run_rechecks_now)
+        print(json.dumps(output, separators=(',', ':')))
+        return int(output.get('state') in ('blocked', 'partial'))
     adoption = scheduler = None
     if args.adopt:
         source = args.adopt.resolve()

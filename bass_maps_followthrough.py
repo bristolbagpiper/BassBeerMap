@@ -8,7 +8,7 @@ from urllib.parse import unquote_plus, urlsplit
 from bass_maps_case_evidence import link, literal, references
 from bass_maps_cases import (IDENTITY, MAX_RECHECKS, PIN, TRIAGE_ONLY, digest, encode, feature, load_strict,
                              named_marker, parse_utc)
-from bass_maps_recheck import target
+from bass_maps_recheck import on_demand_start, target
 from directory_release import distance_metres
 from google_listings import norm
 from hermes_google_review import identity_review_signature, marker_signature
@@ -136,12 +136,24 @@ def initial_state(issue, case, row, location, entry, previous):
                 status='assessment', event=None, revision=(previous['revision'] + 1 if previous else 1))
 
 
-def resolve_state(state, location, check, now):
+def resolve_state(state, location, check, now, *, finished=None):
+    due, observed = parse_utc(check['due']), parse_utc(check['observed'])
+    result = {'at': check['observed'], 'observations': check['results']}
+    if 'on_demand' in check:
+        if finished is None or finished > now:
+            return None
+        if not on_demand_start(check['on_demand'], check['token'], due, finished) <= observed <= finished:
+            return None
+        if check['results'] == [['not_reached', 'unavailable']]:
+            return None
+        result.update(on_demand=check['on_demand']['issued_at'], digest=check['on_demand']['digest'],
+                      original_due=check['due'])
+    elif not due <= observed <= now:
+        return None
     if state.get('event') == check['token']:
-        return state
+        return state if 'on_demand' not in check or state['result'] == result else None
     current = request_for(state)
-    if (not current or any(current[key] != check[key] for key in ('issue', 'issue_id', 'token', 'due'))
-            or not parse_utc(check['due']) <= parse_utc(check['observed']) <= now):
+    if not current or any(current[key] != check[key] for key in ('issue', 'issue_id', 'token', 'due')):
         return None
     fields = dict(state['fields'])
     accepted = accepted_cid(location)
@@ -159,7 +171,7 @@ def resolve_state(state, location, check, now):
     return dict(state, fields=fields, event=check['token'], attempts=state['attempts'] + 1,
                 visits=state['visits'] + int(visited),
                 status='assessment', revision=state['revision'] + 1,
-                result={'at': check['observed'], 'observations': check['results']})
+                result=result)
 
 
 def read_journal(issue, comments, venue):
@@ -197,6 +209,9 @@ def journal_comment(state):
                   for field, status in state['fields'].items())
     if state['result']:
         categories = ', '.join(kind.replace('_', ' ') for kind, _ in state['result']['observations'])
+        if issued := state['result'].get('on_demand'):
+            report.append(f"Early on-demand Maps check authorized at {issued}. "
+                          f"The original check was due at {state['result']['original_due']}.")
         report.append(f"Targeted audit result at {state['result']['at']} · {categories}.")
         for url in dict.fromkeys(url for _, url in state['result']['observations'] if url.startswith('https://')):
             report.append(link('Observed Maps result', url))

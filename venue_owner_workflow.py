@@ -11,12 +11,13 @@ from pathlib import Path
 
 from directory_release import read_json
 from promote_checked_commit import git, promote
-from request_pages_release import DIRECTORY_PATHS, PagesReleaseError, _git_bytes, publish_and_verify
+from request_pages_release import DIRECTORY_PATHS, LIVE_URL, PagesReleaseError, _git_bytes, publish_and_verify
 from send_trading_notice_email import deliver
 from venue_owner_evidence import Evidence, EvidenceHold, NeedsOwner
 from venue_owner_intent import (BINDING, OWNER_ID, QUESTIONS, RECEIPT, REPOSITORY, body_hash, bot, bound_case,
-                               check_payload, digest, identity, latest_owner, load_strict, original, owner_scope,
-                               provenance, receipt_key, receipts, typed_intent)
+                               check_payload, digest, google_approval, identity, latest_owner, load_strict, original,
+                               owner_scope, provenance, receipt_key, receipts, typed_intent)
+from venue_owner_maps import MapsHold, verify_visitor
 from venue_owner_transport import BassGitHub, open_exact, public_assets_match
 from venue_review_cases import load_cases, owner_user
 
@@ -26,10 +27,12 @@ def today():
 
 
 class Workflow:
-    def __init__(self, api, root, head, public, *, send=deliver, binding_time=None, pages_retry=None):
+    def __init__(self, api, root, head, public, *, send=deliver, binding_time=None, pages_retry=None,
+                 visitor=verify_visitor):
         self.api, self.root, self.head = api, root, head
         self.public, self.send = public, send
         self.pages_retry = pages_retry
+        self.visitor = visitor
         self.registry = read_json(root / 'venue-registry.json')
         self.bundle = read_json(root / 'directory-release.json')
         _, self.cases = load_cases(root)
@@ -98,14 +101,28 @@ class Workflow:
         issue, tag, reply, seen = context
         number, key = issue['number'], receipt_key(issue, reply)
         candidate = seen.get(('staged', key))
-        if candidate and self.effect_on_main(candidate, tag, key):
+        venue = tag[1]
+        entry = self.registry['venues'].get(venue, {})
+        named = google_approval(entry, reply) if tag[0] != 'trading' else None
+        if candidate and self.effect_on_main(candidate, tag, key, named=named):
             if not self.public():
+                if named:
+                    return 'awaiting-readback'
                 published_day = datetime.fromisoformat(self.binding_time(candidate)).date()
                 if not self.pages_retry or (today() - published_day).days > 3:
                     return 'awaiting-readback'
                 self.assert_main()
                 self.record(number, 'pages', key, 'Exact public asset readback is pending. Checking the existing Pages release.')
                 if not self.pages_retry(self.head):
+                    return 'awaiting-readback'
+            if named:
+                if not provenance(self.registry, self.bundle, tag, reply):
+                    return 'awaiting-readback'
+                try:
+                    row = dict(entry['listing'], venue_id=venue)
+                    self.visitor(row, self.bundle['locations'][venue], named, LIVE_URL + '/')
+                except MapsHold as error:
+                    print(f'Owner case #{number} awaits rendered public Maps readback ({error}).')
                     return 'awaiting-readback'
             self.assert_main()
             live = self.context(number)
@@ -126,11 +143,15 @@ class Workflow:
             if closed.get('state') != 'closed' or closed.get('state_reason') != 'completed':
                 raise RuntimeError('GitHub did not confirm case closure')
             return 'closed'
+        if named:
+            # A promoted named approval must never turn into another stage or
+            # send while its publication receipt or exact effect is unresolved.
+            return 'awaiting-readback'
         if provenance(self.registry, self.bundle, tag, reply):
             return 'already-live' if self.public() else 'awaiting-readback'
         return None
 
-    def effect_on_main(self, candidate, tag, key):
+    def effect_on_main(self, candidate, tag, key, *, named=None):
         if not re.fullmatch(r'[0-9a-f]{40}', candidate):
             return False
         if subprocess.run(['git', 'merge-base', '--is-ancestor', candidate, self.head], capture_output=True).returncode:
@@ -142,6 +163,14 @@ class Workflow:
         if tag[0] == 'trading':
             return previous['trading_notices'].get(venue) == self.bundle['trading_notices'].get(venue)
         registry = json.loads(_git_bytes(candidate, 'venue-registry.json'))
+        if named:
+            location = previous['locations'].get(venue, {})
+            entry = registry['venues'].get(venue, {})
+            live = self.registry['venues'][venue]['listing']
+            return (named in entry.get('location_approvals', []) and location.get('precision') == 'venue'
+                    and location.get('google_listing') == named['google_link']
+                    and {k: location.get(k) for k in ('lat', 'lng')} == named['approved_point']
+                    and all(entry['listing'].get(k) == live[k] for k in ('pub_name', 'place_name', 'postcode')))
         return (previous['locations'].get(venue) == self.bundle['locations'].get(venue) and
                 registry['venues'][venue]['listing'] == self.registry['venues'][venue]['listing'])
 
@@ -219,6 +248,21 @@ class Workflow:
             return None
         return context, row, scope
 
+    def check_google_binding(self, context, scope):
+        if scope.get('pin_source') != 'google' or scope.get('google_cid'):
+            return
+        issue, tag, _, _ = context
+        revision = BINDING.findall(issue['body'])[0][0]
+        venue = tag[1]
+        try:
+            bound = self.bundle if revision == self.head else json.loads(_git_bytes(revision, 'directory-release.json'))
+        except (PagesReleaseError, ValueError) as error:
+            raise EvidenceHold('could-not-read-original-google-link-binding') from error
+        original_link = bound['locations'].get(venue, {}).get('google_listing')
+        current_link = self.bundle['locations'][venue].get('google_listing')
+        if original_link != current_link or (scope.get('google_linked') and not original_link):
+            raise EvidenceHold('original-linked-google-business-missing-or-changed')
+
     def consume(self, payload, evidence, publish):
         from venue_owner_candidate import stage
 
@@ -241,17 +285,18 @@ class Workflow:
             return 'interpretation-disagrees-with-original'
         case = self.cases.get(tag[:2])
         try:
+            self.check_google_binding(context, scope)
             with tempfile.TemporaryDirectory(prefix='bass-owner-candidate-') as directory:
                 target = Path(directory)
                 effect = stage(self.root, target, tag, case, row, scope, evidence, reply, self.api.owner, today())
-                publish(target, key, number, payload, tag, case, row, scope, reply, evidence, effect)
+                result = publish(target, key, number, payload, tag, case, row, scope, reply, evidence, effect)
         except NeedsOwner as error:
             self.mail(context, error.question)
             return 'awaiting-owner'
         except EvidenceHold as error:
             print(f'Owner case #{number} awaits independent evidence ({error}).')
             return 'awaiting-evidence'
-        return 'promoted'
+        return result or 'promoted'
 
 
 def production_publish(workflow, env, target, key, number, payload, tag, case, row, scope, reply, evidence, effect):
@@ -274,8 +319,8 @@ def production_publish(workflow, env, target, key, number, payload, tag, case, r
         auth = workflow.authorize(payload, require_public=False) if fresh else None
         if not auth or auth[2] != scope:
             raise ValueError('The owner reply or its binding changed during protected validation')
-        # Re-run the canonical provider reads and exact stage from the parent,
-        # rather than trusting a previously fetched observation or dispatch data.
+        workflow.check_google_binding(auth[0], scope)
+        # Re-run the canonical provider reads and exact stage from the parent.
         with tempfile.TemporaryDirectory(prefix='bass-owner-recheck-') as directory:
             baseline, refreshed = Path(directory) / 'base', Path(directory) / 'checked'
             for path in (*RELEASE_FILES, *EXTRAS):
@@ -285,7 +330,7 @@ def production_publish(workflow, env, target, key, number, payload, tag, case, r
             current = stage(baseline, refreshed, tag, case, row, scope, evidence, reply, workflow.api.owner, today())
             if current != effect or any((refreshed / name).read_bytes() != _git_bytes(candidate, name)
                                         for name in (*RELEASE_FILES, *EXTRAS)):
-                raise ValueError('Fresh evidence or the exact permitted candidate diff changed')
+                raise EvidenceHold('fresh-evidence-or-exact-candidate-diff-changed')
         latest = workflow.authorize(payload, require_public=False)
         if not latest or latest[2] != scope or latest[0][0]['body'] != auth[0][0]['body']:
             raise ValueError('The owner decision changed while refreshing evidence')
@@ -298,7 +343,11 @@ def production_publish(workflow, env, target, key, number, payload, tag, case, r
         print('::warning::The checked change is on main. Exact Pages readback is pending.')
     after = workflow_at(workflow.api, candidate)
     if context := after.context(number):
-        after.recover(context)
+        result = after.recover(context)
+        if 'google_link' in effect:
+            return result or 'awaiting-readback'
+    if 'google_link' in effect:
+        return 'awaiting-readback'
 
 
 def workflow_at(api, commit, *, recover_pages=False):

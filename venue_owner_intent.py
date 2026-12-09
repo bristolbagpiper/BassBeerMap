@@ -12,6 +12,7 @@ REPOSITORY = 'bristolbagpiper/BassBeerMap'
 OWNER_ID = 85064083
 POSTCODE = r'[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}'
 PIN_COORDINATE = r'-?\d{1,3}\.\d{5,9}'
+GOOGLE_CID = r'[1-9][0-9]{0,19}'
 TRADING = re.compile(r'\n\n<!-- bassbeermap-trading-review:v1:([A-Za-z0-9_-]+) -->\Z')
 RECEIPT = re.compile(r'^<!-- bass-owner-decision:v1:(ack|staged|pages|public|question|reserved|mail):([a-f0-9]{64})(?::([a-f0-9]{40,64}|accepted|failed_pre_send|uncertain))? -->$', re.M)
 QUESTIONS = {
@@ -104,6 +105,11 @@ def bound_case(issue, tag, cases, bundle):
     return None
 
 
+def google_approval(entry, reply):
+    return next((item for item in entry.get('location_approvals', [])
+                 if item.get('review_url') == reply['html_url'] and 'google_link' in item), None)
+
+
 def provenance(root_registry, bundle, tag, comment):
     """Recognize a prior exact decision from production data independently of receipt text."""
     kind, venue, state = tag
@@ -117,6 +123,9 @@ def provenance(root_registry, bundle, tag, comment):
         return (decision.get('commentUrl') == url and 'expected' in decision
                 and bundle.get('trading_notices', {}).get(venue) == decision['expected'])
     postcode = entry.get('listing', {}).get('postcode')
+    if approval := google_approval(entry, comment):
+        return (place.get('precision') == 'venue' and place.get('google_listing') == approval['google_link']
+                and {key: place.get(key) for key in ('lat', 'lng')} == approval.get('approved_point'))
     applied_pin = any(item.get('review_url') == url and place.get('precision') == 'venue' and
                       {key: place.get(key) for key in ('lat', 'lng')} == item.get('approved_point')
                       for item in entry.get('location_approvals', []))
@@ -144,6 +153,10 @@ def words(value):
     return ' '.join(token for value in re.findall(r'[a-z0-9]+', value.casefold()) if (token := aliases.get(value, value)))
 
 
+def google_cid(value):
+    return isinstance(value, str) and bool(re.fullmatch(GOOGLE_CID, value)) and int(value) < 2**64
+
+
 def owner_scope(body, kind, listing_postcode):
     """Independently recognize affirmative, single-purpose prose and quote its actual address."""
     lines = [line.strip().rstrip('.') for line in body.strip().splitlines() if line.strip()]
@@ -163,10 +176,14 @@ def owner_scope(body, kind, listing_postcode):
     pin, address, affirmed, explicit_address = None, None, False, False
     for line in lines:
         line = re.sub(r'^please\s+', '', line, flags=re.I)
-        if re.fullmatch(r'(?:use|set) (?:the )?(?:named )?google maps (?:pin|marker)(?: (?:as (?:the )?correct (?:pin )?location|(?:which|that) is already linked correctly))?(?:\s*[-–—]\s*it[’\']s already linked correctly)?', line, re.I):
+        if replacement := re.fullmatch(rf'use the google maps pin and link for cid ({GOOGLE_CID})', line, re.I):
+            if pin or kind != 'coordinate' or not google_cid(replacement[1]):
+                return None
+            pin = {'pin_source': 'google', 'google_cid': replacement[1]}
+        elif re.fullmatch(r'(?:use|set) (?:the )?(?:(?:named|currently linked|existing) )?google maps (?:pin|marker)(?: (?:as (?:the )?correct (?:pin )?location|(?:which|that) is already linked correctly))?(?:\s*[-–—]\s*it[’\']s already linked correctly)?', line, re.I):
             if pin or kind == 'pdf-postcode':
                 return None
-            pin = {'pin_source': 'google'}
+            pin = {'pin_source': 'google', 'google_linked': bool(re.search(r'linked|existing', line, re.I))}
         elif point := re.fullmatch(rf'(?:(?:use|set) (?:the )?(?:map )?(?:pin|marker) (?:at|to)|move the pin to)'
                                    rf' ({PIN_COORDINATE})\s*,\s*({PIN_COORDINATE})', line, re.I):
             if pin or kind != 'coordinate':
@@ -201,7 +218,9 @@ def owner_scope(body, kind, listing_postcode):
 
 
 def typed_intent(scope):
-    return {key: value for key, value in scope.items() if key not in ('address', 'pin_source', 'point')} if scope else {'action': 'clarify'}
+    # Only classification crosses the adapter boundary. GitHub reads all
+    # provider identifiers and authority flags from the authenticated original.
+    return {key: scope[key] for key in ('action', 'postcode', 'review_by', 'status') if key in scope} if scope else {'action': 'clarify'}
 
 
 def check_payload(payload):

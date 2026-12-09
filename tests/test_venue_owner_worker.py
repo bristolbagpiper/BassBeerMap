@@ -16,10 +16,12 @@ from urllib.error import HTTPError
 from directory_release import RELEASE_FILES, read_json, read_rows, write_json, write_release
 from hermes_owner_decisions import collect, run
 from hermes_owner_interpreter import BASE_URL, MODEL, InterpreterFailure, interpret
+from tests.test_venue_owner_maps import BrowserFixture, CARDIGAN as CARDIGAN_MAP, CROWNS as CROWNS_MAP
 from tests.test_venue_review_cases import CARDIGAN, ROOT, THREE_CROWNS, TIGER, Transports
 from venue_owner_candidate import EXTRAS, stage
 from venue_owner_evidence import Evidence, EvidenceHold, TIGER as TIGER_SOURCE, TIGER_BUILDING
 from venue_owner_intent import OWNER_ID, REPOSITORY, body_hash, identity, owner_scope, provenance
+from venue_owner_maps import MapsHold, cid_url
 from venue_owner_transport import BassGitHub
 from venue_owner_workflow import Workflow, production_publish
 from venue_review_cases import BOT, case_marker, load_cases, sync_cases
@@ -387,6 +389,44 @@ class VenueWorkerTests(unittest.TestCase):
         self.assertEqual(self.service.issues[27]['state'], 'open')
         self.assertFalse(self.mail)
 
+    def test_protected_promotion_reopens_maps_and_holds_changed_or_duplicate_business(self):
+        case = CARDIGAN_MAP
+        self.comment(28, 308, f'{case.address}\nUse the Google Maps pin and link for CID {case.cid}')
+        payload = self.payload(28)
+        case_files = {*RELEASE_FILES, *EXTRAS}
+        initial = {name: (self.root / name).read_bytes() for name in case_files}
+        panel = case.panel()
+        moved = case.panel(url=panel['url'].replace(str(case.lat), '52.0874'))
+        browser = BrowserFixture([panel, panel, moved, moved])
+
+        def published_bytes(sha, path):
+            return initial[path] if sha == HEAD else (self.root / path).read_bytes()
+
+        def protected_gate(repository, token, execution, *, before_publish, owner_venue):
+            before_publish()
+            self.fail('Changed live Google geometry must stop main promotion')
+
+        evidence = Evidence(lambda *_a, **_kw: self.fail('Google pin must not fetch a CAMRA point'), google=browser.observe)
+        with patch('convert_pdf_to_csv.PdfReader'), \
+             patch('convert_pdf_to_csv.parse_pdf_rows', return_value=self.fixture_source), \
+             patch('venue_owner_workflow.git', side_effect=lambda *args: '2' * 40 if args[0] == 'rev-parse' else ''), \
+             patch('venue_owner_workflow._git_bytes', side_effect=published_bytes), \
+             patch('venue_owner_workflow.public_assets_match', return_value={'assets': True}), \
+             patch('venue_owner_workflow.promote', side_effect=protected_gate), \
+             patch('venue_owner_workflow.publish_and_verify') as pages:
+            environment = {'GITHUB_RUN_ID': '10', 'GITHUB_RUN_ATTEMPT': '1'}
+            self.assertEqual(self.work.consume(payload, evidence, lambda *args: production_publish(self.work, environment, *args)),
+                             'awaiting-evidence')
+            self.assertEqual(browser.requests, [case.link] * 4)
+            pages.assert_not_called()
+        other = self.registry['venues'][THREE_CROWNS[1]]
+        other['google_listing'] = {'maps_url': case.link}
+        browser = BrowserFixture([panel, panel])
+        with self.assertRaisesRegex(EvidenceHold, 'another-venue'):
+            Evidence(google=browser.observe).google_pin(case.row, {}, dict(case.scope, google_cid=case.cid), {}, self.registry)
+        self.assertEqual(self.service.issues[28]['state'], 'open')
+        self.assertFalse(self.mail)
+
     def test_unconfirmed_smtp_outcome_never_resends(self):
         self.comment(27, 300, 'Which one should we use?')
         payload = self.payload(27, {'action': 'clarify'})
@@ -457,6 +497,38 @@ class VenueWorkerTests(unittest.TestCase):
         self.assertEqual(self.service.issues[27]['state'], 'closed')
         self.assertEqual(sum(method == 'PATCH' and fields.get('state') == 'closed'
                              for method, _, fields in self.service.writes), 1)
+        self.assertFalse(self.mail)
+
+    def test_named_google_pending_readback_rechecks_visitor_without_republish_or_mail(self):
+        from venue_owner_intent import receipt_key
+
+        issue, tag, reply, _ = self.work.context(28)
+        key = receipt_key(issue, reply)
+        self.work.record(28, 'staged', key, 'Candidate staged.', HEAD)
+        entry = self.work.registry['venues'][tag[1]]
+        link = {'maps_url': CARDIGAN_MAP.link}
+        approval = {'review_url': reply['html_url'], 'approved_point': CARDIGAN_MAP.point, 'google_link': link}
+        entry['location_approvals'] = [approval]
+        place = self.work.bundle['locations'][tag[1]]
+        place.update(CARDIGAN_MAP.point, precision='venue', google_listing=link)
+        write_json(self.root / 'venue-registry.json', self.work.registry)
+        write_json(self.root / 'directory-release.json', self.work.bundle)
+        self.work.pages_retry = lambda *_: self.fail('Pending readback must never republish')
+        self.work.visitor = lambda *_: self.fail('Exact files must precede visitor readback')
+        with patch.object(self.work, 'effect_on_main', return_value=True):
+            self.public = False
+            self.assertEqual(self.work.intake(28), 'awaiting-readback')
+            self.public = True
+            with patch.object(self.work, 'visitor', side_effect=MapsHold('public-venue-google-button-mismatch')):
+                self.assertEqual(self.work.intake(28), 'awaiting-readback')
+            self.assertEqual(self.service.issues[28]['state'], 'open')
+            self.assertEqual({n: state for n, state, _ in collect(self.api, self.root, HEAD, True)}[28], 'awaiting-readback')
+            del self.work.cases[CARDIGAN]
+            with patch.object(self.work, 'visitor') as visitor:
+                self.assertEqual(self.work.intake(28), 'closed')
+                visitor.assert_called_once_with(dict(entry['listing'], venue_id=tag[1]), place, approval,
+                                                'https://bassbeermap.com/')
+            self.assertEqual(self.work.intake(28), 'ignored')
         self.assertFalse(self.mail)
 
     def test_already_handled_is_quiet(self):
@@ -574,7 +646,7 @@ class TradingEvidenceTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv('BASS_TEST_ARCHIVE'), 'opt-in checked historical PDF and full archived directory')
 class HistoricalVenueStageTests(unittest.TestCase):
-    def test_exact_archived_pdf_google_holds_and_address_still_stages(self):
+    def test_exact_archived_pdf_replays_missing_and_wrong_named_links_and_postcode(self):
         revision = os.environ['BASS_TEST_ARCHIVE']
         self.assertRegex(revision, r'^[a-f0-9]{7,40}$')
         for tag, number in [(THREE_CROWNS, 27), (CARDIGAN, 28), (TIGER, 29)]:
@@ -586,15 +658,64 @@ class HistoricalVenueStageTests(unittest.TestCase):
                     path.write_bytes(subprocess.check_output(['git', 'show', f'{revision}:{name}']))
                 _, cases = load_cases(root)
                 row = next(row for row in read_rows(root / 'pubs.csv') if row['venue_id'] == tag[1])
-                scope = owner_scope(DECISION[number][0], tag[0], row['postcode'])
-                args = (root, Path(directory) / 'checked', (*tag, None), cases[tag], row, scope,
-                        Evidence(mock_provider), {'id': number, 'html_url': f'https://github.com/{REPOSITORY}/issues/{number}#issuecomment-{number}'},
-                        OWNER['login'], date.today())
-                if number in POINTS:
-                    with self.assertRaisesRegex(EvidenceHold, 'exact-google-marker-unverified'):
-                        stage(*args)
-                else:
-                    self.assertEqual(stage(*args)['postcode'], DECISION[number][1]['postcode'])
+                checked = Path(directory) / 'checked'
+                reply = {'id': number, 'html_url': f'https://github.com/{REPOSITORY}/issues/{number}#issuecomment-{number}'}
+                def replay(body, browser=None):
+                    scope = owner_scope(body, tag[0], row['postcode'])
+                    evidence = Evidence(mock_provider, google=browser.observe if browser else None)
+                    return stage(root, checked, (*tag, None), cases[tag], row, scope, evidence, reply,
+                                 OWNER['login'], date.today())
+
+                if number not in POINTS:
+                    self.assertEqual(replay(DECISION[number][0])['postcode'], DECISION[number][1]['postcode'])
+                    continue
+
+                case = CROWNS_MAP if number == 27 else CARDIGAN_MAP
+                registry = read_json(root / 'venue-registry.json')
+                entry = registry['venues'][case.venue]
+                old = dict(entry['listing'], maps_url=cid_url('123')) if number == 27 else None
+                entry['google_listing'] = old
+                write_release(root, read_rows(root / 'pubs.csv'), registry, read_json(root / 'directory-meta.json'),
+                              read_json(root / 'pub-coordinates.json')['coordinates'], source_root=root)
+                before = read_json(root / 'directory-release.json')
+                with self.assertRaises(EvidenceHold):
+                    replay(DECISION[number][0], BrowserFixture([case.panel()]))
+                self.assertEqual(read_json(checked / 'directory-release.json'), before)
+
+                decision = 'Use the Google Maps pin' if not old else f'Use the Google Maps pin and link for CID {case.cid}'
+                browser = BrowserFixture([case.panel(), case.panel()])
+                result = replay(f'{case.address}\n{decision}', browser)
+                after = read_json(checked / 'directory-release.json')
+                self.assertEqual(result['point'], dict(case.point, precision='venue'))
+                self.assertEqual(result['google_link'], {'maps_url': case.link})
+                self.assertEqual(after['locations'][case.venue]['google_listing'], result['google_link'])
+                self.assertEqual(browser.requests[-1], case.link)
+                self.assertEqual({key: value for key, value in before['locations'].items() if key != case.venue},
+                                 {key: value for key, value in after['locations'].items() if key != case.venue})
+                self.assertEqual(after['trading_notices'], before['trading_notices'])
+                if os.getenv('BASS_TEST_CANDIDATE_BROWSER') == '1':
+                    self.check_rendered_candidate(checked, case)
+
+    def check_rendered_candidate(self, checked, case):
+        from functools import partial
+        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Thread
+
+        from venue_owner_maps import anonymous_browser, visitor_popup
+
+        for name in ('index.html', 'bass-logo.svg', 'credit-link-icon.png'):
+            shutil.copyfile(ROOT / name, checked / name)
+        handler = partial(SimpleHTTPRequestHandler, directory=str(checked))
+        with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with anonymous_browser() as driver:
+                    self.assertEqual(visitor_popup(driver, case.venue, case.point, case.link,
+                                                   f'http://127.0.0.1:{server.server_port}/'), case.link)
+            finally:
+                server.shutdown()
+                thread.join()
 
 
 class HistoricalReceiptTests(unittest.TestCase):

@@ -168,9 +168,58 @@ route to interpret the latest original owner reply. Only the typed decision,
 comment ID and hash, evidence digest and main revision pass to Actions.
 GitHub checks the same original against the current case and independently
 fetches the evidence. It stages one venue or notice through Validate
-coordinates and closes its own case after exact directory, CSV and PDF
-readback. A decision already applied by the operator stays with the prior
-publication and closure path.
+coordinates. Closure requires exact directory, CSV and PDF readback. Google
+pin decisions also require the rendered public venue popup and live Google
+destination checks described below. Prior operator decisions keep their
+original closure path.
+
+For a Google pin decision, put the full street address and postcode on one
+line, followed by `Use the Google Maps pin`. When a named link is already
+published, Actions checks that specific listing. A reply that says the
+listing is already linked requires it to be present in the case's bound
+release and still match the current public listing. When both releases lack a
+link and the reply does not refer to an existing one, Actions searches for
+the directory name and the owner's full address.
+
+To approve a replacement for a stale link on that venue's coordinate case,
+give the full address on one line, followed by
+`Use the Google Maps pin and link for CID 123456789`, using the actual numeric
+CID. GitHub reads the CID from the original owner reply and constructs the
+Google URL itself. The same exact command is available when the owner wants
+to specify an unlinked listing explicitly.
+
+Actions opens public Maps in a fresh Chrome profile and checks one named
+business panel, the venue title, the exact street and full postcode, and a
+single marker bound to the business identity in the named place URL. It
+reopens the exact CID link and repeats these checks during protected
+promotion. Only then can the link and marker be published together for that
+venue. The stored provenance ties both results to the original approval.
+The Actions browser uses no Google credential, billing account, saved
+profile or private endpoint. Consent screens, traffic challenges, ambiguous
+listings, duplicate IDs across venues, and incomplete marker evidence leave
+the case on hold.
+
+Once the change reaches main, Actions waits for the ordinary public directory
+files and checks the exact marker and Maps button in the deployed venue
+popup. It opens that button's URL and checks the same named listing and
+marker. Scheduled recovery can repeat the readback while it is pending
+without another pin move, Pages request or email for the decision.
+
+Run **Validate coordinates** from `fix/keyless-named-maps-publication` to
+exercise the read-only acceptance job on the same Linux runner image as the
+publisher. The job fetches the branch anonymously and uses no write token or
+configured secrets. It reconstructs the archived directory in temporary
+storage, exercises missing and wrong link fixtures, and renders the staged
+venue popups. The independent live checks open public Maps and the deployed
+popups for Cardigan Bowls Club (CID `4439654293868520770`) and Three Crowns,
+Willenhall (CID `16917013948016149685`). A blocked provider or incorrect
+public destination fails the acceptance job. Use the offline replay to
+isolate staging failures from a live browser or provider failure.
+
+```powershell
+$env:BASS_TEST_ARCHIVE = '139e632cd858c2f74341831c557dc7b2d114e0b8'
+python -B -m unittest -v tests.test_venue_owner_maps tests.test_venue_owner_worker
+```
 
 Run the read-only census from the checkout before enabling the job.
 

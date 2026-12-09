@@ -6,6 +6,7 @@ from pathlib import Path
 from convert_pdf_to_csv import PdfReader, parse_pdf_rows
 from directory_release import (FIELDS, RELEASE_FILES, distance_metres, read_json, read_rows, reconcile, validate_pdf_listings,
                                validate_release, venue_key, write_json, write_release)
+from google_listings import IDENTITY
 from trading_notice_candidate import stage as stage_trading
 from venue_owner_evidence import EvidenceHold, NeedsOwner
 
@@ -87,36 +88,50 @@ def details_row(rows, key):
     return matches[0] if len(matches) == 1 else None
 
 
-def stage_pin(target, root, row, pin, reply, owner, today):
+def stage_pin(target, root, row, pin, google, reply, owner, today):
     identifier, key = row['venue_id'], venue_key(row)
     registry = read_json(target / 'venue-registry.json')
     entry = registry['venues'][identifier]
     postcodes = read_json(target / 'pub-coordinates.json')['coordinates']
     centre = postcodes[row['postcode']]
-    point = pin['point']
+    point = google.point if google else pin['point']
     if (not 2 < distance_metres(centre, point) <= 6000
-            or distance_metres(centre, pin['fsa_point']) <= 2):
+            or (pin and distance_metres(centre, pin['fsa_point']) <= 2)):
         raise EvidenceHold('pin-does-not-establish-premises-precision')
     overrides = read_json(target / 'venue-coordinate-overrides.json')['venues']
     original = read_json(root / 'venue-registry.json')['venues'][identifier]
     if key in overrides or original['current_key'] in overrides:
         raise EvidenceHold('existing-manual-pin-override')
     review = dict(review_url=reply['html_url'], reviewed_by=owner, checked_at=today.isoformat())
-    camra = pin['camra']
     previous = entry.get('verified_pin')
-    entry['verified_pin'] = dict(point, source='owner-reviewed-camra', evidence=[
-        dict(review, source='camra', url=pin['camra_url'], provider_premises_id=pin['camra_id'],
-             match='owner_approved_point_matches_named_camra_premises', reference_coordinate=point,
-             reference_name=camra['name'], reference_address=camra['address'], reference_locality=camra['locality'],
-             reference_postcode=row['postcode']),
-        dict(review, source='food-standards-agency', url=pin['fsa_url'], provider_premises_id=pin['fsa_id'],
-             match='same_named_street_address_and_nearby_premises_point', reference_coordinate=pin['fsa_point'],
-             reference_name=pin['fsa_name'], reference_address=camra['address'], reference_postcode=row['postcode']),
-    ])
-    # The providers identify a premises point. The release builder gives it
-    # reference precision unless there is separate reviewed building evidence.
-    entry.setdefault('location_approvals', []).append(dict(review, comment_id=reply['id'],
-        source_url=pin['camra_url'], previous_pin=previous, approved_point=point, venue_key=key))
+    approval = dict(review, comment_id=reply['id'], previous_pin=previous, approved_point=point, venue_key=key)
+    if google:
+        record = dict(review, source='google-maps-named-place', url=google.link, provider_premises_id=google.cid,
+                      match='owner_approved_current_named_panel_and_exact_google_marker', reference_coordinate=point,
+                      reference_name=google.title, reference_address=google.address, reference_postcode=row['postcode'])
+        saved = previous if previous and all(previous.get(k) == value for k, value in point.items()) else {}
+        entry['verified_pin'] = dict(saved, **point, source='owner-reviewed-google-maps',
+                                     evidence=[record, *saved.get('evidence', [])])
+        approval.update(source_url=google.link, google_link={'maps_url': google.link}, google_title=google.title,
+                        google_address=google.address, google_place_id=google.place_id,
+                        previous_google_listing=original.get('google_listing'))
+        entry['google_listing'] = dict({k: row[k] for k in IDENTITY}, maps_url=google.link,
+                                       checked_at=review['checked_at'], matched_name=google.title)
+        if google.place_id:
+            entry['google_listing']['observed_place_id'] = google.place_id
+    else:
+        camra = pin['camra']
+        entry['verified_pin'] = dict(point, source='owner-reviewed-camra', evidence=[
+            dict(review, source='camra', url=pin['camra_url'], provider_premises_id=pin['camra_id'],
+                 match='owner_approved_point_matches_named_camra_premises', reference_coordinate=point,
+                 reference_name=camra['name'], reference_address=camra['address'], reference_locality=camra['locality'],
+                 reference_postcode=row['postcode']),
+            dict(review, source='food-standards-agency', url=pin['fsa_url'], provider_premises_id=pin['fsa_id'],
+                 match='same_named_street_address_and_nearby_premises_point', reference_coordinate=pin['fsa_point'],
+                 reference_name=pin['fsa_name'], reference_address=camra['address'], reference_postcode=row['postcode']),
+        ])
+        approval['source_url'] = pin['camra_url']
+    entry.setdefault('location_approvals', []).append(approval)
     write_release(target, read_rows(target / 'pubs.csv'), registry, read_json(target / 'directory-meta.json'),
                   postcodes, source_root=root)
 
@@ -142,20 +157,24 @@ def stage(root, target, tag, case, row, scope, evidence, reply, owner, today):
         stage_trading(target, [{'old': old, 'expected': expected}], today)
         effect = {'notice': expected, 'source_url': source_url, 'evidence_date': evidence_date}
     else:
-        pin = None
+        pin = google = None
         if action == 'pin':
-            if not case['can_place']:
+            if not case['can_place'] and not scope.get('google_cid'):
                 raise EvidenceHold('verified-pin-requires-dedicated-review')
-            pin = evidence.pin(case, row, entry, scope)
-            postal = (pin['camra_url'], pin['camra']['address'], pin['fsa_url'])
+            if scope['pin_source'] == 'google':
+                google = evidence.google_pin(row, entry, scope, previous_point.get('google_listing') or {}, registry)
+                postal = (google.link, google.address, '')
+            else:
+                pin = evidence.pin(case, row, entry, scope)
+                postal = (pin['camra_url'], pin['camra']['address'], pin['fsa_url'])
         else:
             postal = evidence.postal(case, row, scope['address'])
         corrected = scope['postcode'] != row['postcode']
         if corrected:
             row = stage_postcode(target, root, case, row, scope, postal, reply, owner, today,
                                  evidence.postcode_point)
-        if pin:
-            stage_pin(target, root, row, pin, reply, owner, today)
+        if pin or google:
+            stage_pin(target, root, row, pin, google, reply, owner, today)
         else:
             updated = read_json(target / 'venue-registry.json')
             updated['venues'][identifier]['reviewed_postal_address'] = {
@@ -168,14 +187,19 @@ def stage(root, target, tag, case, row, scope, evidence, reply, owner, today):
                           read_json(target / 'pub-coordinates.json')['coordinates'], source_root=root)
         point = read_json(target / 'directory-release.json')['locations'][identifier]
         coords = {key: point[key] for key in ('lat', 'lng', 'precision')}
-        if pin:
-            if coords != dict(pin['point'], precision='venue'):
+        if pin or google:
+            if coords != dict(google.point if google else pin['point'], precision='venue'):
                 raise ValueError('The candidate does not show the exact approved premises point')
         elif coords != {key: previous_point[key] for key in coords}:
             raise NeedsOwner('postcode-pin')
-        if not pin and point['directions_address']['street'] != scope['address']:
+        if not (pin or google) and point['directions_address']['street'] != scope['address']:
             raise ValueError('The candidate does not show the approved street address')
         effect = {'postcode': row['postcode'], 'point': coords}
+        if google:
+            link = {'maps_url': google.link}
+            if point.get('google_listing') != link:
+                raise EvidenceHold('candidate-named-google-link-not-published')
+            effect['google_link'] = link
     verify_candidate(root, target, tag, action, identifier)
     return effect
 

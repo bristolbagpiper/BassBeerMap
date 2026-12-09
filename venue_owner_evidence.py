@@ -214,8 +214,9 @@ def camra_status(page, today):
 
 
 class Evidence:
-    def __init__(self, opener=open_exact):
+    def __init__(self, opener=open_exact, *, google=None):
         self.opener = opener
+        self.google = google
 
     def fetch(self, url, *, headers=None, binary=False):
         if not (url in (TIGER[1], TIGER_BUILDING) or re.fullmatch(CAMRA, url)
@@ -355,9 +356,23 @@ class Evidence:
             raise EvidenceHold('postal-address-unverified')
         return accepted[0]
 
+    def google_pin(self, row, entry, scope, public_link, registry):
+        from venue_owner_maps import MapsHold, listing_cid, observe
+
+        try:
+            observed = (self.google or observe)(row, scope, public_link, entry.get('google_listing') or {})
+        except MapsHold as error:
+            raise EvidenceHold(str(error)) from error
+        for identifier, other in registry['venues'].items():
+            if identifier == row['venue_id']:
+                continue
+            listing = other.get('google_listing') or {}
+            if (listing_cid(listing.get('maps_url')) == observed.cid
+                    or (observed.place_id and observed.place_id in (listing.get('place_id'), listing.get('observed_place_id')))):
+                raise EvidenceHold('google-business-already-belongs-to-another-venue')
+        return observed
+
     def pin(self, case, row, entry, scope):
-        if scope['pin_source'] == 'google':
-            raise EvidenceHold('exact-google-marker-unverified')
         urls = case_urls(case, entry)
         camra_id, url = source_route(urls, CAMRA)
         fsa_id, fsa_url = source_route(urls, FSA)

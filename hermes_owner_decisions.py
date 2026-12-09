@@ -12,7 +12,7 @@ from directory_release import read_json
 from github_owner_app import AppInstallationError, OwnerReplyApp, app_id, check_key_path, checked_site_packages, open_exact
 from hermes_file_lock import acquire_file_lock, release_file_lock
 from hermes_owner_interpreter import InterpreterFailure
-from venue_owner_intent import (body_hash, bound_case, check_payload, identity, latest_owner, original, provenance,
+from venue_owner_intent import (body_hash, bound_case, check_payload, google_approval, identity, latest_owner, original, provenance,
                                receipt_key, receipts)
 from venue_owner_transport import BassGitHub, remote_snapshot
 from venue_review_cases import load_cases
@@ -36,6 +36,9 @@ def collect(api, root, head, public):
             continue
         key = receipt_key(issue, reply)
         stages = receipts(comments)
+        if tag[0] != 'trading' and google_approval(registry['venues'].get(tag[1], {}), reply):
+            yield number, 'public' if public and ('public', key) in stages else 'awaiting-readback', None
+            continue
         if ('public', key) in stages or (('staged', key) in stages and provenance(registry, bundle, tag, reply)):
             yield number, 'public' if public else 'awaiting-readback', None
             continue

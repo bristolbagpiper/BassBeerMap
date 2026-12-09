@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   coordinate-audit:
+    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/fix/keyless-named-maps-publication'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +30,36 @@ jobs:
       - name: Run read-only live readback acceptance
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fix/separate-directory-homepage-checks'
         run: python -m tests.accept_live_readback
+
+  named-maps-acceptance:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'bristolbagpiper/BassBeerMap' &&
+      github.ref == 'refs/heads/fix/keyless-named-maps-publication'
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Fetch this exact branch revision anonymously
+        run: |
+          git init -q
+          git -c credential.helper= fetch --no-tags https://github.com/bristolbagpiper/BassBeerMap.git "$GITHUB_REF"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pypdf==6.21.4 selenium==4.48.0
+      - name: Replay archived decisions with offline Maps fixtures and render the candidate popups
+        env:
+          BASS_TEST_ARCHIVE: '139e632cd858c2f74341831c557dc7b2d114e0b8'
+          BASS_TEST_CANDIDATE_BROWSER: '1'
+        run: python -m unittest -v tests.test_venue_owner_maps tests.test_venue_owner_worker
+      - name: Observe public Maps and the deployed venue buttons without credentials
+        if: always() && !cancelled()
+        run: python -m tests.accept_named_maps
 
   record-validation:
     needs: coordinate-audit

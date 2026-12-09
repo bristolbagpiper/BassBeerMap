@@ -95,8 +95,8 @@ def stage_pin(target, root, row, pin, google, reply, owner, today):
     postcodes = read_json(target / 'pub-coordinates.json')['coordinates']
     centre = postcodes[row['postcode']]
     point = google.point if google else pin['point']
-    if (not 2 < distance_metres(centre, point) <= 6000
-            or (pin and distance_metres(centre, pin['fsa_point']) <= 2)):
+    distance = distance_metres(centre, point)
+    if distance > 6000 or (pin and (distance <= 2 or distance_metres(centre, pin['fsa_point']) <= 2)):
         raise EvidenceHold('pin-does-not-establish-premises-precision')
     overrides = read_json(target / 'venue-coordinate-overrides.json')['venues']
     original = read_json(root / 'venue-registry.json')['venues'][identifier]
@@ -104,7 +104,8 @@ def stage_pin(target, root, row, pin, google, reply, owner, today):
         raise EvidenceHold('existing-manual-pin-override')
     review = dict(review_url=reply['html_url'], reviewed_by=owner, checked_at=today.isoformat())
     previous = entry.get('verified_pin')
-    approval = dict(review, comment_id=reply['id'], previous_pin=previous, approved_point=point, venue_key=key)
+    approval = dict(review, comment_id=reply['id'], previous_pin=original.get('verified_pin'),
+                    approved_point=point, venue_key=key)
     if google:
         record = dict(review, source='google-maps-named-place', url=google.link, provider_premises_id=google.cid,
                       match='owner_approved_current_named_panel_and_exact_google_marker', reference_coordinate=point,
@@ -115,6 +116,8 @@ def stage_pin(target, root, row, pin, google, reply, owner, today):
         approval.update(source_url=google.link, google_link={'maps_url': google.link}, google_title=google.title,
                         google_address=google.address, google_place_id=google.place_id,
                         previous_google_listing=original.get('google_listing'))
+        if conflict := entry.pop('google_conflict', None):
+            approval['previous_google_conflict'] = conflict
         entry['google_listing'] = dict({k: row[k] for k in IDENTITY}, maps_url=google.link,
                                        checked_at=review['checked_at'], matched_name=google.title)
         if google.place_id:

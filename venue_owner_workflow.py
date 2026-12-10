@@ -237,11 +237,11 @@ class Workflow:
             result = 'uncertain'
         self.record(number, 'mail', delivery_key, f'Targeted email result: {result.replace("_", " ")}.', result)
 
-    def authorize(self, payload, *, require_public=True):
+    def authorize(self, payload, *, require_public=True, evidence=None):
         if payload.get('intent', {}).get('action') in ('maps-directions', 'maps-link', 'maps-point'):
             from bass_maps_owner import authorize
 
-            return authorize(self, payload) if not require_public or self.public() else None
+            return authorize(self, payload, evidence) if not require_public or self.public() else None
         self.assert_main()
         context = self.context(payload['issue'])
         if not context:
@@ -315,7 +315,7 @@ def production_publish(workflow, env, target, key, number, payload, tag, case, r
     if git('status', '--porcelain', '--untracked-files=no'):
         raise ValueError('Protected staging requires a clean checkout')
     def authorize():
-        return workflow.authorize(payload, require_public=False)
+        return workflow.authorize(payload, require_public=False, evidence=evidence)
 
     changed = sorted(path for path in MUTABLE if (target / path).read_bytes() != (root / path).read_bytes())
     for path in changed:
@@ -396,26 +396,40 @@ def workflow_at(api, commit, *, recover_pages=False):
 
 def main(env=os.environ):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('intake', 'consume', 'maps-notice'))
+    parser.add_argument('mode', choices=('intake', 'consume', 'maps-notice', 'maps-replay'))
     args = parser.parse_args()
     if (env['GITHUB_REPOSITORY'] != REPOSITORY or env['GITHUB_REF'] != 'refs/heads/main'
             or env['GITHUB_REPOSITORY_OWNER_ID'] != str(OWNER_ID)):
         raise ValueError('The protected BassBeerMap main workflow is required')
     event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
     inputs = event.get('inputs') or {}
-    if args.mode == 'maps-notice':
+    comment_id = inputs.get('maps_reply_comment') or ''
+    if args.mode in ('maps-notice', 'maps-replay'):
         number = inputs.get('maps_issue') or ''
         if (env['GITHUB_EVENT_NAME'] != 'workflow_dispatch' or env['GITHUB_RUN_ATTEMPT'] != '1'
                 or not re.fullmatch(r'[1-9][0-9]{0,9}', number) or inputs.get('owner_decision')
                 or inputs.get('issue_number') or inputs.get('delivery_resolution') not in (None, '', 'none')
                 or event.get('repository', {}).get('full_name') != REPOSITORY
                 or event.get('sender', {}).get('id') != OWNER_ID or env.get('GITHUB_ACTOR_ID') != str(OWNER_ID)):
-            raise ValueError('Maps notice dispatch requires the repository owner and one original Maps case')
-    elif inputs.get('maps_issue'):
-        raise ValueError('The single-case Maps notice cannot run the ordinary publisher modes')
+            raise ValueError('Maps dispatch requires the repository owner and one original Maps case')
+        if args.mode == 'maps-replay':
+            from bass_maps_owner import RAMS_HEAD, RAMS_HEAD_REPLY
+
+            if (number, comment_id) != (str(RAMS_HEAD[0]), str(RAMS_HEAD_REPLY)):
+                raise ValueError('Maps replay is limited to the original #56 reply')
+        elif comment_id:
+            raise ValueError('Maps notice dispatch cannot replay a reply')
+    elif inputs.get('maps_issue') or comment_id:
+        raise ValueError('The single-case Maps dispatch cannot run the ordinary publisher modes')
     api = BassGitHub(env['GH_TOKEN'])
     workflow = workflow_at(api, git('rev-parse', 'HEAD'),
                            recover_pages=env['GITHUB_EVENT_NAME'] == 'schedule')
+    if args.mode == 'maps-replay':
+        from bass_maps_owner import replay_rams_head_reply
+
+        result = replay_rams_head_reply(workflow)
+        print(json.dumps({'maps_issue': int(number), 'maps_reply_comment': int(comment_id), 'result': result}))
+        return int(result not in ('retained', 'already-retained'))
     if args.mode == 'maps-notice':
         from bass_maps_owner import review
 

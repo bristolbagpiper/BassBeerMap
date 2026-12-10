@@ -183,7 +183,7 @@ def resolve_state(state, location, check, now, *, finished=None):
                 result=result)
 
 
-def read_journal(issue, comments, venue):
+def journal_states(issue, comments, venue):
     records = []
     for comment in comments:
         if not bot(comment.get('user')):
@@ -202,6 +202,11 @@ def read_journal(issue, comments, venue):
     records.sort(key=lambda state: state['revision'])
     if any(state['revision'] != index for index, state in enumerate(records, 1)):
         raise ValueError('followup_journal_gap')
+    return records
+
+
+def read_journal(issue, comments, venue):
+    records = journal_states(issue, comments, venue)
     return records[-1] if records else None
 
 

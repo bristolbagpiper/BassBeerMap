@@ -8,10 +8,13 @@ The owner can use these replies on the GitHub issue.
 
 - **Approve** accepts the exact visible recommendation on the latest scoped question.
 - **Keep existing** or **Reject** closes that field as retained.
+- **Keep existing postcode. Omit number.** retains the published postal directions when their street has no house number. The publisher records the owner’s choice on the issue without sending an email or publishing a change.
 - **Change the directions postcode to WA3 2ED** uses the street identified in the question. **Use 248 Slag Lane, Lowton, WA3 2ED** supplies a full correction. An explicit directions instruction requires no additional proof from the owner. The candidate records the original owner comment and keeps the PDF row, saved pin and Maps link.
 - **Use Maps CID 1221552436467286255** or a full Google Maps CID or named-place URL supplies a visitor-link correction on a Maps link question. The publisher verifies the named business and exact public visitor destination. A separate, explicit instruction on a pin question is required to move the pin to the exact marker for the currently published listing.
 
 Ordinary replies use the existing GitHub owner event and scheduled recovery. The publisher checks the owner identity, immutable issue binding, original unedited comment, exact visible proposal, and current release again before promotion. A new material assessment or superseding reply invalidates the earlier authority. Ambiguous or cross-field answers receive one clarification on the issue. Old explicit choices remain readable by the publisher. The existing Hermes interpreter handles its original venue and trading markers. Maps replies use deterministic parsing in the protected publisher, so the installed owner adapter and the Maps V4 audit and intake contracts need no upgrade for this change.
+
+An affirmative postal recommendation requires a checked address. A recorded CAMRA discrepancy and historical pin evidence can explain the open question. If checked evidence changes, the publisher posts a new question on the same issue. A reply must follow the question it authorizes.
 
 Public changes run through the existing validation and protected promotion. The publisher reads back the exact public assets and the rendered directions address or Maps visitor flow before recording the effect. A case closes only after all its fields are settled. Pending readbacks recover through the existing receipts without restaging an already published change. After the email reservation, delivery retries are limited to confirmed failures before sending. An accepted or uncertain send blocks further sends for that issue field. The current decision stays visible on the original issue.
 
@@ -20,7 +23,7 @@ Public changes run through the existing validation and protected promotion. The 
 | Issue | Existing review |
 | --- | --- |
 | [#55 Waveney](https://github.com/bristolbagpiper/BassBeerMap/issues/55) | Directions are already published as 132-134 Bridge Road, NR33 9JT. PDF postcode NR32 3LN and the saved building remain in place. The Maps name and link still have their own review. |
-| [#56 Rams Head](https://github.com/bristolbagpiper/BassBeerMap/issues/56) | PDF WA3 2EY, saved pin and Maps link. CAMRA and Wigan Council support 248 Slag Lane, WA3 2ED for directions review. |
+| [#56 Rams Head](https://github.com/bristolbagpiper/BassBeerMap/issues/56) | Published WA3 2EY with no directions street. The CAMRA postcode remains visible as a discrepancy. The original owner reply requests retention. |
 | [#57 Lime Kiln](https://github.com/bristolbagpiper/BassBeerMap/issues/57) | PDF DE4 4RF and directions DE4 4FR serve distinct fields. Check the visitor link and marker comparison. |
 | [#58 Red Lion, Hollington](https://github.com/bristolbagpiper/BassBeerMap/issues/58) | Approved saved point. Pub menu and PDF use DE6 3HA, CAMRA uses DE6 3AG. |
 | [#59 White Hart, Tean](https://github.com/bristolbagpiper/BassBeerMap/issues/59) | Approved saved point. PDF ST10 4DZ and CAMRA ST10 4DY. |
@@ -43,23 +46,16 @@ git diff --check
 
 ## Activate after the reviewed code is on protected main
 
-Use the repository owner’s existing GitHub session. The dispatch below uses the existing sender on one real, open Maps issue. It skips the scheduled batch, trading, reply processing and publication, and uses a job token with read-only contents access and issue write access. Keep scheduled Maps email disabled during single-case acceptance.
+Use the repository owner’s existing GitHub session to replay the [original reply](https://github.com/bristolbagpiper/BassBeerMap/issues/56#issuecomment-7595014844) on #56. The job verifies the original question, comment and clarification before recording postal retention. It uses the existing single-case job with read-only contents access and issue write access.
 
 ~~~powershell
 $repo = 'bristolbagpiper/BassBeerMap'
-gh variable set BASS_MAPS_OWNER_EMAIL --repo $repo --body 0
-gh workflow run trading-notice-review.yml --repo $repo --ref main -f maps_issue=56
+gh workflow run trading-notice-review.yml --repo $repo --ref main -f maps_issue=56 -f maps_reply_comment=7595014844
 gh run list --repo $repo --workflow trading-notice-review.yml --branch main --event workflow_dispatch --limit 5 --json databaseId,createdAt,status,url
-$runId = Read-Host 'Enter the databaseId for the maps_issue=56 dispatch'
+$runId = Read-Host 'Enter the databaseId for the #56 reply replay'
 gh run watch $runId --repo $repo --exit-status
 gh run view $runId --repo $repo --log
 gh issue view 56 --repo $repo --json state,url,comments
 ~~~
 
-An eligible case logs **notice-accepted** after the sender accepts delivery. A repeat logs **notice-already-accepted**. Confirm the received email links to the original issue and that the issue still shows the published fields and the specific decision. An existing owner reply, a missing unique trusted case, or an uncertain delivery holds or skips the send. Only a real owner reply should authorize a production decision.
-
-After single-case acceptance, enable email on the existing 05:23 UTC schedule. Leave the existing native audit and intake schedules and state in place.
-
-~~~powershell
-gh variable set BASS_MAPS_OWNER_EMAIL --repo $repo --body 1
-~~~
+The first successful replay reports `retained`. A repeat dispatch reports `already-retained` and adds no journal entry. Verify that the one retention entry links to the original reply, the clarification remains in the thread and #56 stays open for its remaining Maps fields. A held run reports its outcome in the replay step and leaves the case for review.

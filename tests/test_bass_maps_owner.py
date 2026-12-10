@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from bass_maps_followthrough import journal_comment, read_journal
-from bass_maps_owner import MAX_CASES, authorize, reply_scope, review
+from bass_maps_owner import MAX_CASES, RAMS_HEAD, RAMS_HEAD_CLARIFICATION, RAMS_HEAD_REPLY, authorize, reply_scope, review
 from bass_maps_cases import payloads, project
 from tests.test_bass_maps_cases import BREWERY, NOW, OWNER, STRANGER, MemoryIssues, build_projection, public_at, run
 from venue_owner_evidence import EvidenceHold
@@ -36,7 +36,9 @@ class OwnerApi(MemoryIssues):
 
     def request(self, method, endpoint, payload=None):
         if method == 'GET' and endpoint.startswith('/comments/'):
-            return copy.deepcopy(self.comments[int(endpoint.split('/')[-1]) - 1])
+            self.reads.append(endpoint)
+            comment_id = int(endpoint.rsplit('/', 1)[-1])
+            return copy.deepcopy(next(comment for comment in self.comments if comment['id'] == comment_id))
         return super().request(method, endpoint, payload)
 
     def unedited(self, reply):
@@ -83,10 +85,10 @@ class MapsOwnerTests(unittest.TestCase):
         self.api.add_comment(self.number, journal_comment(state), BOT)
         return payload
 
-    def review(self, *, mail=False, date=DAY, notice_only=False):
+    def review(self, *, mail=False, date=DAY, notice_only=False, event=None):
         return review(self.work, self.number, self.evidence,
                       lambda *args: self.published.append(args) or 'promoted', date, allow_mail=mail,
-                      notice_only=notice_only)
+                      notice_only=notice_only, event=event)
 
     def state(self):
         issue = self.api.issues[self.number]
@@ -94,6 +96,86 @@ class MapsOwnerTests(unittest.TestCase):
 
     def reply(self, text, user=OWNER):
         return self.api.add_comment(self.number, text, user)
+
+    def original_rams_head_thread(self):
+        self.api.seed(55, 'Other case', BOT)
+        seed = self.api.seed
+
+        def seed_original(*args, **kwargs):
+            issue = seed(*args, **kwargs)
+            issue['id'] = RAMS_HEAD[1]
+            return issue
+
+        with patch.object(self.api, 'seed', side_effect=seed_original):
+            self.case()
+        self.assertEqual(self.number, 56)
+        self.review()
+        question = self.state()['question']
+        reply = self.reply('Keep existing postcode. Omit number.')
+        reply.update(id=RAMS_HEAD_REPLY, html_url=f'{self.api.url(56)}#issuecomment-{RAMS_HEAD_REPLY}',
+                     created_at='2026-12-10T17:44:19Z', updated_at='2026-12-10T17:44:19Z')
+        self.work.record(56, 'ack', receipt_key(self.api.issues[56], reply),
+                         'Which change do you want for the directions street and postcode? '
+                         'Please approve the recommendation above, keep the current setting, or give one correction for that field.',
+                         question['id'])
+        clarification = self.api.comments[-1]
+        clarification.update(id=RAMS_HEAD_CLARIFICATION,
+                             html_url=f'{self.api.url(56)}#issuecomment-{RAMS_HEAD_CLARIFICATION}',
+                             created_at='2026-12-10T17:44:51Z', updated_at='2026-12-10T17:44:51Z')
+        return reply, clarification
+
+    def test_replay_dispatch_records_the_original_reply_once_after_the_clarification(self):
+        reply, clarification = self.original_rams_head_thread()
+        issue = copy.deepcopy(self.api.issues[56])
+        earlier = copy.deepcopy(self.api.comments)
+        state = self.state()
+        data = copy.deepcopy((self.work.bundle, self.work.registry))
+        self.api.writes.clear()
+        self.api.reads.clear()
+        inputs = {'maps_issue': '56', 'maps_reply_comment': str(RAMS_HEAD_REPLY), 'delivery_resolution': 'none'}
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'event.json'
+            event = {'repository': {'full_name': REPOSITORY}, 'sender': {'id': OWNER_ID}, 'inputs': inputs}
+            env = {'GITHUB_EVENT_PATH': str(path), 'GITHUB_REPOSITORY': REPOSITORY, 'GITHUB_REF': 'refs/heads/main',
+                   'GITHUB_REPOSITORY_OWNER_ID': str(OWNER_ID), 'GITHUB_EVENT_NAME': 'workflow_dispatch',
+                   'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_ACTOR_ID': str(OWNER_ID), 'GH_TOKEN': 'offline-fixture'}
+            with patch('sys.argv', ['venue_owner_workflow.py', 'maps-replay']), \
+                    patch('venue_owner_workflow.BassGitHub', return_value=self.api), \
+                    patch('venue_owner_workflow.git', return_value=self.work.head), \
+                    patch('venue_owner_workflow.workflow_at', return_value=self.work), \
+                    patch('venue_owner_workflow.production_publish') as publish, \
+                    patch('builtins.print') as output:
+                for extra in ({'maps_issue': '55'}, {'maps_reply_comment': '7595014845'}, {'owner_decision': 'mixed'}):
+                    path.write_text(json.dumps(dict(event, inputs=dict(inputs, **extra))))
+                    with self.assertRaises(ValueError):
+                        main(env)
+                path.write_text(json.dumps(event))
+                for extra in ({'GITHUB_ACTOR_ID': '999'}, {'GITHUB_RUN_ATTEMPT': '2'}):
+                    with self.assertRaises(ValueError):
+                        main(dict(env, **extra))
+                self.api.hidden_edits = (reply['id'],)
+                self.assertEqual(main(env), 1)
+                self.api.hidden_edits = ()
+                clarification['user'] = STRANGER
+                self.assertEqual(main(env), 1)
+                clarification['user'] = BOT
+                self.assertEqual(self.api.writes, [])
+                self.assertEqual(main(env), 0)
+                self.assertEqual(json.loads(output.call_args.args[0])['result'], 'retained')
+                self.assertEqual(main(env), 0)
+                self.assertEqual(json.loads(output.call_args.args[0])['result'], 'already-retained')
+                publish.assert_not_called()
+        self.assertEqual(self.api.writes, [('POST', '/56/comments')])
+        self.assertTrue(all(route.startswith(('/56', f'/comments/{RAMS_HEAD_REPLY}')) for route in self.api.reads))
+        self.assertEqual(self.api.comments[:-1], earlier)
+        self.assertEqual(self.api.issues[56], issue)
+        self.assertEqual(self.state()['revision'], state['revision'] + 1)
+        self.assertEqual(self.state()['fields'], dict(state['fields'], postal_directions='owner_retained'))
+        self.assertEqual(self.state()['last_owner_disposition'], dict(owner=receipt_key(issue, reply),
+                         field='postal_directions', action='retained', url=reply['html_url']))
+        self.assertEqual((self.work.bundle, self.work.registry), data)
+        self.assertFalse(self.sent)
+        self.assertFalse(self.visits)
 
     def test_one_specific_question_and_only_a_new_unedited_owner_reply(self):
         self.case()
@@ -250,7 +332,7 @@ class MapsOwnerTests(unittest.TestCase):
                 self.assertEqual((target / name).read_bytes(), (source / name).read_bytes())
             self.assertEqual(read_rows(target / 'pubs.csv'), read_rows(source / 'pubs.csv'))
 
-    def test_existing_rams_head_ticket_notice_and_owner_approved_protected_readback(self):
+    def test_existing_rams_head_ticket_weak_notice_and_explicit_correction_protected_readback(self):
         self.api.seed(55, 'Other open case', BOT)
         current, observations, status = build_projection(self.public, ids=[(self.rams, 'ambiguous')])
         payload = next(payloads(current, status, project(current, observations, status, self.public)))
@@ -266,10 +348,13 @@ class MapsOwnerTests(unittest.TestCase):
         self.api.reads.clear()
         self.assertEqual(self.review(mail=True, notice_only=True), 'notice-accepted')
         question = self.state()['question']
-        self.assertEqual(question['proposal'], {'action': 'maps-directions', 'street': '248 Slag Lane', 'postcode': 'WA3 2ED'})
+        self.assertEqual(question['proposal'], {'action': 'retain', 'field': 'postal_directions'})
+        self.assertIsNone(question['street'])
         self.assertIn('https://camra.org.uk/pubs/170979', self.sent[0]['body'])
-        self.assertIn('https://www.wigan.gov.uk/Docs/PDF/Council/Disclosure-Logs/2025/19106.pdf', self.sent[0]['body'])
         self.assertIn('WA3 2EY', self.sent[0]['body'])
+        self.assertIn('Recorded reference postcodes: WA3 2ED', self.sent[0]['body'])
+        self.assertNotIn('248 Slag Lane', question['text'])
+        self.assertNotIn('a postcode alone uses', question['text'])
         self.assertEqual(issue['body'], body)
         self.assertTrue(all(route == '/56/comments' for _, route in self.api.writes))
         self.assertTrue(all('/55' not in route for route in self.api.reads))
@@ -279,7 +364,7 @@ class MapsOwnerTests(unittest.TestCase):
         self.assertEqual(self.api.writes, writes)
         self.assertEqual(len(self.sent), 1)
         self.assertFalse(self.published)
-        owner_reply = self.reply('Approve')
+        owner_reply = self.reply('Use 248 Slag Lane, Lowton, WA3 2ED.')
         self.assertEqual(self.review(mail=True, notice_only=True), 'existing-disposition-or-reply-held')
         self.assertEqual(self.api.writes, writes)
 
@@ -341,7 +426,7 @@ class MapsOwnerTests(unittest.TestCase):
         reply = self.reply('Approve')
         payload = dict(head=self.work.head, issue=self.number, comment=reply['id'], hash=body_hash(reply['body']),
                        evidence=old['id'], intent={'action': 'maps-directions'})
-        self.assertIsNotNone(authorize(self.work, payload))
+        self.assertIsNotNone(authorize(self.work, payload, self.evidence))
         current, observations, status = build_projection(self.public, ids=[(self.rams, 'identity_conflict')])
         changed = next(payloads(current, status, project(current, observations, status, self.public)))
         result = run(self.api, changed, self.public)['cases'][0]
@@ -352,6 +437,68 @@ class MapsOwnerTests(unittest.TestCase):
         self.assertEqual(self.review(mail=True), 'awaiting-original-owner-reply')
         self.assertEqual(len(self.sent), 1)
         self.assertFalse(self.published)
+
+    def test_stale_approve_cannot_use_a_changed_or_unverified_postal_proposal(self):
+        self.case()
+        self.review(mail=True)
+        old = self.state()['question']
+        reply = self.reply('Approve')
+        payload = dict(head=self.work.head, issue=self.number, comment=reply['id'], hash=body_hash(reply['body']),
+                       evidence=old['id'], intent={'action': 'maps-directions'})
+        self.assertIsNotNone(authorize(self.work, payload, self.evidence))
+
+        self.evidence.maps_address = lambda *args: (_ for _ in ()).throw(EvidenceHold('FSA unavailable'))
+        self.assertIsNone(authorize(self.work, payload, self.evidence))
+        self.assertEqual(self.review(mail=True), 'superseded')
+        self.assertEqual(self.state()['question']['proposal'], {'action': 'retain', 'field': 'postal_directions'})
+
+        self.evidence.maps_address = lambda *args: dict(ADDRESS, street='17 Oak Road', postcode='WA3 2AB')
+        self.assertEqual(self.review(mail=True), 'superseded')
+        question = self.state()['question']
+        self.assertNotEqual(old['id'], question['id'])
+        self.assertEqual(question['proposal'], {'action': 'maps-directions', 'street': '17 Oak Road', 'postcode': 'WA3 2AB'})
+        self.assertIsNone(authorize(self.work, dict(payload, evidence=question['id']), self.evidence))
+        self.assertEqual(self.review(mail=True), 'awaiting-original-owner-reply')
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.published)
+        self.reply('Approve')
+        with patch('venue_owner_candidate.stage', return_value={'directions_address': {}}) as stage:
+            self.assertEqual(self.review(), 'promoted')
+        self.assertEqual(stage.call_args.args[5], question['proposal'])
+
+    def test_owner_event_retains_only_the_postal_field_and_repeated_event_does_not_write(self):
+        self.case(fields={'maps_link': 'owner_retained', 'maps_name': 'owner_retained', 'maps_point': 'approved_saved_point'})
+        self.review()
+        state = self.state()
+        reply = self.reply('Please keep the current directions postcode and leave out the house number.')
+        event = dict(issue=self.api.issues[self.number], comment=reply)
+        self.assertEqual(self.review(event=event), 'publisher_review')
+        self.assertEqual(self.state()['fields'], dict(state['fields'], postal_directions='owner_retained'))
+        self.assertEqual(self.api.issues[self.number]['state'], 'open')
+        writes = list(self.api.writes)
+        self.assertEqual(self.review(event=event), 'ignored')
+        self.assertEqual(self.api.writes, writes)
+        self.assertFalse(self.published or self.sent or self.visits)
+
+    def test_omission_cannot_remove_a_published_number_or_hide_an_address_change(self):
+        self.case()
+        current = dict(ADDRESS, street='4-6 Oak Road', postcode='WA3 2EY')
+        location = self.work.bundle['locations'][self.rams]
+        location['directions_address'] = current
+        self.review()
+        body = 'Keep existing postcode. Omit number.'
+        question = self.state()['question']
+        self.assertIsNone(reply_scope(body, question, location=location))
+        self.reply(body)
+        self.assertEqual(self.review(), 'unrecognised-reply')
+        self.assertEqual(self.state()['question'], question)
+        self.assertEqual(location['directions_address'], current)
+        unnumbered = {'directions_address': dict(current, street='Oak Road')}
+        self.assertEqual(reply_scope(body, question, location=unnumbered), {'action': 'retain', 'field': 'postal_directions'})
+        for extra in (' Use 15 Oak Road, WA3 2ED.', ' Change the directions postcode to WA3 2ED.', ' Move the pin.'):
+            self.assertIsNone(reply_scope(body + extra, question, location=unnumbered))
+        self.assertIsNone(reply_scope('Omit number.', question, location=unnumbered))
+        self.assertFalse(self.published or self.sent)
 
     def test_plain_corrections_bind_to_the_active_field(self):
         self.case()

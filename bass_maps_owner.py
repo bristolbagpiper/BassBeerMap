@@ -10,11 +10,11 @@ from bass_maps_case_evidence import link, linked_sources, literal, references
 from bass_maps_case_intake import EVIDENCE, RECORD, case_identity, issue_comment, issue_number
 from bass_maps_cases import feature, signatures
 from bass_maps_followthrough import (JOURNAL, SETTLED, accepted_cid, field_decisions, initial_state, journal_comment,
-                                   read_journal)
+                                   journal_states, read_journal)
 from directory_release import distance_metres, venue_key
 import directions_policy as directions
 from request_pages_release import LIVE_URL
-from venue_owner_evidence import EvidenceHold, pc_in
+from venue_owner_evidence import Evidence, EvidenceHold, pc_in
 from venue_owner_intent import (GOOGLE_CID, POSTCODE, body_hash, bot, digest, google_cid, latest_owner, original,
                                postcode, receipt_key, receipts, words)
 from venue_owner_maps import MapsHold, cid_url, listing_cid
@@ -24,6 +24,14 @@ ELIGIBLE = {'assessment', 'scheduled', 'exhausted', 'postal_evidence_held', 'own
             'publisher_review', 'owner_question', 'retained_readback'}
 MAX_CASES = 4
 ADDRESS = r"[\w ,.\x26’'\-]{5,260}"
+APPROVAL = re.compile(r'(?:yes[, ]+)?(?:i )?(?:approv(?:e|ed)(?: (?:it|this|the recommendation))?|'
+                      r'agreed|yes(?:,? please)?|go ahead)', re.I)
+KEEP_POSTCODE = r'(?:please )?keep (?:the )?(?:existing|current|published) (?:directions )?postcode'
+OMIT_NUMBER = re.compile(rf'{KEEP_POSTCODE}(?:[.,;]\s*|\s+and\s+|\n\s*)'
+                         r'(?:please )?(?:omit|leave out) (?:the )?(?:(?:house|street) )?number[.!]?', re.I)
+RAMS_HEAD = (56, 6906821267, 'v-24865350-c8b8-5220-878f-27452e3d1a13')
+RAMS_HEAD_REPLY = 7595014844
+RAMS_HEAD_CLARIFICATION = 7595029083
 
 
 def candidates(api):
@@ -49,11 +57,16 @@ def candidates(api):
 
 def context(workflow, number):
     venue = candidates(workflow.api).get(number)
+    return bound_context(workflow, number, venue)
+
+
+def bound_context(workflow, number, venue, *, expected_issue_id=None):
     if venue not in workflow.bundle['locations']:
         return None
     issue = workflow.api.request('GET', f'/{number}')
     comments = list(workflow.api.pages(f'/{number}/comments'))
-    if (issue_number(issue) != number or issue['state'] != 'open' or not bot(issue.get('user'))
+    if (issue_number(issue) != number or (expected_issue_id is not None and issue['id'] != expected_issue_id)
+            or issue['state'] != 'open' or not bot(issue.get('user'))
             or any(issue_comment(comment) != number for comment in comments)):
         return None
     keys, valid, anchored, _ = case_identity(issue, comments)
@@ -110,7 +123,15 @@ def verified_original(workflow, issue, reply):
                      and issue_comment(direct) == issue['number'] and workflow.api.unedited(direct)) else False
 
 
-def reply_scope(body, question):
+def keeps_postcode_without_number(body):
+    return bool(OMIT_NUMBER.fullmatch(body.strip()))
+
+
+def reply_scope(body, question, *, location=None):
+    if question['field'] == 'postal_directions' and keeps_postcode_without_number(body):
+        if location is not None and not re.search(r'\d', (location.get('directions_address') or {}).get('street') or ''):
+            return {'action': 'retain', 'field': 'postal_directions'}
+        return None
     if question.get('proposal') is not None:
         return scoped_reply(body, question)
     # Older questions remain usable with their original explicit reply format.
@@ -150,12 +171,13 @@ def scoped_reply(body, question):
                     r'keep it(?: as is| unchanged)?|leave (?:it|this) (?:alone|unchanged|as is)|do not change (?:it|anything))', reply, re.I
                     ) or reply.casefold() == question['retain'].casefold():
         return retain
-    if re.fullmatch(r'(?:yes[, ]+)?(?:i )?(?:approv(?:e|ed)(?: (?:it|this|the recommendation))?|'
-                    r'agreed|yes(?:,? please)?|go ahead)', reply, re.I):
+    if APPROVAL.fullmatch(reply):
         return dict(question['proposal'])
     reply = re.sub(r'^(?:actually|no),\s*', '', reply, count=1, flags=re.I)
 
     if field == 'postal_directions':
+        if re.match(rf'{KEEP_POSTCODE}\b', reply, re.I):
+            return None  # A different or additional instruction is not a directions address.
         correction = re.fullmatch(
             rf'(?:(?:please )?(?:use (?:the )?(?:(?:directions )?(?:address|postcode)\s*(?:of|to|as|:)?\s*)?'
             rf'|(?:set|change|correct|update) (?:the )?(?:(?:directions )?(?:address|postcode)|it)\s*(?:to|:|=)\s*)'
@@ -215,27 +237,12 @@ def update(workflow, found, **changes):
     return updated
 
 
-def recorded_directions(row, location, entry):
-    """A recommendation can use a named, recorded address for the saved venue."""
-    pin = {key: location[key] for key in ('lat', 'lng')}
-    approvals = [item for item in entry.get('location_approvals', [])
-                 if item.get('approved_coordinate') == pin and item.get('listed') == row['postcode']]
-    addresses = {}
-    for origin, _, street, code, _ in references(entry, row):
-        code = pc_in(code)
-        if origin[0] not in ('CAMRA', 'Food Standards Agency') or not code or not street or pc_in(street):
-            continue
-        street = street.split(',')[0].strip()
-        if len(street) >= 5 and len(words(street).split()) >= 2:
-            result = addresses.setdefault((words(street), code), dict(street=street, postcode=code, urls=[]))
-            result['urls'].append(origin[1])
-    if len(addresses) != 1:
+def checked_address(found, evidence):
+    _, _, _, row, _, entry = found
+    try:
+        return evidence.maps_address(row, entry)
+    except EvidenceHold:
         return None
-    address = next(iter(addresses.values()))
-    for approval in approvals:
-        if pc_in(approval.get('reference') or '') == address['postcode']:
-            address['urls'].extend(approval.get('supporting_address_urls', []))
-    return address
 
 
 def make_question(found, field, *, address=None, checked=None):
@@ -265,9 +272,11 @@ def make_question(found, field, *, address=None, checked=None):
             text = (f'Keep the current directions setting. Recorded reference postcodes: {codes or "none"}. '
                     'The sources do not support a single different address for this venue.')
             sources = [origin[1] for origin, *_ in references(entry, row)]
-        alternative = 'give the correct street and postcode'
+        alternative = 'supply a corrected directions address'
         if street:
             alternative += f' (a postcode alone uses {literal(street)})'
+        else:
+            alternative += ' (include the street if known)'
         label = 'Directions address'
     elif field == 'maps_link':
         keep = 'Keep the published Maps link' if listing else 'Leave the Maps link unpublished'
@@ -394,11 +403,11 @@ def inspect_maps(workflow, found, evidence, address):
     return checked, approval
 
 
-def dispose(workflow, found, fields, *, evidence=None, decision=None):
+def dispose(workflow, found, fields, *, evidence=None, decision=None, close_case=True):
     _, state, _, row, location, entry = found
     binding = signatures(row, location)['binding_signature']
     _, basis, _, postcodes = field_decisions([row['venue_id'], binding, None, 0, []], row, location, entry)
-    updates = {'fields': fields, 'status': 'complete' if all(value in SETTLED for value in fields.values())
+    updates = {'fields': fields, 'status': 'complete' if close_case and all(value in SETTLED for value in fields.values())
                else 'publisher_review', 'question': None, 'due': None, 'reopen': False,
                'evidence_failure': None, 'readback_failure': None, 'retained_readback': None,
                'binding': binding, 'basis': basis,
@@ -437,7 +446,29 @@ def close(workflow, number, state):
     return 'closed'
 
 
-def authorize(workflow, payload):
+def relies_on_postal_proposal(body, question, location, scope):
+    return ((question.get('proposal') or {}).get('action') == 'maps-directions'
+            and scope and scope['action'] == 'maps-directions'
+            and (APPROVAL.fullmatch(body.strip().rstrip('.!').strip())
+                 or (not (location.get('directions_address') or {}).get('street')
+                     and not reply_scope(body, dict(question, street=None), location=location))))
+
+
+def supported_proposal(question, address):
+    proposal = question['proposal']
+    return (address and address['postcode'] == proposal['postcode']
+            and words(address['street']) == words(proposal['street']))
+
+
+def replace_postal_question(workflow, found, address):
+    if context(workflow, found[0]['number']) != found:
+        return 'superseded'
+    question = make_question(found, 'postal_directions', address=address)
+    update(workflow, found, status='owner_question', question=question, due=None, evidence_failure=None)
+    return 'superseded'
+
+
+def authorize(workflow, payload, evidence=None):
     workflow.assert_main()
     found = context(workflow, payload['issue'])
     if not found or payload['head'] != workflow.head:
@@ -449,12 +480,15 @@ def authorize(workflow, payload):
             or not question_current(found, question)
             or reply['id'] != payload['comment'] or body_hash(reply['body']) != payload['hash']):
         return None
-    scope = reply_scope(reply['body'], question)
+    scope = reply_scope(reply['body'], question, location=location)
     if not scope or scope['action'] == 'retain' or payload['intent'] != {'action': scope['action']}:
         return None
     if scope['action'] == 'maps-directions' and (location.get('directions_address') or {}).get('policy_verified'):
         return None
     if not changes_field(scope, location):
+        return None
+    if relies_on_postal_proposal(reply['body'], question, location, scope) and not supported_proposal(
+            question, checked_address(found, evidence if evidence is not None else Evidence())):
         return None
     return found, row, scope
 
@@ -649,6 +683,55 @@ def recover(workflow, number, *, today):
                                                                         'url': reply['html_url']})
 
 
+def retain_field(workflow, found, reply, field, *, close_case=True):
+    state = found[1]
+    decision = {'owner': receipt_key(found[0], reply), 'field': field, 'action': 'retained', 'url': reply['html_url']}
+    fields = dict(state['fields'], **{field: 'owner_retained'})
+    if field == 'maps_link' and fields['maps_name'] not in SETTLED:
+        fields['maps_name'] = 'owner_retained'
+    return dispose(workflow, found, fields, decision=decision, close_case=close_case)
+
+
+def replay_rams_head_reply(workflow):
+    """Record the previously clarified original reply without the ordinary publisher."""
+    number, issue_id, venue = RAMS_HEAD
+
+    def fetch():
+        return bound_context(workflow, number, venue, expected_issue_id=issue_id)
+
+    found = fetch()
+    if not found:
+        return 'replay-held'
+    issue, state, comments, row, location, _ = found
+    original_reply = next((comment for comment in comments if comment['id'] == RAMS_HEAD_REPLY), None)
+    if not original_reply:
+        return 'replay-held'
+    key = receipt_key(issue, original_reply)
+    decision = {'owner': key, 'field': 'postal_directions', 'action': 'retained', 'url': original_reply['html_url']}
+    if any(item.get('last_owner_disposition') == decision for item in journal_states(issue, comments, venue)):
+        return 'already-retained'
+    question = state.get('question')
+    if (not question or state['status'] != 'owner_question' or question['field'] != 'postal_directions'
+            or not question_current(found, question) or row['postcode'] != 'WA3 2EY' or location.get('directions_address')
+            or state.get('readback_failure') or receipts(comments).keys() & {('staged', key), ('public', key)}):
+        return 'replay-held'
+    reply = authenticated_reply(workflow, found)
+    if (not reply or reply['id'] != RAMS_HEAD_REPLY or not keeps_postcode_without_number(reply['body'])
+            or not reply_scope(reply['body'], question, location=location)):
+        return 'replay-held'
+    clarification = next((comment for comment in comments if comment['id'] == RAMS_HEAD_CLARIFICATION), None)
+    if (not clarification or (clarification['created_at'], clarification['id']) <= (reply['created_at'], reply['id'])
+            or receipts([clarification]).get(('ack', key)) != question['id']):
+        return 'replay-held'
+    if not workflow.public():
+        return 'awaiting-readback'
+    current = fetch()
+    if current != found or not authenticated_reply(workflow, current):
+        return 'superseded'
+    retain_field(workflow, current, reply, 'postal_directions', close_case=False)
+    return 'retained'
+
+
 def handle_reply(workflow, found, reply, evidence, publish, today):
     issue, state, _, row, location, _ = found
     number, question = issue['number'], state['question']
@@ -656,7 +739,7 @@ def handle_reply(workflow, found, reply, evidence, publish, today):
     if not question_current(found, question):
         update(workflow, found, status='publisher_review', question=None)
         return 'superseded'
-    scope = reply_scope(reply['body'], question)
+    scope = reply_scope(reply['body'], question, location=location)
     if not scope:
         label = {'postal_directions': 'directions street and postcode', 'maps_link': 'Maps visitor link',
                  'maps_point': 'saved pin'}[question['field']]
@@ -682,17 +765,18 @@ def handle_reply(workflow, found, reply, evidence, publish, today):
                        'publication_reply_url': failed_readback['publication_reply_url'],
                        'retry_on': (today + timedelta(days=1)).isoformat()})
             return 'retained-awaiting-readback'
-        fields = dict(state['fields'], **{field: 'owner_retained'})
-        if field == 'maps_link' and fields['maps_name'] not in SETTLED:
-            fields['maps_name'] = 'owner_retained'
-        return dispose(workflow, current, fields, decision=decision)
+        return retain_field(workflow, current, reply, field, close_case=not keeps_postcode_without_number(reply['body']))
     previous = state.get('evidence_failure') or {}
-    if previous.get('owner') == key and (previous['attempts'] >= 3 or today.isoformat() < previous['retry_on']):
-        return 'awaiting-new-evidence' if previous['attempts'] >= 3 else 'evidence-retry-due'
     payload = dict(v=1, issue=number, head=workflow.head, evidence=question['id'], comment=reply['id'],
                    hash=body_hash(reply['body']), intent={'action': scope['action']})
-    if not authorize(workflow, payload):
+    if not authorize(workflow, payload, evidence):
+        if relies_on_postal_proposal(reply['body'], question, location, scope):
+            address = checked_address(found, evidence)
+            if not supported_proposal(question, address):
+                return replace_postal_question(workflow, found, address)
         return 'superseded'
+    if previous.get('owner') == key and (previous['attempts'] >= 3 or today.isoformat() < previous['retry_on']):
+        return 'awaiting-new-evidence' if previous['attempts'] >= 3 else 'evidence-retry-due'
     from venue_owner_candidate import stage
 
     tag = ('maps-audit', row['venue_id'], None)
@@ -745,7 +829,8 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
         return close(workflow, number, state)
     if state['status'] == 'retained_readback':
         return retained_readback(workflow, found, today)
-    legacy_uninterpreted = reply and state['question'].get('proposal') is None and not reply_scope(reply['body'], state['question'])
+    legacy_uninterpreted = (reply and state['question'].get('proposal') is None
+                            and not reply_scope(reply['body'], state['question'], location=location))
     if reply and not legacy_uninterpreted:
         return recover(workflow, number, today=today) or handle_reply(workflow, found, reply, evidence, publish, today)
     if state.get('question'):
@@ -754,6 +839,14 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
             update(workflow, found, status='publisher_review', question=None)
             return 'superseded'
         if question.get('proposal') is not None:
+            if question['field'] == 'postal_directions':
+                address = (checked_address(found, evidence)
+                           if state['fields']['postal_directions'] != 'readback_needs_confirmation' else None)
+                replacement = make_question(found, 'postal_directions', address=address)
+                if question['proposal'] != replacement['proposal']:
+                    if not workflow.public():
+                        return 'awaiting-readback'
+                    return replace_postal_question(workflow, found, address)
             if allow_mail:
                 result = mail(workflow, number, question)
                 if notice_only:
@@ -767,10 +860,7 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
     for field in ('maps_name', 'maps_link', 'maps_point'):
         if fields[field] in ('reviewed_comparison', 'verified_saved_link', 'verified_within_audit_tolerance'):
             fields[field] = 'needs_exact_readback'
-    try:
-        address = evidence.maps_address(row, entry)
-    except EvidenceHold:
-        address = None
+    address = checked_address(found, evidence)
     if (location.get('directions_address') or {}).get('policy_verified'):
         # The original Waveney policy effect is already recorded in the release.
         fields['postal_directions'] = 'reviewed_directions' if fields['postal_directions'] not in SETTLED else fields['postal_directions']
@@ -784,8 +874,7 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
             else:
                 fields['postal_directions'] = 'directions_readback'
         if fields['postal_directions'] not in SETTLED:
-            question = make_question(found, 'postal_directions',
-                                     address=(address or recorded_directions(row, location, entry))
+            question = make_question(found, 'postal_directions', address=address
                                      if fields['postal_directions'] != 'readback_needs_confirmation' else None)
     approval = None
     if fields['postal_directions'] in SETTLED:

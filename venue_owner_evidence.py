@@ -36,6 +36,13 @@ class EvidenceHold(ValueError):
     """The reply supplies authority, but this case lacks independently checked evidence."""
 
 
+class StaleEvidence(EvidenceHold):
+    """A valid response Age exceeded the freshness limit."""
+
+    def __init__(self):
+        super().__init__('stale-evidence-response')
+
+
 class ProviderHTTP(EvidenceHold):
     def __init__(self, status, location):
         super().__init__(f'provider HTTP {status}')
@@ -270,7 +277,7 @@ class Evidence:
         self.postal_panels = postal_panels
 
     def fetch(self, url, *, headers=None, binary=False):
-        if not (url in (TIGER[1], TIGER_BUILDING, directions.OPERATOR) or re.fullmatch(CAMRA, url)
+        if not (url in (TIGER[1], TIGER_BUILDING, *directions.OPERATOR_URLS) or re.fullmatch(CAMRA, url)
                 or re.fullmatch(re.escape(FSA_API) + r'[1-9][0-9]{0,11}', url)
                 or re.fullmatch(re.escape(POSTCODE_API) + POSTCODE.replace(r'\s*', '%20'), url)):
             raise EvidenceHold('untrusted-evidence-url')
@@ -282,8 +289,10 @@ class Evidence:
                     raise EvidenceHold('unexpected-evidence-redirect')
                 response_headers = getattr(response, 'headers', {})
                 age = response_headers.get('Age', '0')
-                if not re.fullmatch(r'[0-9]{1,9}', age) or int(age) > 300:
+                if not re.fullmatch(r'[0-9]{1,9}', age):
                     raise EvidenceHold('stale-evidence-response')
+                if int(age) > 300:
+                    raise StaleEvidence()
                 limit = 20_000_000 if binary else 4_000_000
                 raw = response.read(limit + 1)
                 if len(raw) > limit:
@@ -450,15 +459,25 @@ class Evidence:
     def directions_sources(self, row, cids):
         from venue_owner_maps import observe_postal_panels
 
-        code = operator_postcode(self.fetch(directions.OPERATOR))
-        sources = {'operator': {'url': directions.OPERATOR, 'street': directions.STREET, 'postcode': code}}
+        operator = directions.OPERATOR
+        try:
+            html = self.fetch(operator)
+        except StaleEvidence:
+            operator = directions.OPERATOR_CONTACT
+            try:
+                html = self.fetch(operator)
+            except StaleEvidence as error:
+                raise EvidenceHold('operator-homepage-and-contact-stale-evidence-response') from error
+        code = operator_postcode(html)
+        sources = {'operator': {'url': operator, 'street': directions.STREET, 'postcode': code}}
         optional = (('fsa', self.directions_fsa), ('camra', self.directions_camra))
         for provider, lookup in optional:
             try:
                 url, other_code = lookup()
             except EvidenceHold as error:
-                if (str(error) != 'provider-unavailable' and not (isinstance(error, ProviderHTTP)
-                        and error.status in (403, 404, 429, 500, 502, 503, 504))):
+                unavailable = (isinstance(error, StaleEvidence) or str(error) == 'provider-unavailable'
+                               or isinstance(error, ProviderHTTP) and error.status in (403, 404, 429, 500, 502, 503, 504))
+                if not unavailable:
                     raise
                 sources[provider] = {'status': 'unavailable'}
             else:

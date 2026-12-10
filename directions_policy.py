@@ -16,6 +16,8 @@ STREET = '132-134 Bridge Road'
 POSTCODE = 'NR33 9JT'
 POINT = {'lat': 52.473285139999994, 'lng': 1.70988504}
 OPERATOR = 'https://www.craftunionpubs.com/pubs/waveney-oulton-broad'
+OPERATOR_CONTACT = OPERATOR + '/contact'
+OPERATOR_URLS = (OPERATOR, OPERATOR_CONTACT)
 FSA_ID = '1592613'
 FSA = f'https://ratings.food.gov.uk/business/{FSA_ID}'
 CAMRA_ID = '133832'
@@ -50,6 +52,7 @@ def public_address(row, entry, review, key):
     pin = entry.get('verified_pin') or {}
     building = building_confirmation(row, entry, dict(pin, precision='venue', premises_precision='building'))
     sources = review['sources']
+    operator = sources['operator']
     google = sources['google']
     fsa = sources['fsa']
     camra = sources['camra']
@@ -59,7 +62,8 @@ def public_address(row, entry, review, key):
             or review.get('directory_postcode') != DIRECTORY_POSTCODE or review.get('street') != STREET
             or review.get('postcode') != POSTCODE or not building or review.get('building') != building
             or checked.isoformat() != review['checked_at'] or checked > date.today()
-            or sources['operator'] != {'url': OPERATOR, 'street': STREET, 'postcode': POSTCODE}
+            or operator.get('url') not in OPERATOR_URLS
+            or operator != {'url': operator['url'], 'street': STREET, 'postcode': POSTCODE}
             or fsa not in (unavailable, {'url': FSA, 'street': STREET, 'postcode': POSTCODE})
             or (camra != unavailable and (camra.get('street') != STREET or camra.get('postcode') != POSTCODE
                 or not re.fullmatch(rf'https://camra\.org\.uk/pubs/(?:[a-z0-9-]+-)?{CAMRA_ID}/?', camra.get('url', ''))))

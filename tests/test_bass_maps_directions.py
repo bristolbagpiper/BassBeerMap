@@ -32,19 +32,30 @@ EVIDENCE = f'<!-- bass-maps-audit-evidence:v1:{policy.VENUE}:named-listing:{"c" 
 GOOGLE_PANEL = {'url': 'https://www.google.com/maps/place/The+Waveney/@52.474,1.71,15z',
                 'namedBusinessPanel': True, 'h1': ['The Waveney'], 'category': 'Pub',
                 'addressButtons': [{'label': 'Address: 132-134 Bridge Road, Lowestoft NR33 9JT'}]}
+CONTACT_FALLBACK_AGES = {policy.OPERATOR: '4909', policy.OPERATOR_CONTACT: '8'}
 
 
-def provider_fixture(*, panels=(), fsa_code=policy.POSTCODE, camra_code=policy.POSTCODE):
-    operator_html = ('<title>The Waveney | Craft Union</title><h1>Welcome to The Waveney</h1>'
-                     '<address>132-134 Bridge Road<br>Lowestoft<br>NR33 9JT</address>')
+def provider_fixture(*, panels=(), fsa_code=policy.POSTCODE, camra_code=policy.POSTCODE, ages=None, pages=None):
+    address = '<address>132-134 Bridge Road<br>Lowestoft<br>NR33 9JT</address>'
     fsa = {'FHRSID': int(policy.FSA_ID), 'BusinessName': 'The Waveney', 'AddressLine1': '132 - 134 Bridge Road',
            'AddressLine2': 'Lowestoft', 'AddressLine3': 'Suffolk', 'PostCode': fsa_code}
     camra = {'@type': 'BarOrPub', 'name': 'Waveney, Oulton Broad - Live Sport and Music',
              'geo': {'latitude': 52.473223, 'longitude': 1.709892},
              'address': {'postalCode': camra_code, 'streetAddress': '132-134 Bridge Rd', 'addressLocality': 'Oulton Broad'}}
-    bodies = {policy.OPERATOR: operator_html, FSA_API + policy.FSA_ID: json.dumps(fsa),
+    bodies = {policy.OPERATOR: '<title>The Waveney | Craft Union</title><h1>Welcome to The Waveney</h1>' + address,
+              policy.OPERATOR_CONTACT: '<title>Contact the Waveney | Craft Union</title><h1>Contact us</h1>' + address,
+              FSA_API + policy.FSA_ID: json.dumps(fsa),
               policy.CAMRA: f'<script type="application/ld+json">{json.dumps(camra)}</script>'}
-    return Evidence(opener=lambda request, **_: BytesIO(bodies[request.full_url].encode()),
+    bodies.update(pages or {})
+
+    def opener(request, **_):
+        url = request.full_url
+        response = BytesIO(bodies[url].encode())
+        response.geturl = lambda: url
+        response.headers = {'Age': (ages or {}).get(url, '0')}
+        return response
+
+    return Evidence(opener=opener,
                     postal_panels=lambda row, cids: [address for p in panels if (address := panel_address(p, row))])
 
 
@@ -94,7 +105,8 @@ class DirectionsPolicyTests(unittest.TestCase):
                     dest.write_bytes((target / name).read_bytes())
                 return 'staged'
 
-            self.assertEqual(review_directions(self.work, provider_fixture(), publish, self.day), 'staged')
+            evidence = provider_fixture(ages=CONTACT_FALLBACK_AGES)
+            self.assertEqual(review_directions(self.work, evidence, publish, self.day), 'staged')
             self.assertEqual({name for name in assets if (retained / name).read_bytes() != (ROOT / name).read_bytes()},
                              {'directory-release.json', 'venue-registry.json'})
             candidate = read_json(retained / 'directory-release.json')
@@ -102,6 +114,8 @@ class DirectionsPolicyTests(unittest.TestCase):
             self.assertEqual(candidate['locations'], dict(self.work.bundle['locations'], **{policy.VENUE: location}))
             self.assertEqual({k: v for k, v in location.items() if k != 'directions_address'}, self.location)
             self.assertEqual(candidate['rows'], self.work.bundle['rows'])
+            postal = read_json(retained / 'venue-registry.json')['venues'][policy.VENUE]['reviewed_postal_address']
+            self.assertEqual(postal['sources']['operator']['url'], policy.OPERATOR_CONTACT)
             self.assertEqual(next(r['postcode'] for r in read_rows(retained / 'pubs.csv') if r['venue_id'] == policy.VENUE),
                              policy.DIRECTORY_POSTCODE)
             source = parent / 'source.csv'
@@ -140,6 +154,7 @@ class DirectionsPolicyTests(unittest.TestCase):
         after = read_journal(self.issue, self.api.comments, policy.VENUE)
         self.assertEqual(after['fields'], dict(baseline['fields'], postal_directions='directions_readback'))
         self.assertEqual(after['directions_policy_readback']['candidate'], CANDIDATE)
+        self.assertEqual(after['directions_policy_readback']['sources']['operator']['url'], policy.OPERATOR)
         self.assertEqual(self.issue['state'], 'open')
         writes = list(self.api.writes)
         self.assertEqual(review_directions(self.work, evidence, publish, self.day), 'directions-already-verified')
@@ -152,8 +167,11 @@ class DirectionsPolicyTests(unittest.TestCase):
         initial = {name: (ROOT / name).read_bytes()
                    for name in (*RELEASE_FILES, *EXTRAS, 'audit/closed-review-decisions.json')}
         conflict = dict(GOOGLE_PANEL, addressButtons=[{'label': 'Address: 132-134 Bridge Rd, Lowestoft NR32 3LN'}])
-        evidence = provider_fixture()
-        checks = iter((provider_fixture(), provider_fixture(panels=(conflict,))))
+        evidence = provider_fixture(ages=CONTACT_FALLBACK_AGES)
+        updated = provider_fixture(panels=(conflict,), ages=CONTACT_FALLBACK_AGES)
+        base_opener = evidence.opener
+        base_panels = evidence.postal_panels
+        rechecking = False
         with TemporaryDirectory() as temporary:
             root = self.work.root = Path(temporary)
             for name, contents in initial.items():
@@ -162,13 +180,23 @@ class DirectionsPolicyTests(unittest.TestCase):
                 path.write_bytes(contents)
 
             def protected_gate(repository, token, execution, *, before_publish, owner_venue):
+                nonlocal rechecking
                 self.assertTrue(owner_venue)
+                rechecking = True
                 before_publish()
                 self.fail('Protected promotion accepted a changed Google address')
 
+            def fetch(request, **options):
+                opener = updated.opener if rechecking else base_opener
+                return opener(request, **options)
+
+            def panels(row, cids):
+                lookup = updated.postal_panels if rechecking else base_panels
+                return lookup(row, cids)
+
             env = {'GITHUB_RUN_ID': '10', 'GITHUB_RUN_ATTEMPT': '1'}
-            with patch.object(evidence, 'directions_sources',
-                              side_effect=lambda *args: next(checks).directions_sources(*args)) as checked, \
+            with patch.object(evidence, 'opener', side_effect=fetch) as checked, \
+                    patch.object(evidence, 'postal_panels', side_effect=panels), \
                     patch('venue_owner_workflow.git', side_effect=lambda *args: CANDIDATE if args[0] == 'rev-parse' else ''), \
                     patch('venue_owner_workflow._git_bytes', side_effect=lambda _, name: initial[name]), \
                     patch('venue_owner_workflow.public_assets_match', return_value={'assets': True}), \
@@ -176,10 +204,57 @@ class DirectionsPolicyTests(unittest.TestCase):
                     patch('venue_owner_workflow.publish_and_verify') as publish_pages:
                 result = review_directions(self.work, evidence, lambda *args: production_publish(self.work, env, *args), self.day)
                 publish_pages.assert_not_called()
-                self.assertEqual(checked.call_count, 2)
+                urls = [call.args[0].full_url for call in checked.call_args_list]
+                self.assertEqual([url for url in urls if url in policy.OPERATOR_URLS], list(policy.OPERATOR_URLS) * 2)
         self.assertIn('directions-evidence-held: operator-google-named-panel-postcode-disagreement', result)
         self.assertEqual(self.issue['state'], 'open')
         self.assertIsNone(read_journal(self.issue, self.api.comments, policy.VENUE))
+
+    def test_contact_fallback_is_only_for_stale_homepage(self):
+        scenarios = (
+            ({policy.OPERATOR: '300'}, {}, policy.OPERATOR, None, [policy.OPERATOR]),
+            (CONTACT_FALLBACK_AGES, {}, policy.OPERATOR_CONTACT, None, list(policy.OPERATOR_URLS)),
+            ({policy.OPERATOR: '4909', policy.OPERATOR_CONTACT: '301'}, {}, None,
+             'operator-homepage-and-contact-stale-evidence-response', list(policy.OPERATOR_URLS)),
+            ({policy.OPERATOR: 'invalid'}, {}, None, 'stale-evidence-response', [policy.OPERATOR]),
+            ({}, {policy.OPERATOR: '<h1>The Waveney</h1>'}, None,
+             'operator-address-missing-or-ambiguous', [policy.OPERATOR]),
+            (CONTACT_FALLBACK_AGES, {policy.OPERATOR_CONTACT: '<h1>Contact another pub</h1>'}, None,
+             'operator-named-premises-missing', list(policy.OPERATOR_URLS)),
+        )
+        for ages, pages, source, reason, expected_urls in scenarios:
+            with self.subTest(ages=ages, reason=reason):
+                evidence = provider_fixture(ages=ages, pages=pages)
+                with patch.object(evidence, 'opener', wraps=evidence.opener) as opener:
+                    if reason:
+                        with self.assertRaisesRegex(EvidenceHold, f'^{reason}$'):
+                            evidence.directions_sources(self.row, [])
+                    else:
+                        sources = evidence.directions_sources(self.row, [])
+                        self.assertEqual(sources['operator']['url'], source)
+                urls = [call.args[0].full_url for call in opener.call_args_list]
+                self.assertEqual(urls[:len(expected_urls)], expected_urls)
+                self.assertNotIn(policy.OPERATOR_CONTACT, urls[len(expected_urls):])
+                if reason:
+                    self.assertEqual(urls, expected_urls)
+
+    def test_stale_independent_sources_are_unavailable_and_fresh_conflicts_hold(self):
+        fsa_url = FSA_API + policy.FSA_ID
+        conflict = dict(GOOGLE_PANEL, addressButtons=[{'label': 'Address: 132-134 Bridge Rd, Lowestoft NR32 3LN'}])
+        fsa_stale = {fsa_url: '301'}
+        both_stale = {fsa_url: '301', policy.CAMRA: '301'}
+        sources = provider_fixture(ages=fsa_stale, fsa_code=policy.DIRECTORY_POSTCODE).directions_sources(self.row, [])
+        self.assertEqual(sources['fsa'], {'status': 'unavailable'})
+        self.assertEqual(sources['camra']['url'], policy.CAMRA)
+        with self.assertRaisesRegex(EvidenceHold, 'operator-camra-postcode-disagreement'):
+            provider_fixture(ages=fsa_stale, camra_code=policy.DIRECTORY_POSTCODE).directions_sources(self.row, [])
+        with self.assertRaisesRegex(EvidenceHold, 'directions-needs-independent-address-corroboration'):
+            provider_fixture(ages=both_stale).directions_sources(self.row, [])
+        sources = provider_fixture(ages=both_stale, panels=(GOOGLE_PANEL,)).directions_sources(self.row, [])
+        self.assertEqual(sources['camra'], {'status': 'unavailable'})
+        self.assertEqual(sources['google']['status'], 'agrees')
+        with self.assertRaisesRegex(EvidenceHold, 'operator-google-named-panel-postcode-disagreement'):
+            provider_fixture(ages=both_stale, panels=(conflict,)).directions_sources(self.row, [])
 
     def test_only_explicit_named_panel_address_counts_and_disagreement_holds(self):
         label_only = dict(GOOGLE_PANEL, url='https://www.google.com/maps/place/Waveney+NR32+3LN', addressButtons=[])

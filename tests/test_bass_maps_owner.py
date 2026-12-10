@@ -2,6 +2,7 @@
 
 import copy
 from datetime import date
+import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -10,15 +11,15 @@ import unittest
 from unittest.mock import patch
 
 from bass_maps_followthrough import journal_comment, read_journal
-from bass_maps_owner import authorize, review
+from bass_maps_owner import MAX_CASES, authorize, reply_scope, review
 from bass_maps_cases import payloads, project
 from tests.test_bass_maps_cases import BREWERY, NOW, OWNER, STRANGER, MemoryIssues, build_projection, public_at, run
 from venue_owner_evidence import EvidenceHold
 from directory_release import read_json, read_rows
 from venue_owner_candidate import EXTRAS, RELEASE_FILES, stage
-from venue_owner_intent import body_hash, receipt_key
+from venue_owner_intent import OWNER_ID, REPOSITORY, body_hash, receipt_key
 from venue_owner_maps import MapsHold, NamedPlace
-from venue_owner_workflow import Workflow
+from venue_owner_workflow import Workflow, main, production_publish
 from venue_review_cases import BOT
 
 
@@ -82,9 +83,10 @@ class MapsOwnerTests(unittest.TestCase):
         self.api.add_comment(self.number, journal_comment(state), BOT)
         return payload
 
-    def review(self, *, mail=False, date=DAY):
+    def review(self, *, mail=False, date=DAY, notice_only=False):
         return review(self.work, self.number, self.evidence,
-                      lambda *args: self.published.append(args) or 'promoted', date, allow_mail=mail)
+                      lambda *args: self.published.append(args) or 'promoted', date, allow_mail=mail,
+                      notice_only=notice_only)
 
     def state(self):
         issue = self.api.issues[self.number]
@@ -99,7 +101,7 @@ class MapsOwnerTests(unittest.TestCase):
         self.assertEqual(self.review(mail=True), 'awaiting-original-owner-reply')
         self.assertEqual(len(self.sent), 1)
         self.assertIn(self.api.url(self.number), self.sent[0]['body'])
-        self.assertIn('Use directions address: 248 Slag Lane, Lowton, WA3 2ED', self.sent[0]['body'])
+        self.assertIn('Show 248 Slag Lane, WA3 2ED as the directions address', self.sent[0]['body'])
         self.reply('Leave the directions address blank', STRANGER)
         count = len(self.api.writes)
         self.assertEqual(self.review(mail=True), 'awaiting-original-owner-reply')
@@ -194,7 +196,7 @@ class MapsOwnerTests(unittest.TestCase):
         self.assertNotEqual(self.state()['fields']['maps_link'], 'exact_visitor_readback')
         self.assertFalse(self.published)
 
-    def test_failed_rendered_readbacks_require_another_original_disposition(self):
+    def test_failed_rendered_readbacks_keep_the_original_approval(self):
         self.case(fields={'maps_link': 'owner_retained', 'maps_name': 'owner_retained', 'maps_point': 'approved_saved_point'})
         self.review()
         reply = self.reply(f'Use directions address: {ADDRESS["address"]}')
@@ -210,13 +212,12 @@ class MapsOwnerTests(unittest.TestCase):
         self.work.directions_visitor = lambda *args: (_ for _ in ()).throw(MapsHold('wrong rendered address'))
         self.assertEqual(self.review(), 'awaiting-readback')
         self.assertEqual(self.review(date=DAY.replace(day=13)), 'awaiting-readback')
-        self.assertEqual(self.review(date=DAY.replace(day=14)), 'publisher-review-after-readback')
-        self.assertEqual(self.review(date=DAY.replace(day=15)), 'awaiting-original-owner-reply')
-        self.assertEqual(self.state()['fields']['postal_directions'], 'readback_needs_confirmation')
-        self.assertEqual(self.api.issues[self.number]['state'], 'open')
-        self.reply('Keep the published directions.')
-        self.assertEqual(self.review(date=DAY.replace(day=15)), 'retained-awaiting-readback')
-        self.assertEqual(self.review(date=DAY.replace(day=16)), 'retained-awaiting-readback')
+        self.assertEqual(self.review(date=DAY.replace(day=14)), 'awaiting-readback')
+        writes = list(self.api.writes)
+        self.assertEqual(self.review(date=DAY.replace(day=15)), 'awaiting-rendered-readback')
+        self.assertEqual(self.review(date=DAY.replace(day=16)), 'awaiting-rendered-readback')
+        self.assertEqual(self.api.writes, writes)
+        self.assertEqual(self.state()['question']['field'], 'postal_directions')
         self.assertEqual(self.api.issues[self.number]['state'], 'open')
         self.work.directions_visitor = lambda *args: None
         self.assertEqual(self.review(date=DAY.replace(day=17)), 'closed')
@@ -225,7 +226,7 @@ class MapsOwnerTests(unittest.TestCase):
     def test_stage_directions_with_distinct_postcode_keeps_pdf_pin_and_link(self):
         self.case()
         self.review()
-        reply = self.reply(f'Use directions address: {ADDRESS["address"]}')
+        reply = self.reply('Approve')
         root = Path(__file__).resolve().parents[1]
         row = next(item for item in self.public[1]['rows'] if item['venue_id'] == self.rams)
         with tempfile.TemporaryDirectory() as temporary:
@@ -237,9 +238,9 @@ class MapsOwnerTests(unittest.TestCase):
                     shutil.copyfile(root / name, path)
                 else:
                     path.write_text((root / name).read_text(encoding='utf-8'), encoding='utf-8', newline='\n')
+            scope = reply_scope(reply['body'], self.state()['question'])
             effect = stage(source, target, ('maps-audit', self.rams, None), None, row,
-                           {'action': 'maps-directions', 'address': ADDRESS['address'], 'fsa_id': ''},
-                           self.evidence, reply, OWNER['login'], date.today())
+                           scope, object(), reply, OWNER['login'], date.today())
             old = self.public[1]['locations'][self.rams]
             updated = read_json(target / 'directory-release.json')['locations'][self.rams]
             self.assertEqual(updated, dict(old, **effect))
@@ -248,6 +249,188 @@ class MapsOwnerTests(unittest.TestCase):
             for name in ('pubs.csv', 'latest-bass-directory.pdf', 'ingestion-decisions.json', 'trading-notices.json'):
                 self.assertEqual((target / name).read_bytes(), (source / name).read_bytes())
             self.assertEqual(read_rows(target / 'pubs.csv'), read_rows(source / 'pubs.csv'))
+
+    def test_existing_rams_head_ticket_notice_and_owner_approved_protected_readback(self):
+        self.api.seed(55, 'Other open case', BOT)
+        current, observations, status = build_projection(self.public, ids=[(self.rams, 'ambiguous')])
+        payload = next(payloads(current, status, project(current, observations, status, self.public)))
+        result = run(self.api, payload, self.public)['cases'][0]
+        self.number = result['issue']
+        self.assertEqual(self.number, 56)
+        issue = self.api.issues[56]
+        self.assertEqual(issue['state'], 'open')
+        body = issue['body']
+        self.assertEqual(run(self.api, payload, self.public)['cases'][0]['issue_id'], issue['id'])
+        self.evidence.maps_address = lambda *args: (_ for _ in ()).throw(EvidenceHold('FSA unavailable'))
+        self.api.writes.clear()
+        self.api.reads.clear()
+        self.assertEqual(self.review(mail=True, notice_only=True), 'notice-accepted')
+        question = self.state()['question']
+        self.assertEqual(question['proposal'], {'action': 'maps-directions', 'street': '248 Slag Lane', 'postcode': 'WA3 2ED'})
+        self.assertIn('https://camra.org.uk/pubs/170979', self.sent[0]['body'])
+        self.assertIn('https://www.wigan.gov.uk/Docs/PDF/Council/Disclosure-Logs/2025/19106.pdf', self.sent[0]['body'])
+        self.assertIn('WA3 2EY', self.sent[0]['body'])
+        self.assertEqual(issue['body'], body)
+        self.assertTrue(all(route == '/56/comments' for _, route in self.api.writes))
+        self.assertTrue(all('/55' not in route for route in self.api.reads))
+        writes = list(self.api.writes)
+        self.reply('Approve', STRANGER)
+        self.assertEqual(self.review(mail=True, notice_only=True), 'notice-already-accepted')
+        self.assertEqual(self.api.writes, writes)
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.published)
+        owner_reply = self.reply('Approve')
+        self.assertEqual(self.review(mail=True, notice_only=True), 'existing-disposition-or-reply-held')
+        self.assertEqual(self.api.writes, writes)
+
+        root = Path(__file__).resolve().parents[1]
+        candidate = 'c' * 40
+        with tempfile.TemporaryDirectory() as temporary:
+            self.work.root = Path(temporary)
+            names = (*RELEASE_FILES, *EXTRAS, 'audit/closed-review-decisions.json')
+            initial = {name: (root / name).read_bytes().replace(b'\r\n', b'\n') if not name.endswith('.pdf')
+                       else (root / name).read_bytes() for name in names}
+            for name, data in initial.items():
+                path = self.work.root / name
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_bytes(data)
+            self.api.token = 'offline-fixture'
+            visits = []
+
+            def gate(repository, token, execution, *, before_publish, owner_venue):
+                self.assertTrue(owner_venue)
+                self.assertEqual(self.api.commit, self.work.head)
+                self.assertEqual(issue['state'], 'open')
+                before_publish()
+                self.api.commit = candidate
+
+            def loaded(api, sha):
+                after = Workflow(api, self.work.root, sha, lambda: True,
+                                 directions_visitor=lambda *args: visits.append(args))
+                after.effect_on_main = lambda *args: args[0] == candidate
+                return after
+
+            with patch('venue_owner_workflow.git', side_effect=lambda *args: candidate if args[0] == 'rev-parse' else ''), \
+                    patch('venue_owner_workflow._git_bytes', side_effect=lambda sha, name: (
+                        (self.work.root / name).read_bytes() if sha == candidate else initial[name])), \
+                    patch('venue_owner_workflow.public_assets_match', return_value={'assets': True}), \
+                    patch('venue_owner_workflow.promote', side_effect=gate) as protected, \
+                    patch('venue_owner_workflow.publish_and_verify') as release, \
+                    patch('venue_owner_workflow.workflow_at', side_effect=loaded):
+                env = {'GITHUB_RUN_ID': '1', 'GITHUB_RUN_ATTEMPT': '1'}
+                result = review(self.work, 56, object(), lambda *args: production_publish(self.work, env, *args),
+                                date.today(), event={'issue': issue, 'comment': owner_reply})
+            self.assertEqual(result, 'publisher_review')
+            protected.assert_called_once()
+            release.assert_called_once()
+            self.assertEqual(len(visits), 1)
+            location = loaded(self.api, candidate).bundle['locations'][self.rams]
+            self.assertEqual(location, dict(self.public[1]['locations'][self.rams],
+                                            directions_address=location['directions_address']))
+            self.assertEqual(location['directions_address']['postcode'], 'WA3 2ED')
+            self.assertEqual((self.work.root / 'pubs.csv').read_bytes(), initial['pubs.csv'])
+            self.assertEqual((self.work.root / 'latest-bass-directory.pdf').read_bytes(), initial['latest-bass-directory.pdf'])
+            self.assertEqual(read_json(self.work.root / 'directory-release.json')['locations']['v-082c00f2-cff9-55ca-ac80-fb375cbc5f78'],
+                             self.public[1]['locations']['v-082c00f2-cff9-55ca-ac80-fb375cbc5f78'])
+            self.assertEqual(self.state()['fields']['postal_directions'], 'directions_readback')
+
+    def test_material_change_invalidates_the_old_approve_without_a_second_notice(self):
+        self.case()
+        self.review(mail=True)
+        old = self.state()['question']
+        reply = self.reply('Approve')
+        payload = dict(head=self.work.head, issue=self.number, comment=reply['id'], hash=body_hash(reply['body']),
+                       evidence=old['id'], intent={'action': 'maps-directions'})
+        self.assertIsNotNone(authorize(self.work, payload))
+        current, observations, status = build_projection(self.public, ids=[(self.rams, 'identity_conflict')])
+        changed = next(payloads(current, status, project(current, observations, status, self.public)))
+        result = run(self.api, changed, self.public)['cases'][0]
+        self.assertEqual(result['issue'], self.number)
+        self.assertIsNone(authorize(self.work, payload))
+        self.assertEqual(self.review(mail=True), 'awaiting-original-owner-reply')
+        self.assertNotEqual(old['id'], self.state()['question']['id'])
+        self.assertEqual(self.review(mail=True), 'awaiting-original-owner-reply')
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.published)
+
+    def test_plain_corrections_bind_to_the_active_field(self):
+        self.case()
+        self.review()
+        question = self.state()['question']
+        for body, street, code in (('Change the directions postcode to WA3 2EE.', '248 Slag Lane', 'WA3 2EE'),
+                                   ('Actually, use 17 Oak Road, Lowton, WA3 2AB', '17 Oak Road', 'WA3 2AB')):
+            self.assertEqual(reply_scope(body, question), {'action': 'maps-directions', 'street': street, 'postcode': code})
+        for body in ('Use WA3 2ED and move the pin.', 'Keep the existing pin.', 'Change the PDF postcode to WA3 2ED.',
+                     'Approve, and replace the Maps link.', 'Use 17 Oak Road or 20 Slag Lane, WA3 2AB'):
+            self.assertIsNone(reply_scope(body, question))
+        self.assertEqual(reply_scope('Reject', question), {'action': 'retain', 'field': 'postal_directions'})
+        link = dict(question, field='maps_link', proposal={'action': 'retain', 'field': 'maps_link'})
+        self.assertEqual(reply_scope('Please use https://www.google.com/maps?cid=1221552436467286256', link),
+                         {'action': 'maps-link', 'cid': '1221552436467286256'})
+        self.assertIsNone(reply_scope('Move the pin to Maps CID 1221552436467286256.', link))
+
+    def test_legacy_anchor_is_adopted_and_approve_requires_the_visible_proposal(self):
+        current, observations, status = build_projection(self.public, ids=[(self.rams, 'ambiguous')])
+        payload = next(payloads(current, status, project(current, observations, status, self.public)))
+        self.api.seed(55, 'Other case', BOT)
+        self.number = run(self.api, payload, self.public)['cases'][0]['issue']
+        self.api.comments.pop()  # Retain the authentic intake anchor and omit the later journal in this fixture.
+        self.assertEqual(self.review(), 'awaiting-original-owner-reply')
+        self.assertEqual(self.state()['revision'], 1)
+        self.assertEqual(self.number, 56)
+        self.assertEqual(len(self.api.issues), 2)
+        question = self.state()['question']
+        notice = self.api.comments[-1]
+        notice['body'] = notice['body'].replace(question['text'], 'Recommendation changed')
+        self.reply('Approve')
+        self.assertEqual(self.review(), 'edited-reply-held')
+        self.assertFalse(self.published)
+
+    def test_single_issue_dispatch_checks_actor_scope_and_skips_publication(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'event.json'
+            event = {'repository': {'full_name': REPOSITORY}, 'sender': {'id': OWNER_ID},
+                     'inputs': {'maps_issue': '56', 'delivery_resolution': 'none'}}
+            env = {'GITHUB_EVENT_PATH': str(path), 'GITHUB_REPOSITORY': REPOSITORY, 'GITHUB_REF': 'refs/heads/main',
+                   'GITHUB_REPOSITORY_OWNER_ID': str(OWNER_ID), 'GITHUB_EVENT_NAME': 'workflow_dispatch',
+                   'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_ACTOR_ID': str(OWNER_ID), 'GH_TOKEN': 'offline-fixture'}
+            with patch('sys.argv', ['venue_owner_workflow.py', 'maps-notice']), patch('venue_owner_workflow.BassGitHub'), \
+                    patch('venue_owner_workflow.git', return_value=self.work.head), \
+                    patch('venue_owner_workflow.workflow_at', return_value=self.work), \
+                    patch('bass_maps_owner.review', return_value='notice-accepted') as notice:
+                for extra in ({'maps_issue': '56,57'}, {'owner_decision': 'mixed'}, {'issue_number': '56'},
+                              {'delivery_resolution': 'confirm_sent'}):
+                    path.write_text(json.dumps(dict(event, inputs=dict(event['inputs'], **extra))))
+                    with self.assertRaisesRegex(ValueError, 'one original Maps case'):
+                        main(env)
+                path.write_text(json.dumps(event))
+                with self.assertRaisesRegex(ValueError, 'repository owner'):
+                    main(dict(env, GITHUB_ACTOR_ID='999'))
+                notice.assert_not_called()
+                self.assertEqual(main(env), 0)
+                self.assertEqual(notice.call_args.args[1], 56)
+                self.assertIsNone(notice.call_args.args[3])
+                self.assertEqual(notice.call_args.kwargs, {'allow_mail': True, 'notice_only': True})
+
+    def test_schedule_rotates_the_original_issues_in_a_bounded_batch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'event.json'
+            path.write_text('{}')
+            env = {'GITHUB_EVENT_PATH': str(path), 'GITHUB_REPOSITORY': REPOSITORY, 'GITHUB_REF': 'refs/heads/main',
+                   'GITHUB_REPOSITORY_OWNER_ID': str(OWNER_ID), 'GITHUB_EVENT_NAME': 'schedule', 'GH_TOKEN': 'fixture'}
+            with patch('sys.argv', ['venue_owner_workflow.py', 'intake']), \
+                    patch('venue_owner_workflow.BassGitHub', return_value=self.api), \
+                    patch('venue_owner_workflow.workflow_at', return_value=self.work), \
+                    patch('venue_owner_workflow.git', return_value=self.work.head), \
+                    patch('venue_owner_workflow.today', side_effect=[DAY, DAY.replace(day=13)]), \
+                    patch('bass_maps_owner.candidates', return_value={n: self.rams for n in range(55, 65)}), \
+                    patch('bass_maps_owner.review', return_value='awaiting-original-owner-reply') as review_batch:
+                main(env)
+                main(env)
+            self.assertEqual(len(review_batch.call_args_list), 2 * MAX_CASES)
+            numbers = [call.args[1] for call in review_batch.call_args_list]
+            self.assertEqual(len(set(numbers)), 2 * MAX_CASES)
+            self.assertTrue(all(not call.kwargs['allow_mail'] for call in review_batch.call_args_list))
 
     def test_material_comparison_reopens_only_the_automatically_closed_issue(self):
         payload = self.case(initial='closed')

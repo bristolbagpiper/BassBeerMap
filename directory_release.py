@@ -608,11 +608,18 @@ def reviewed_directions_address(row, entry):
     street = review.get('street')
     checked = date.fromisoformat(review.get('checked_at', ''))
     code = review.get('postcode')
-    source_bound = code == row['postcode'] if 'directory_postcode' not in review else (
+    owner_directions = (review.get('scope') == 'maps-directions'
+                        and review.get('reviewed_by') == 'bristolbagpiper'
+                        and review.get('source_url') == review.get('review_url')
+                        and comment.netloc == 'github.com' and not comment.query
+                        and bool(re.fullmatch(r'/bristolbagpiper/BassBeerMap/issues/[1-9][0-9]*', comment.path))
+                        and bool(re.fullmatch(r'issuecomment-[1-9][0-9]*', comment.fragment)))
+    fsa_source = (source.netloc == 'ratings.food.gov.uk' and bool(re.fullmatch(r'/business/[1-9][0-9]{0,11}', source.path))
+                  and not source.query and not source.fragment)
+    source_bound = code == row['postcode'] and 'scope' not in review if 'directory_postcode' not in review else (
         review['directory_postcode'] == row['postcode']
         and isinstance(code, str) and bool(re.fullmatch(r'[A-Z]{1,2}\d[A-Z\d]? \d[A-Z]{2}', code))
-        and source.netloc == 'ratings.food.gov.uk' and bool(re.fullmatch(r'/business/[1-9][0-9]{0,11}', source.path))
-        and not source.query and not source.fragment)
+        and (owner_directions if 'scope' in review else fsa_source))
     if (not source_bound or checked.isoformat() != review['checked_at']
             or checked > date.today() or not isinstance(street, str) or not 5 <= len(street) <= 300
             or not review.get('reviewed_by') or source.scheme != 'https' or not source.hostname

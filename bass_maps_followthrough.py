@@ -57,6 +57,7 @@ def field_decisions(case, row, location, entry):
     postal_hold = 'follow-up' in ((reference.get('owner_review') or {}).get('owner_instruction') or '').casefold()
     reviewed_address = (directions.get('street') and not directions.get('policy_verified') and not postal_hold
                         and postal == [directions.get('postcode', '').replace(' ', '').upper()])
+    owner_address = (entry.get('reviewed_postal_address') or {}).get('scope') == 'maps-directions' and directions.get('owner_reviewed')
     point_conflicts = [url for flag, _, url in observations if flag & PIN and not flag & TRIAGE_ONLY]
     identity = entry.get('google_identity_review') or {}
     point = entry.get('google_marker_review') or {}
@@ -78,18 +79,20 @@ def field_decisions(case, row, location, entry):
         named_marker(url) and point.get('marker_signature') == marker_signature(binding, url) for url in point_conflicts))
     fields = {
         'directory_postcode': 'source_preserved',
-        'postal_directions': ('no_discrepancy' if not postal else 'reviewed_directions' if reviewed_address
+        'postal_directions': ('reviewed_directions' if reviewed_address or owner_address else 'no_discrepancy' if not postal
                               else 'independent_postal_evidence_needed'),
         'maps_name': 'recorded_name_comparison' if exact_name else 'check_named_business',
         'maps_link': ('candidate_matches_saved_cid' if exact_name else 'check_saved_link' if accepted
                       else 'saved_place_id_needs_verification' if place_id else 'no_verified_public_link'),
-        'maps_point': ('retained_reviewed_point' if exact_point else 'check_marker_disagreement' if point_conflicts
+        'maps_point': ('approved_saved_point' if same_pin and directions.get('policy_verified') else
+                       'retained_reviewed_point' if exact_point else 'check_marker_disagreement' if point_conflicts
                        else 'approved_saved_point' if same_pin else 'check_marker'),
     }
     # Ignore dates, search failure wording and camera coordinates. A change in an
     # exact business ID, normalized name or identity-bound marker is material.
-    material = sorted({(item[0], item[1], item[2], item[3]['lat'], item[3]['lng'], ','.join(item[4])) for _, _, item in named
-                       if item[3] and item[0] & (IDENTITY | PIN)})
+    material = sorted({(item[0], item[1], item[2], (item[3] or {}).get('lat'),
+                        (item[3] or {}).get('lng'), ','.join(item[4])) for _, _, item in named
+                       if item[0] & (IDENTITY | PIN)}, key=encode)
     material = [list(item) for item in material]
     basis = digest([binding, postal, directions.get('street'), directions.get('postcode'), postal_hold,
                     accepted, place_id, alias, identity.get('identity_review_signature'), point.get('marker_signature'),
@@ -116,7 +119,7 @@ def request_for(state):
 
 def initial_state(issue, case, row, location, entry, previous):
     fields, basis, material, postcodes = field_decisions(case, row, location, entry)
-    if previous and (previous.get('question') or previous.get('retained_readback')) and previous['binding'] == case[1] and (
+    if previous and (previous.get('question') or previous.get('retained_readback')) and previous['basis'] == basis and (
             not material or all(item in previous['material'] for item in material)):
         return previous
     if previous and previous['basis'] == basis:
@@ -255,8 +258,8 @@ def journal_comment(state):
             report.append(f"The publisher will retry the independent check on or after {failure['retry_on']} UTC.")
     if readback := state.get('readback_failure'):
         if readback['reason'] != 'release-assets' and readback['attempts'] >= 3:
-            report.append('The rendered change failed three readbacks. The publisher will review the current field '
-                          'again before requesting a new original disposition.')
+            report.append('The rendered change failed three readbacks. The publisher will keep checking the published '
+                          'field using the existing approval.')
         elif readback['attempts'] >= 3:
             report.append('The publisher will check for the exact public release on its daily run. '
                           'The Pages retry budget is exhausted.')

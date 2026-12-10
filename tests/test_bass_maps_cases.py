@@ -261,7 +261,7 @@ class CaseTests(unittest.TestCase):
         self.assertIn('no separate panel address or postcode', brewery['body'])
         self.assertNotRegex(brewery['body'], r'\b(?:relocated|permanently closed|postcode mismatch)\b')
         for issue in cases.values():
-            self.assertIn('No owner action requested.', issue['body'])
+            self.assertIn('The owner decision will appear below on this issue', issue['body'])
             self.assertNotIn('private', issue['body'])
             self.assertIn('2026&#45;12&#45;09 UTC', issue['body'])
             self.assertIn('https://bassbeermap.com/directory-release.json', issue['body'])

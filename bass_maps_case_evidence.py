@@ -227,6 +227,7 @@ def describe(case, row, location, entry, notice, payload, head):
         body.append(previous)
     else:
         body.append(registry)
-    body.append('**No owner action requested.**')
+    body.append('The owner decision will appear below on this issue when a specific change or retention is ready for review.'
+                if not codes & TRADING else '**No owner action requested.**')
     body.append(f'<!-- bass-maps-audit-browser:{payload["browser"]} release:{payload["release"]} -->')
     return opening[:220], '\n\n'.join(body)

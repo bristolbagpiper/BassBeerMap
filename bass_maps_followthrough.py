@@ -55,7 +55,7 @@ def field_decisions(case, row, location, entry):
     directions = location.get('directions_address') or {}
     reference = (entry.get('verified_pin') or {}).get('metadata_issue') or {}
     postal_hold = 'follow-up' in ((reference.get('owner_review') or {}).get('owner_instruction') or '').casefold()
-    reviewed_address = (directions.get('street') and not postal_hold
+    reviewed_address = (directions.get('street') and not directions.get('policy_verified') and not postal_hold
                         and postal == [directions.get('postcode', '').replace(' ', '').upper()])
     point_conflicts = [url for flag, _, url in observations if flag & PIN and not flag & TRIAGE_ONLY]
     identity = entry.get('google_identity_review') or {}
@@ -126,7 +126,7 @@ def initial_state(issue, case, row, location, entry, previous):
     generation = digest([basis, material])
     if previous and generation in previous['generations']:
         return previous
-    return dict(issue=issue['number'], issue_id=issue['id'], venue=case[0], binding=case[1],
+    state = dict(issue=issue['number'], issue_id=issue['id'], venue=case[0], binding=case[1],
                 basis=basis, material=material, generation=generation,
                 generations=[*(previous['generations'] if previous else []), generation][-16:],
                 fields=dict(fields, postal_directions=previous['fields']['postal_directions'])
@@ -134,6 +134,12 @@ def initial_state(issue, case, row, location, entry, previous):
                 last_owner_disposition=previous.get('last_owner_disposition') if previous else None,
                 postcodes=postcodes, attempts=0, visits=0, due=None, result=None,
                 status='assessment', event=None, revision=(previous['revision'] + 1 if previous else 1))
+    readback = (previous or {}).get('directions_policy_readback')
+    if (readback and (location.get('directions_address') or {}).get('policy_verified')
+            and readback['evidence'] == digest(entry.get('reviewed_postal_address'))):
+        state['fields']['postal_directions'] = 'directions_readback'
+        state['directions_policy_readback'] = readback
+    return state
 
 
 def resolve_state(state, location, check, now, *, finished=None):
@@ -207,6 +213,11 @@ def journal_comment(state):
               f"Published directions postcode {literal(postcodes['directions'] or 'none recorded')}."]
     report.extend(f"- {field.replace('_', ' ').capitalize()} · {status.replace('_', ' ')}."
                   for field, status in state['fields'].items())
+    if proof := state.get('directions_policy_readback'):
+        report.append(f"The directions policy was verified in the rendered map at `{proof['release']}`. "
+                      'This decision covers the directions postcode.')
+        report.extend(link(f'{label} address evidence', source['url']) for label, source in proof['sources'].items()
+                      if source.get('url'))
     if state['result']:
         categories = ', '.join(kind.replace('_', ' ') for kind, _ in state['result']['observations'])
         if issued := state['result'].get('on_demand'):

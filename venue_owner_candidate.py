@@ -4,8 +4,9 @@ import shutil
 from pathlib import Path
 
 from convert_pdf_to_csv import PdfReader, parse_pdf_rows
-from directory_release import (FIELDS, RELEASE_FILES, distance_metres, read_json, read_rows, reconcile, validate_pdf_listings,
-                               validate_release, venue_key, write_json, write_release)
+import directions_policy as directions
+from directory_release import (FIELDS, RELEASE_FILES, build_bundle, distance_metres, read_json, read_rows, reconcile,
+                               validate_pdf_listings, validate_release, venue_key, write_json, write_release)
 from google_listings import IDENTITY
 from trading_notice_candidate import stage as stage_trading
 from venue_owner_evidence import EvidenceHold, NeedsOwner
@@ -212,10 +213,22 @@ def stage(root, target, tag, case, row, scope, evidence, reply, owner, today):
 def stage_maps(target, root, row, scope, evidence, reply, owner, today, registry, previous):
     identifier = row['venue_id']
     entry = registry['venues'][identifier]
-    proof = evidence.maps_address(row, entry, address=scope.get('address', ''), fsa_id=scope.get('fsa_id', ''))
-    review = dict(checked_at=today.isoformat(), reviewed_by=owner, review_url=reply['html_url'],
-                  source_url=proof['source_url'], corroborating_source_url=proof['corroborating_source_url'])
     action = scope['action']
+    if action == 'automatic-directions':
+        building = directions.building_confirmation(row, entry, previous)
+        if not building or entry.get('reviewed_postal_address') or previous.get('directions_address'):
+            raise EvidenceHold('automatic-directions-building-or-current-address-changed')
+        sources = evidence.directions_sources(row, scope['cids'])
+        postal = dict(policy=directions.RULE, checked_at=today.isoformat(), venue_key=venue_key(row),
+                      case={'number': directions.ISSUE, 'id': directions.ISSUE_ID, 'url': directions.CASE_URL},
+                      street=directions.STREET, postcode=directions.POSTCODE, directory_postcode=row['postcode'],
+                      building=building, sources=sources)
+        entry['reviewed_postal_address'] = postal
+        expected = {'directions_address': directions.public_address(row, entry, postal, venue_key(row))}
+    else:
+        proof = evidence.maps_address(row, entry, address=scope.get('address', ''), fsa_id=scope.get('fsa_id', ''))
+        review = dict(checked_at=today.isoformat(), reviewed_by=owner, review_url=reply['html_url'],
+                      source_url=proof['source_url'], corroborating_source_url=proof['corroborating_source_url'])
     if action == 'maps-directions':
         entry['reviewed_postal_address'] = dict(review, venue_key=venue_key(row), street=proof['street'],
                                               postcode=proof['postcode'], directory_postcode=row['postcode'])
@@ -252,15 +265,24 @@ def stage_maps(target, root, row, scope, evidence, reply, owner, today, registry
             if previous_pin.get('metadata_issue'):
                 entry['verified_pin']['metadata_issue'] = previous_pin['metadata_issue']
             expected.update(google.point, precision='venue')
-    else:
+    elif action != 'automatic-directions':
         raise EvidenceHold('unsupported-maps-audit-publication')
-    write_release(target, read_rows(target / 'pubs.csv'), registry, read_json(target / 'directory-meta.json'),
-                  read_json(target / 'pub-coordinates.json')['coordinates'], source_root=root)
+    rows = read_rows(target / 'pubs.csv')
+    metadata = read_json(target / 'directory-meta.json')
+    coordinates = read_json(target / 'pub-coordinates.json')['coordinates']
+    if action == 'automatic-directions':
+        ledger = read_json(target / 'coordinate-verification.json')
+        notices = read_json(target / 'trading-notices.json')
+        write_json(target / 'venue-registry.json', registry)
+        write_json(target / 'directory-release.json', build_bundle(rows, metadata, coordinates, ledger, notices, registry))
+    else:
+        write_release(target, rows, registry, metadata, coordinates, source_root=root)
     location = read_json(target / 'directory-release.json')['locations'][identifier]
     if location != dict(previous, **expected) or read_rows(target / 'pubs.csv') != read_rows(root / 'pubs.csv'):
         raise EvidenceHold('maps-audit-candidate-exceeds-approved-field')
     old = read_json(root / 'venue-registry.json')['venues'][identifier]
-    allowed = {'maps-directions': {'reviewed_postal_address'}, 'maps-link': {'google_listing', 'maps_link_approvals'},
+    allowed = {'maps-directions': {'reviewed_postal_address'}, 'automatic-directions': {'reviewed_postal_address'},
+               'maps-link': {'google_listing', 'maps_link_approvals'},
                'maps-point': {'verified_pin', 'maps_point_approvals'}}[action]
     assert_only(entry, old, allowed, 'Maps review venue field')
     return expected
@@ -271,7 +293,8 @@ def verify_candidate(root, target, tag, action, identifier):
     allowed = {'trading-notices.json', 'directory-release.json'} if tag[0] == 'trading' else MUTABLE - {'trading-notices.json'}
     if tag[0] == 'maps-audit' and action != 'maps-point':
         allowed = {'venue-registry.json', 'directory-release.json'}
-    if not changes or not changes <= allowed or tag[0] == 'trading' and changes != allowed:
+    if (not changes or not changes <= allowed
+            or (tag[0] == 'trading' or action == 'automatic-directions') and changes != allowed):
         raise ValueError('Candidate paths exceed the named venue decision')
     old, new = (read_json(base / 'directory-release.json') for base in (root, target))
     assert_only(new, old, {'release_id', 'locations', 'trading_notices', 'rows'}, 'public bundle field')

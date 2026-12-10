@@ -158,7 +158,26 @@ def check_navigation(driver, url, frame):
     return frame
 
 
-def open_panel(driver, url, row, address, code, *, discover=False, timeout=20):
+def panel_address(page, row):
+    """Read the explicit address from the named business panel."""
+    titles, addresses = page.get('h1', []), page.get('addressButtons', [])
+    if (not maps_path(page['url']).startswith('/maps/place/') or not page.get('namedBusinessPanel')
+            or not business_profile(page) or len(titles) != 1 or len(addresses) != 1):
+        return None
+    title = titles[0]
+    if len(title) > 160:
+        return None
+    name, _, locality = title.partition(',')
+    if norm(name) != norm(row['pub_name']) or (locality and words(locality) not in
+            {words(part) for part in row['place_name'].split(':')}):
+        return None
+    label = re.fullmatch(r'Address\s*:\s*(.+)', addresses[0].get('label', ''), re.I)
+    if not label or not 5 <= len(label[1].strip()) <= 300 or len(page['url']) > 1800:
+        return None
+    return {'title': title, 'address': label[1].strip(), 'url': page['url']}
+
+
+def open_panel(driver, url, row, address, code, *, discover=False, timeout=20, address_only=False):
     if not maps_path(url):
         raise MapsHold('untrusted-google-destination')
     driver.get_log('performance')
@@ -177,12 +196,32 @@ def open_panel(driver, url, row, address, code, *, discover=False, timeout=20):
             if len(matches) > 1 or len(page['placeLinks']) >= 30:
                 raise MapsHold('multiple-google-search-results')
             if matches and path.startswith('/maps/search/'):
-                return open_panel(driver, matches.pop(), row, address, code, timeout=timeout)
+                return open_panel(driver, matches.pop(), row, address, code, timeout=timeout, address_only=address_only)
         if frame and path.startswith('/maps/place/') and page['namedBusinessPanel'] and business_profile(page):
-            if _point_from_url(unquote(path)):
+            if address_only:
+                if explicit := panel_address(page, row):
+                    return explicit
+            elif _point_from_url(unquote(path)):
                 return named_place(page, row, address, code)
         time.sleep(.4)
     raise MapsHold('google-named-panel-or-exact-marker-unavailable')
+
+
+def observe_postal_panels(row, cids, *, browser=anonymous_browser):
+    # Use existing CIDs as navigation leads and search without either disputed postcode.
+    query = urlencode({'api': '1', 'query': f"{row['pub_name']}, {row['place_name']}"})
+    observations = []
+    try:
+        with browser() as driver:
+            for cid in (*cids, None):
+                try:
+                    observations.append(open_panel(driver, cid_url(cid) if cid else f'{MAPS}/search/?{query}',
+                                                   row, '', '', discover=not cid, address_only=True, timeout=10))
+                except MapsHold:
+                    continue
+    except MapsHold:
+        pass
+    return observations
 
 
 def observe(row, scope, current, saved, *, browser=anonymous_browser):
@@ -212,7 +251,7 @@ def observe(row, scope, current, saved, *, browser=anonymous_browser):
     return place
 
 
-def open_venue_popup(driver, venue, point, site, *, precision='venue'):
+def open_venue_popup(driver, venue, point, site, *, precision='venue', mobile=False):
     from selenium.webdriver.support.ui import WebDriverWait
 
     driver.get(site)
@@ -236,10 +275,14 @@ def open_venue_popup(driver, venue, point, site, *, precision='venue'):
             const latLng = item.marker.getLatLng();
             if (item.locationPrecision !== arguments[3] || latLng.lat !== arguments[1] || latLng.lng !== arguments[2])
                 return 'point-mismatch';
+            if (arguments[4]) {{
+                item.marker.getElement().click();
+                return document.querySelector('#mobileVenue[open]') ? 'opened' : false;
+            }}
             item.marker.openPopup();
             const panel = item.marker.getPopup()?.getElement();
             return panel?.isConnected ? 'opened' : false;
-        ''', venue, point['lat'], point['lng'], precision)
+        ''', venue, point['lat'], point['lng'], precision, mobile)
 
     if WebDriverWait(driver, 25).until(opened) != 'opened':
         raise MapsHold('public-venue-marker-mismatch')
@@ -266,15 +309,24 @@ def verify_directions(row, location, approval, site, *, browser=anonymous_browse
     precision = location['precision']
     point = location if precision == 'venue' else location['postcode_location']
     with browser() as driver:
-        locate = open_venue_popup(driver, row['venue_id'], point, site, precision=precision)
-        text = driver.execute_script(f'''
-            const item = (() => {{ {locate} }})();
-            const panel = item?.marker.getPopup()?.getElement();
-            const address = panel?.querySelector('.reviewed-directions-address');
-            return address?.getClientRects().length ? address.textContent : null;
-        ''', row['venue_id'])
-    if text != f"{approval['street']}, {approval['postcode']}":
-        raise MapsHold('public-directions-address-mismatch')
+        for mobile in (False, True) if approval.get('policy') else (False,):
+            if mobile:
+                driver.execute_cdp_cmd('Emulation.setDeviceMetricsOverride',
+                                       {'width': 390, 'height': 844, 'deviceScaleFactor': 1, 'mobile': True})
+            locate = open_venue_popup(driver, row['venue_id'], point, site, precision=precision, mobile=mobile)
+            address, source = driver.execute_script(f'''
+                const item = (() => {{ {locate} }})();
+                const panel = arguments[1] ? document.querySelector('#mobileVenue[open]')
+                                           : item?.marker.getPopup()?.getElement();
+                const text = selector => {{
+                    const field = panel?.querySelector(selector);
+                    return field?.getClientRects().length ? field.textContent : null;
+                }};
+                return [text('.reviewed-directions-address'), text('.directory-postcode')];
+            ''', row['venue_id'], mobile)
+            if address != f"{approval['street']}, {approval['postcode']}" or (
+                    approval.get('policy') and source != row['postcode']):
+                raise MapsHold('public-directions-address-mismatch')
 
 
 def verify_visitor(row, point, approval, site, *, browser=anonymous_browser):

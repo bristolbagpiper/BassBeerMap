@@ -26,6 +26,31 @@ The issue question and reply path operate with email disabled. After acceptance,
 
 Cases absent from the verified projection appear in `unmatched_cases`. A V2 or V3 receipt by itself cannot establish the original observations needed to migrate an unmatched case.
 
+## Activate and verify Waveney directions
+
+The approved directions policy is scoped to original named-listing issue #55, GitHub issue ID `6906820619`, and venue `v-082c00f2-cff9-55ca-ac80-fb375cbc5f78`. It binds the saved building at `52.473285139999994,1.70988504` to the recorded owner confirmation. The publisher reads the exact Craft Union pub page and requires at least one independently available address for the same named premises. It checks FSA establishment `1592613`, CAMRA pub `133832`, and the explicit address, if available, on the named Google business panel. A matching Google panel counts as independent address evidence. An actual panel street or postcode disagreement holds the policy for investigation. Search results, URL labels and pins only identify which panels to visit. The checks use anonymous provider requests and the existing browser.
+
+The candidate changes only the venue's directions decision in `venue-registry.json` and its public projection in `directory-release.json`. The original PDF and CSV retain `NR32 3LN`. The public venue details show `132-134 Bridge Road, NR33 9JT` as the directions address. The existing Google Maps button continues to use the same destination. The protected publisher rechecks the original issue and provider evidence before promotion. The automatic journal marks the postcode settled after reading back the exact public data and both postcode fields on the desktop and mobile map. This journal entry records the source evidence and candidate. The issue remains open for its Maps name and link review.
+
+After the implementation has passed review and is present on protected `main`, use the repository owner's existing `gh` session to run the single-case activation. Use the run ID returned or listed for that dispatch. This path skips the other case, trading notice and email steps.
+
+~~~powershell
+$repo = 'bristolbagpiper/BassBeerMap'
+gh workflow run trading-notice-review.yml --repo $repo --ref main -f directions_issue=55
+gh run list --repo $repo --workflow trading-notice-review.yml --branch main --event workflow_dispatch --limit 5 --json databaseId,createdAt,status,url
+gh run watch $runId --repo $repo --exit-status
+gh run view $runId --repo $repo --log
+gh issue view 55 --repo $repo --json state,comments
+~~~
+
+Accept the first run when its scoped step reports `directions-verified-case-open`. Check the journal's candidate SHA, directions evidence and `Postal directions · directions readback`, plus the open issue and its independent Maps fields. Dispatch the same command again as a new run. Expect `directions-already-verified` with the same issue journal and no new candidate. If the first run stops at `awaiting-exact-release-assets` or `awaiting-rendered-directions`, the same dispatch on `main` can recover the existing candidate's readback. A `directions-evidence-held` result identifies the evidence problem in the run log. The ordinary 05:23 UTC publisher uses the same policy and can complete or recover the scoped case.
+
+Offline regression and import replay use the current checkout, provider fixtures and a mock issue thread.
+
+~~~powershell
+python -B -m unittest -v tests.test_bass_maps_directions
+~~~
+
 The following public inventory cross-check used the branch base `1c1afa97e630ad5397d7a6675dc9b544dc690cab`. The case numbers and immutable bot anchors were checked against the live public issue threads. The expected steps below are provisional until the original local observations and the captured baseline pass inventory replay.
 
 | Case | Scope already recorded | Expected first step |

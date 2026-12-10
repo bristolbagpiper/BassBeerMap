@@ -9,6 +9,7 @@ from http.client import HTTPException
 from urllib.parse import quote, urljoin
 
 from coordinate_sources import parse_camra
+import directions_policy as directions
 from directory_release import active_evidence, distance_metres, point_valid
 from google_listings import norm
 from venue_owner_intent import POSTCODE, load_strict, postcode, words
@@ -102,6 +103,55 @@ def camra_name(source):
     if separator and words(suffix.split(' - ', 1)[0]) != words(source['locality']):
         return ''
     return norm(name)
+
+
+class OperatorAddress(HTMLParser):
+    """Collect page text and headings from the bound operator's pub page."""
+
+    def __init__(self):
+        super().__init__()
+        self.hidden = None
+        self.heading = None
+        self.headings = []
+        self.text = []
+
+    def handle_starttag(self, tag, attrs):
+        if self.hidden is None and tag in ('script', 'style', 'template', 'noscript'):
+            self.hidden = tag
+        elif self.hidden is None and tag in ('h1', 'h2', 'title'):
+            self.heading = []
+
+    def handle_endtag(self, tag):
+        if tag == self.hidden:
+            self.hidden = None
+        elif tag in ('h1', 'h2', 'title') and self.heading is not None:
+            self.headings.append(' '.join(self.heading))
+            self.heading = None
+
+    def handle_data(self, text):
+        if self.hidden is None and text.strip():
+            self.text.append(text.strip())
+            if self.heading is not None:
+                self.heading.append(text.strip())
+
+
+def waveney_street(value):
+    return words(value) == words(directions.STREET)
+
+
+def operator_postcode(html):
+    page = OperatorAddress()
+    page.feed(html)
+    page.close()
+    if not any(re.search(r'\bwaveney\b', heading, re.I) for heading in page.headings):
+        raise EvidenceHold('operator-named-premises-missing')
+    pattern = (r'\b132\s*[-–—]\s*134\s+Bridge\s+(?:Road|Rd)\b'
+               r'(?:(?:[\s,.]+)(?:Oulton Broad|Lowestoft|Suffolk|United Kingdom|UK|England))*'
+               rf'[\s,.]+({POSTCODE})\b')
+    codes = {postcode(code) for code in re.findall(pattern, ' '.join(page.text), re.I)}
+    if len(codes) != 1:
+        raise EvidenceHold('operator-address-missing-or-ambiguous')
+    return codes.pop()
 
 
 class AddressBlocks(HTMLParser):
@@ -214,12 +264,13 @@ def camra_status(page, today):
 
 
 class Evidence:
-    def __init__(self, opener=open_exact, *, google=None):
+    def __init__(self, opener=open_exact, *, google=None, postal_panels=None):
         self.opener = opener
         self.google = google
+        self.postal_panels = postal_panels
 
     def fetch(self, url, *, headers=None, binary=False):
-        if not (url in (TIGER[1], TIGER_BUILDING) or re.fullmatch(CAMRA, url)
+        if not (url in (TIGER[1], TIGER_BUILDING, directions.OPERATOR) or re.fullmatch(CAMRA, url)
                 or re.fullmatch(re.escape(FSA_API) + r'[1-9][0-9]{0,11}', url)
                 or re.fullmatch(re.escape(POSTCODE_API) + POSTCODE.replace(r'\s*', '%20'), url)):
             raise EvidenceHold('untrusted-evidence-url')
@@ -395,6 +446,63 @@ class Evidence:
             raise EvidenceHold('maps-address-reply-does-not-match-official-address')
         return {'street': street, 'postcode': code, 'address': ', '.join((street, *locality, code)),
                 'source_url': f'https://ratings.food.gov.uk/business/{identifier}', 'corroborating_source_url': other}
+
+    def directions_sources(self, row, cids):
+        from venue_owner_maps import observe_postal_panels
+
+        code = operator_postcode(self.fetch(directions.OPERATOR))
+        sources = {'operator': {'url': directions.OPERATOR, 'street': directions.STREET, 'postcode': code}}
+        optional = (('fsa', self.directions_fsa), ('camra', self.directions_camra))
+        for provider, lookup in optional:
+            try:
+                url, other_code = lookup()
+            except EvidenceHold as error:
+                if (str(error) != 'provider-unavailable' and not (isinstance(error, ProviderHTTP)
+                        and error.status in (403, 404, 429, 500, 502, 503, 504))):
+                    raise
+                sources[provider] = {'status': 'unavailable'}
+            else:
+                if other_code != code:
+                    raise EvidenceHold(f'operator-{provider}-postcode-disagreement: {code} / {other_code}')
+                sources[provider] = {'url': url, 'street': directions.STREET, 'postcode': other_code}
+
+        sources['google'] = {'status': 'unavailable'}
+        for panel in (self.postal_panels or observe_postal_panels)(row, cids):
+            address = panel['address']
+            google_code = pc_in(address)
+            if not google_code:
+                continue
+            before = re.split(rf'\b{POSTCODE}\b', address, maxsplit=1, flags=re.I)[0]
+            street = words(before.split(',')[0]).removesuffix(' lowestoft').removesuffix(' oulton broad')
+            if street != words(directions.STREET):
+                raise EvidenceHold(f'operator-google-named-panel-street-disagreement (Google postcode {google_code})')
+            if google_code != code:
+                raise EvidenceHold(f'operator-google-named-panel-postcode-disagreement: {code} / {google_code}')
+            if sources['google']['status'] == 'unavailable':
+                sources['google'] = dict(panel, status='agrees', street=directions.STREET, postcode=google_code)
+        if code != directions.POSTCODE:
+            raise EvidenceHold('operator-postcode-differs-from-confirmed-premises-reference')
+        if all(sources[provider].get('status') == 'unavailable' for provider in ('fsa', 'camra', 'google')):
+            raise EvidenceHold('directions-needs-independent-address-corroboration')
+        return sources
+
+    def directions_fsa(self):
+        source = self.fsa(directions.FSA_ID)
+        locality = {words(source.get(f'AddressLine{line}') or '') for line in range(2, 5)}
+        code = pc_in(source.get('PostCode') or '')
+        if (norm(source.get('BusinessName') or '') != norm(directions.NAME) or not code
+                or not waveney_street(source.get('AddressLine1') or '') or not locality & {'lowestoft', 'oulton broad'}):
+            raise EvidenceHold('fsa-named-premises-address-mismatch')
+        return directions.FSA, code
+
+    def directions_camra(self):
+        url, source, _ = self.premises(directions.CAMRA, directions.CAMRA_ID)
+        code = pc_in(source['postcode'])
+        name = re.split(r',| - ', source['name'], maxsplit=1)[0]
+        if (norm(name) != norm(directions.NAME) or not code or not waveney_street(source['address'])
+                or words(source['locality']) not in {'lowestoft', 'oulton broad'}):
+            raise EvidenceHold('camra-named-premises-address-mismatch')
+        return url, code
 
     def google_pin(self, row, entry, scope, public_link, registry):
         from venue_owner_maps import MapsHold, listing_cid, observe

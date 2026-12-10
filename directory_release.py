@@ -599,6 +599,10 @@ def reviewed_directions_address(row, entry):
     review = entry.get('reviewed_postal_address')
     if not review or review.get('venue_key') != venue_key(row):
         return None
+    if 'policy' in review:
+        from directions_policy import public_address
+
+        return public_address(row, entry, review, venue_key(row))
     source = urlsplit(review.get('source_url', ''))
     comment = urlsplit(review.get('review_url', ''))
     street = review.get('street')

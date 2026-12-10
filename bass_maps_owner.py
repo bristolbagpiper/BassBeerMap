@@ -8,8 +8,10 @@ import tempfile
 from bass_maps_case_evidence import literal
 from bass_maps_case_intake import RECORD, case_identity, issue_comment, issue_number
 from bass_maps_cases import feature, signatures
-from bass_maps_followthrough import JOURNAL, SETTLED, accepted_cid, field_decisions, journal_comment, read_journal
-from directory_release import distance_metres
+from bass_maps_followthrough import (JOURNAL, SETTLED, accepted_cid, field_decisions, initial_state, journal_comment,
+                                   read_journal)
+from directory_release import distance_metres, venue_key
+import directions_policy as directions
 from request_pages_release import LIVE_URL
 from venue_owner_evidence import EvidenceHold, pc_in
 from venue_owner_intent import (GOOGLE_CID, body_hash, bot, digest, google_cid, latest_owner, original,
@@ -314,6 +316,140 @@ def authorize(workflow, payload):
     return found, row, scope
 
 
+def directions_context(workflow):
+    """Fetch only the original, immutable named-listing thread for the pilot."""
+    number = directions.ISSUE
+    issue = workflow.api.request('GET', f'/{number}')
+    if (issue_number(issue) != number or issue['id'] != directions.ISSUE_ID or issue['state'] != 'open'
+            or not bot(issue.get('user'))):
+        return None
+    comments = list(workflow.api.pages(f'/{number}/comments'))
+    keys, valid, anchored, _ = case_identity(issue, comments)
+    if not valid or not anchored or keys != {(directions.VENUE, 'named-listing')} or any(
+            issue_comment(comment) != number for comment in comments):
+        return None
+    entry = workflow.registry['venues'].get(directions.VENUE)
+    location = workflow.bundle['locations'].get(directions.VENUE)
+    if not (entry and location):
+        return None
+    row = dict(entry['listing'], venue_id=directions.VENUE)
+    binding = signatures(row, location)['binding_signature']
+    state = read_journal(issue, comments, directions.VENUE)
+    if state and state['binding'] != binding:
+        return None
+    return issue, state, comments, row, location, entry
+
+
+def directions_authority(found):
+    if not found:
+        return None
+    issue, state, comments, row, location, entry = found
+    building = directions.building_confirmation(row, entry, location)
+    if not building or location.get('directions_address') or entry.get('reviewed_postal_address'):
+        return None
+    if state and (state['fields']['postal_directions'] in SETTLED or state.get('retained_readback')
+                  or (state.get('question') or {}).get('field') not in (None, 'postal_directions')):
+        return None
+    owner = latest_owner(issue, comments)
+    question = (state or {}).get('question')
+    if owner and question and any(bot(comment.get('user')) and JOURNAL.search(comment.get('body') or '')
+            and f'<!-- bass-maps-owner-question:{question["id"]} -->' in comment['body']
+            and (owner['created_at'], owner['id']) > (comment['created_at'], comment['id']) for comment in comments):
+        return None
+    current = accepted_cid(location)
+    state = state or {}
+    candidates = {item[1] for item in state.get('material', []) if len(item) > 1 and google_cid(item[1])}
+    candidates.update(cid for _, url in (state.get('result') or {}).get('observations', []) if (cid := feature(url)))
+    candidates.discard(current)
+    cids = ([current] if current else []) + sorted(candidates, key=int)
+    if len(cids) > 3:
+        raise EvidenceHold('too-many-distinct-google-panels-for-directions')
+    owner_binding = [owner['id'], owner['updated_at'], body_hash(owner['body'])] if owner else None
+    binding = digest([directions.RULE, issue['id'], body_hash(issue['body']), state, owner_binding, row, location, building])
+    return binding, {'action': 'automatic-directions', 'cids': cids}
+
+
+def authorize_directions(workflow, payload):
+    workflow.assert_main()
+    if (payload['head'] != workflow.head or payload['issue'] != directions.ISSUE
+            or payload['policy'] != directions.RULE):
+        return None
+    found = directions_context(workflow)
+    authority = directions_authority(found)
+    if authority and authority[0] == payload['evidence']:
+        return found, found[3], authority[1]
+    return None
+
+
+def directions_key():
+    return digest([directions.RULE, directions.ISSUE_ID, directions.VENUE])
+
+
+def recover_directions(workflow, found, day):
+    issue, state, comments, row, location, entry = found
+    postal = entry['reviewed_postal_address']
+    if location.get('directions_address') != directions.public_address(row, entry, postal, venue_key(row)):
+        return 'awaiting-exact-directions-effect'
+    key = directions_key()
+    proof = digest(postal)
+    if (state and (state.get('directions_policy_readback') or {}).get('evidence') == proof
+            and state['fields']['postal_directions'] == 'directions_readback'):
+        return 'directions-already-verified'
+    candidate = receipts(comments).get(('staged', key))
+    if not candidate or not workflow.effect_on_main(candidate, ('maps-audit', row['venue_id'], None), key, policy=True):
+        return 'awaiting-exact-directions-candidate'
+    if not workflow.public():
+        published = datetime.fromisoformat(workflow.binding_time(candidate)).date()
+        if not (workflow.pages_retry and 0 <= (day - published).days <= 3 and workflow.pages_retry(workflow.head)):
+            return 'awaiting-exact-release-assets'
+    try:
+        workflow.directions_visitor(row, location, postal, LIVE_URL + '/')
+    except MapsHold as error:
+        return f'awaiting-rendered-directions: {error}'
+    latest = directions_context(workflow)
+    if not latest or latest[:3] != found[:3]:
+        return 'directions-superseded'
+    binding = signatures(row, location)['binding_signature']
+    if state is None:
+        state = initial_state(issue, [row['venue_id'], binding, None, 0, []], row, location, entry, None)
+        found = issue, dict(state, revision=0), comments, row, location, entry
+    _, basis, _, postcodes = field_decisions([row['venue_id'], binding, None, 0, []], row, location, entry)
+    changes = {'fields': dict(state['fields'], postal_directions='directions_readback'), 'basis': basis,
+               'postcodes': postcodes, 'directions_policy_readback': {'policy': directions.RULE, 'candidate': candidate,
+               'release': workflow.head, 'evidence': proof, 'sources': postal['sources']}}
+    if state['status'] in ('assessment', 'postal_evidence_held') or (state.get('question') or {}).get('field') == 'postal_directions':
+        changes.update(status='publisher_review', due=None, question=None, evidence_failure=None, readback_failure=None)
+    update(workflow, found, **changes)
+    return 'directions-verified-case-open'
+
+
+def review_directions(workflow, evidence, publish, day):
+    found = directions_context(workflow)
+    if not found:
+        return 'original-named-listing-case-not-bound'
+    _, _, _, row, _, entry = found
+    if (entry.get('reviewed_postal_address') or {}).get('policy') == directions.RULE:
+        return recover_directions(workflow, found, day)
+    if not workflow.public():
+        return 'awaiting-exact-release-assets'
+    from venue_owner_candidate import stage
+
+    try:
+        if not (authority := directions_authority(found)):
+            return 'automatic-directions-scope-held'
+        binding, scope = authority
+        payload = {'issue': directions.ISSUE, 'head': workflow.head, 'policy': directions.RULE, 'evidence': binding}
+        if not authorize_directions(workflow, payload):
+            return 'directions-superseded'
+        tag = ('maps-audit', row['venue_id'], None)
+        with tempfile.TemporaryDirectory(prefix='bass-directions-') as temporary:
+            target = Path(temporary)
+            effect = stage(workflow.root, target, tag, None, row, scope, evidence, None, None, day)
+            return publish(target, directions_key(), directions.ISSUE, payload, tag, None, row, scope, None, evidence, effect)
+    except EvidenceHold as error:
+        return f'directions-evidence-held: {error}'
+
+
 def pending_readback(workflow, found, key, field, today, reason, *, allow_disposition=False):
     state = found[1]
     previous = state.get('readback_failure') or {}
@@ -505,6 +641,12 @@ def handle_reply(workflow, found, reply, evidence, publish, today):
 
 
 def review(workflow, number, evidence, publish, today, *, event=None, allow_mail=False):
+    if number == directions.ISSUE:
+        found = directions_context(workflow)
+        if found and (found[5].get('reviewed_postal_address') or {}).get('policy') == directions.RULE:
+            result = recover_directions(workflow, found, today)
+            if result != 'directions-already-verified':
+                return result
     found = context(workflow, number)
     if not found:
         return 'ignored'

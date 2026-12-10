@@ -9,6 +9,9 @@ on:
       owner_decision:
         description: Typed BassBeerMap decision submitted by the Hermes adapter
         type: string
+      directions_issue:
+        description: Run only the approved directions postcode policy for original case 55
+        type: string
       delivery_resolution:
         description: Resolve held SMTP delivery only after checking the original outcome
         type: choice
@@ -55,7 +58,7 @@ jobs:
           python-version: '3.13'
       - run: python -m pip install pypdf==6.21.4 selenium==4.48.0
       - name: Consume the verified Hermes decision
-        if: github.event_name == 'workflow_dispatch' && inputs.owner_decision != ''
+        if: github.event_name == 'workflow_dispatch' && inputs.directions_issue == '' && inputs.owner_decision != ''
         env:
           GH_TOKEN: ${{ github.token }}
           BASS_HERMES_ACTOR_ID: ${{ vars.BASS_HERMES_ACTOR_ID }}
@@ -66,6 +69,11 @@ jobs:
           ALERT_TO: ${{ secrets.ALERT_TO }}
           ALERT_FROM: ${{ secrets.ALERT_FROM }}
         run: python venue_owner_workflow.py consume
+      - name: Publish and verify directions for the original case only
+        if: github.event_name == 'workflow_dispatch' && inputs.directions_issue != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python venue_owner_workflow.py directions
       - name: Process the original owner reply on its case
         if: github.event_name == 'issue_comment'
         env:
@@ -78,7 +86,8 @@ jobs:
           BASS_OWNER_DECISION_WORKER: '1'
         run: node trading_notice_workflow.mjs
       - name: Recover missed replies and exact public readbacks
-        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.owner_decision == '')
+        id: recovery
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.directions_issue == '' && inputs.owner_decision == '')
         env:
           GH_TOKEN: ${{ github.token }}
           BASS_MAPS_OWNER_EMAIL: ${{ vars.BASS_MAPS_OWNER_EMAIL }}
@@ -90,7 +99,9 @@ jobs:
           ALERT_FROM: ${{ secrets.ALERT_FROM }}
         run: python venue_owner_workflow.py intake
       - name: Check due notices and deliver reminders
-        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.owner_decision == '')
+        if: >-
+          steps.recovery.outputs.directions_only != 'true' &&
+          (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.directions_issue == '' && inputs.owner_decision == ''))
         env:
           GH_TOKEN: ${{ github.token }}
           BASS_OWNER_DECISION_WORKER: '1'

@@ -9,6 +9,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+import directions_policy as directions
 from directory_release import read_json
 from promote_checked_commit import git, promote
 from request_pages_release import DIRECTORY_PATHS, LIVE_URL, PagesReleaseError, _git_bytes, publish_and_verify
@@ -152,18 +153,22 @@ class Workflow:
             return 'already-live' if self.public() else 'awaiting-readback'
         return None
 
-    def effect_on_main(self, candidate, tag, key, *, named=None):
+    def effect_on_main(self, candidate, tag, key, *, named=None, policy=False):
         if not re.fullmatch(r'[0-9a-f]{40}', candidate):
             return False
         if subprocess.run(['git', 'merge-base', '--is-ancestor', candidate, self.head], capture_output=True).returncode:
             return False
-        if f'Bass-Owner-Decision: {key}' not in git('show', '-s', '--format=%B', candidate).splitlines():
+        trailer = 'Bass-Directions-Policy' if policy else 'Bass-Owner-Decision'
+        if f'{trailer}: {key}' not in git('show', '-s', '--format=%B', candidate).splitlines():
             return False
         previous = json.loads(_git_bytes(candidate, 'directory-release.json'))
         venue = tag[1]
         if tag[0] == 'trading':
             return previous['trading_notices'].get(venue) == self.bundle['trading_notices'].get(venue)
         registry = json.loads(_git_bytes(candidate, 'venue-registry.json'))
+        if policy and (registry['venues'][venue].get('reviewed_postal_address') !=
+                       self.registry['venues'][venue].get('reviewed_postal_address')):
+            return False
         if named:
             location = previous['locations'].get(venue, {})
             entry = registry['venues'].get(venue, {})
@@ -310,20 +315,30 @@ def production_publish(workflow, env, target, key, number, payload, tag, case, r
     root = workflow.root
     if git('status', '--porcelain', '--untracked-files=no'):
         raise ValueError('Protected staging requires a clean checkout')
+    automatic = scope['action'] == 'automatic-directions'
+    if automatic:
+        from bass_maps_owner import authorize_directions, directions_context, recover_directions
+
+    def authorize():
+        return authorize_directions(workflow, payload) if automatic else workflow.authorize(payload, require_public=False)
+
     changed = sorted(path for path in MUTABLE if (target / path).read_bytes() != (root / path).read_bytes())
     for path in changed:
         shutil.copyfile(target / path, root / path)
     git('add', '--', *changed)
+    message, trailer = ('Apply checked BassBeerMap directions policy', 'Bass-Directions-Policy') if automatic else (
+        'Apply checked BassBeerMap owner decision', 'Bass-Owner-Decision')
     git('-c', 'user.name=github-actions[bot]', '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com',
-        'commit', '-m', 'Apply checked BassBeerMap owner decision', '-m', f'Bass-Owner-Decision: {key}', '--', *changed)
+        'commit', '-m', message, '-m', f'{trailer}: {key}', '--', *changed)
     candidate = git('rev-parse', 'HEAD')
-    workflow.record(number, 'staged', key, f'Candidate `{candidate}` is staged for protected validation.', candidate)
+    label = 'Directions policy candidate' if automatic else 'Candidate'
+    workflow.record(number, 'staged', key, f'{label} `{candidate}` is staged for protected validation.', candidate)
 
     def recheck():
         fresh = all(public_assets_match({path: _git_bytes(workflow.head, path) for path in DIRECTORY_PATHS}).values())
-        auth = workflow.authorize(payload, require_public=False) if fresh else None
+        auth = authorize() if fresh else None
         if not auth or auth[2] != scope:
-            raise ValueError('The owner reply or its binding changed during protected validation')
+            raise ValueError('The publication authority or its binding changed during protected validation')
         workflow.check_google_binding(auth[0], scope)
         # Re-run the canonical provider reads and exact stage from the parent.
         with tempfile.TemporaryDirectory(prefix='bass-owner-recheck-') as directory:
@@ -335,13 +350,14 @@ def production_publish(workflow, env, target, key, number, payload, tag, case, r
                 file = baseline / path
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(_git_bytes(workflow.head, path))
-            current = stage(baseline, refreshed, tag, case, row, scope, evidence, reply, workflow.api.owner, today())
+            owner = None if automatic else workflow.api.owner
+            current = stage(baseline, refreshed, tag, case, row, scope, evidence, reply, owner, today())
             if current != effect or any((refreshed / name).read_bytes() != _git_bytes(candidate, name)
                                         for name in (*RELEASE_FILES, *EXTRAS)):
                 raise EvidenceHold('fresh-evidence-or-exact-candidate-diff-changed')
-        latest = workflow.authorize(payload, require_public=False)
+        latest = authorize()
         if not latest or latest[2] != scope or latest[0][0]['body'] != auth[0][0]['body']:
-            raise ValueError('The owner decision changed while refreshing evidence')
+            raise ValueError('The publication authority changed while refreshing evidence')
 
     execution = env['GITHUB_RUN_ID'] + '-' + env['GITHUB_RUN_ATTEMPT']
     promote(REPOSITORY, workflow.api.token, execution, before_publish=recheck, owner_venue=True)
@@ -350,6 +366,9 @@ def production_publish(workflow, env, target, key, number, payload, tag, case, r
     except PagesReleaseError:
         print('::warning::The checked change is on main. Exact Pages readback is pending.')
     after = workflow_at(workflow.api, candidate)
+    if automatic:
+        found = directions_context(after)
+        return recover_directions(after, found, today()) if found else 'original-named-listing-case-not-bound'
     if tag[0] == 'maps-audit':
         from bass_maps_owner import recover
 
@@ -385,16 +404,38 @@ def workflow_at(api, commit, *, recover_pages=False):
 
 def main(env=os.environ):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('intake', 'consume'))
+    parser.add_argument('mode', choices=('intake', 'consume', 'directions'))
     args = parser.parse_args()
     if (env['GITHUB_REPOSITORY'] != REPOSITORY or env['GITHUB_REF'] != 'refs/heads/main'
             or env['GITHUB_REPOSITORY_OWNER_ID'] != str(OWNER_ID)):
         raise ValueError('The protected BassBeerMap main workflow is required')
     event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
+    inputs = event.get('inputs') or {}
+    if args.mode == 'directions':
+        if (env['GITHUB_EVENT_NAME'] != 'workflow_dispatch' or env['GITHUB_RUN_ATTEMPT'] != '1'
+                or inputs.get('directions_issue') != str(directions.ISSUE) or inputs.get('owner_decision')
+                or inputs.get('issue_number') or inputs.get('delivery_resolution') not in (None, '', 'none')
+                or event.get('repository', {}).get('full_name') != REPOSITORY
+                or event.get('sender', {}).get('id') != OWNER_ID or env.get('GITHUB_ACTOR_ID') != str(OWNER_ID)):
+            raise ValueError('Directions dispatch requires the repository owner and original case #55 alone')
+    elif inputs.get('directions_issue'):
+        raise ValueError('The single-case directions dispatch cannot run the ordinary publisher modes')
     api = BassGitHub(env['GH_TOKEN'])
     workflow = workflow_at(api, git('rev-parse', 'HEAD'),
-                           recover_pages=args.mode == 'intake' and env['GITHUB_EVENT_NAME'] == 'schedule')
-    inputs = event.get('inputs') or {}
+                           recover_pages=args.mode == 'directions' or env['GITHUB_EVENT_NAME'] == 'schedule')
+    directions_publication_attempted = False
+
+    def publish(*values):
+        nonlocal directions_publication_attempted
+        directions_publication_attempted = True
+        return production_publish(workflow, env, *values)
+
+    if args.mode == 'directions':
+        from bass_maps_owner import review_directions
+
+        result = review_directions(workflow, Evidence(), publish, today())
+        print(json.dumps({'directions_issue': directions.ISSUE, 'result': result}))
+        return int(result not in ('directions-verified-case-open', 'directions-already-verified'))
     if args.mode == 'consume':
         actor = env.get('BASS_HERMES_ACTOR_ID', '')
         raw = inputs.get('owner_decision') or ''
@@ -417,13 +458,25 @@ def main(env=os.environ):
                             today(), event=event)
         print(result if result != 'ignored' else workflow.intake(number, event))
     elif env['GITHUB_EVENT_NAME'] in ('schedule', 'workflow_dispatch') and not inputs.get('owner_decision'):
-        issues = [issue['number'] for issue in api.pages(query='state=open&') if identity(issue)]
-        print(json.dumps({number: workflow.intake(number) for number in issues}))
-        if env['GITHUB_EVENT_NAME'] == 'schedule':
-            from bass_maps_owner import MAX_CASES, candidates, review
+        scheduled = env['GITHUB_EVENT_NAME'] == 'schedule'
+        directions_result = None
+        if scheduled:
+            from bass_maps_owner import MAX_CASES, candidates, review, review_directions
 
             day = today()
-            numbers = sorted(candidates(api))
+            directions_result = review_directions(workflow, Evidence(), publish, day)
+            print(json.dumps({'directions_issue': directions.ISSUE, 'result': directions_result}))
+            if (directions_publication_attempted or directions_result == 'directions-verified-case-open'
+                    or api.head() != workflow.head):
+                if output := env.get('GITHUB_OUTPUT'):
+                    with Path(output).open('a', encoding='utf-8') as handle:
+                        handle.write('directions_only=true\n')
+                return
+        issues = [issue['number'] for issue in api.pages(query='state=open&') if identity(issue)]
+        print(json.dumps({number: workflow.intake(number) for number in issues}))
+        if scheduled:
+            numbers = sorted(number for number in candidates(api) if number != directions.ISSUE
+                             or directions_result in ('directions-already-verified', 'automatic-directions-scope-held'))
             if len(numbers) > MAX_CASES:
                 offset = day.toordinal() * MAX_CASES % len(numbers)
                 numbers = (numbers[offset:] + numbers[:offset])[:MAX_CASES]
@@ -441,4 +494,4 @@ def main(env=os.environ):
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

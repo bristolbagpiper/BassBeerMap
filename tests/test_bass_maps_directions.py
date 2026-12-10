@@ -6,6 +6,7 @@ from email.utils import format_datetime
 from io import BytesIO
 import json
 from pathlib import Path
+from shutil import copyfile
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -15,20 +16,22 @@ from bass_maps_cases import signatures
 from bass_maps_followthrough import initial_state, journal_comment, read_journal
 from bass_maps_owner import authorize_directions, directions_context, directions_key, review_directions
 from convert_pdf_to_csv import PdfReader, parse_pdf_rows
-from directory_release import read_json, read_rows, write_rows
+from directory_release import build_bundle, read_json, read_rows, write_json, write_rows
 import directions_policy as policy
 from ingest_directory import stage_import
 from tests.test_bass_maps_cases import MemoryIssues, public_at
 from venue_owner_candidate import EXTRAS, RELEASE_FILES, stage
 from venue_owner_evidence import Evidence, EvidenceHold, FSA_API, StaleEvidence, check_directions_freshness
 from venue_owner_maps import MapsHold, panel_address
-from venue_owner_intent import OWNER_ID, REPOSITORY
+from venue_owner_intent import OWNER_ID, REPOSITORY, receipts
 from venue_owner_workflow import Workflow, main, production_publish
 from venue_review_cases import BOT
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CANDIDATE = 'b' * 40
+FAILED_CANDIDATE = 'd' * 40
+STAGING_FILES = (*RELEASE_FILES, *EXTRAS, 'audit/closed-review-decisions.json')
 MARKER = f'<!-- bass-maps-audit-case:{policy.VENUE}:named-listing -->'
 ANCHOR = f'<!-- bass-maps-audit-record:v1:{policy.ISSUE_ID}:{policy.VENUE}:named-listing -->'
 EVIDENCE = f'<!-- bass-maps-audit-evidence:v1:{policy.VENUE}:named-listing:{"c" * 64} -->'
@@ -99,16 +102,47 @@ class DirectionsFreshnessTests(unittest.TestCase):
                 check_directions_freshness(duplicate, now=now)
 
 
+class DirectionsIssues(MemoryIssues):
+    def request(self, method, endpoint, payload=None):
+        if method == 'PATCH' and endpoint.startswith('/comments/'):
+            comment_id = int(endpoint.rsplit('/', 1)[1])
+            comment = next(item for item in self.comments if item['id'] == comment_id)
+            self.writes.append((method, endpoint))
+            comment.update(payload)
+            return dict(comment)
+        return super().request(method, endpoint, payload)
+
+
 class DirectionsPolicyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = TemporaryDirectory(prefix='waveney-predecision-')
+        cls.addClassCleanup(temporary.cleanup)
+        cls.predecision = root = Path(temporary.name)
+        for name in STAGING_FILES:
+            path = root / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            copyfile(ROOT / name, path)
+
+        # Use the current directory as the import corpus and explicitly set Waveney's decision state.
+        registry = read_json(root / 'venue-registry.json')
+        registry['venues'][policy.VENUE].pop('reviewed_postal_address', None)
+        bundle = build_bundle(read_rows(root / 'pubs.csv'), read_json(root / 'directory-meta.json'),
+                              read_json(root / 'pub-coordinates.json')['coordinates'],
+                              read_json(root / 'coordinate-verification.json'),
+                              read_json(root / 'trading-notices.json'), registry)
+        write_json(root / 'venue-registry.json', registry)
+        write_json(root / 'directory-release.json', bundle)
+
     def setUp(self):
-        release, bundle, registry = public_at(ROOT)
-        self.api = MemoryIssues(release['source_commit'])
+        release, bundle, registry = public_at(self.predecision)
+        self.api = DirectionsIssues(release['source_commit'])
         self.issue = self.api.seed(policy.ISSUE, MARKER, BOT)
         self.issue['id'] = policy.ISSUE_ID
         self.api.add_comment(policy.ISSUE, f'{ANCHOR}\n{EVIDENCE}', BOT)
         self.api.seed(56, 'Unrelated case', BOT)
         self.public = True
-        self.work = Workflow(self.api, ROOT, self.api.commit, lambda: self.public,
+        self.work = Workflow(self.api, self.predecision, self.api.commit, lambda: self.public,
                              send=lambda *_: self.fail('Directions workflow attempted email'),
                              directions_visitor=lambda *_: self.fail('Readback attempted before publication'))
         self.work.effect_on_main = lambda sha, tag, key, **kwargs: (
@@ -116,6 +150,7 @@ class DirectionsPolicyTests(unittest.TestCase):
         self.day = date.today()
         self.row = dict(registry['venues'][policy.VENUE]['listing'], venue_id=policy.VENUE)
         self.location = bundle['locations'][policy.VENUE]
+        self.assertNotIn('directions_address', self.location)
 
     def seed_journal(self):
         binding = signatures(self.row, self.location)['binding_signature']
@@ -147,7 +182,7 @@ class DirectionsPolicyTests(unittest.TestCase):
 
             evidence = provider_fixture(ages=CONTACT_FALLBACK_AGES)
             self.assertEqual(review_directions(self.work, evidence, publish, self.day), 'staged')
-            self.assertEqual({name for name in assets if (retained / name).read_bytes() != (ROOT / name).read_bytes()},
+            self.assertEqual({name for name in assets if (retained / name).read_bytes() != (self.predecision / name).read_bytes()},
                              {'directory-release.json', 'venue-registry.json'})
             candidate = read_json(retained / 'directory-release.json')
             location = candidate['locations'][policy.VENUE]
@@ -171,25 +206,27 @@ class DirectionsPolicyTests(unittest.TestCase):
 
     def test_only_readback_settles_postcode_and_repeat_is_quiet(self):
         baseline = self.seed_journal()
-        with TemporaryDirectory() as temporary:
-            target = Path(temporary)
-            stage(ROOT, target, ('maps-audit', policy.VENUE, None), None, self.row,
-                  {'action': 'automatic-directions', 'cids': []}, provider_fixture(), None, None, self.day)
-            self.work.bundle = read_json(target / 'directory-release.json')
-            self.work.registry = read_json(target / 'venue-registry.json')
-        self.work.head = self.api.commit = CANDIDATE
-        self.work.binding_time = lambda _: self.day.isoformat() + 'T00:00:00Z'
+        temporary = TemporaryDirectory(prefix='waveney-postdecision-')
+        self.addCleanup(temporary.cleanup)
+        postdecision = Path(temporary.name)
+        stage(self.predecision, postdecision, ('maps-audit', policy.VENUE, None), None, self.row,
+              {'action': 'automatic-directions', 'cids': []}, provider_fixture(), None, None, self.day)
         self.work.record(55, 'staged', directions_key(), 'Directions policy candidate', CANDIDATE)
+        self.api.commit = CANDIDATE
+        published = Workflow(self.api, postdecision, CANDIDATE, lambda: self.public,
+                             send=self.work.send, directions_visitor=self.work.directions_visitor,
+                             binding_time=lambda _: self.day.isoformat() + 'T00:00:00Z')
+        published.effect_on_main = self.work.effect_on_main
         self.public = False
         publish = lambda *_: self.fail('The policy tried to publish twice')
         evidence = object()
-        self.assertEqual(review_directions(self.work, evidence, publish, self.day), 'awaiting-exact-release-assets')
+        self.assertEqual(review_directions(published, evidence, publish, self.day), 'awaiting-exact-release-assets')
         self.public = True
-        with patch.object(self.work, 'directions_visitor', side_effect=MapsHold('missing source field')):
-            self.assertIn('awaiting-rendered-directions', review_directions(self.work, evidence, publish, self.day))
+        with patch.object(published, 'directions_visitor', side_effect=MapsHold('missing source field')):
+            self.assertIn('awaiting-rendered-directions', review_directions(published, evidence, publish, self.day))
         self.assertEqual(read_journal(self.issue, self.api.comments, policy.VENUE), baseline)
-        with patch.object(self.work, 'directions_visitor') as visited:
-            self.assertEqual(review_directions(self.work, evidence, publish, self.day), 'directions-verified-case-open')
+        with patch.object(published, 'directions_visitor') as visited:
+            self.assertEqual(review_directions(published, evidence, publish, self.day), 'directions-verified-case-open')
             visited.assert_called_once()
         after = read_journal(self.issue, self.api.comments, policy.VENUE)
         self.assertEqual(after['fields'], dict(baseline['fields'], postal_directions='directions_readback'))
@@ -197,15 +234,14 @@ class DirectionsPolicyTests(unittest.TestCase):
         self.assertEqual(after['directions_policy_readback']['sources']['operator']['url'], policy.OPERATOR)
         self.assertEqual(self.issue['state'], 'open')
         writes = list(self.api.writes)
-        self.assertEqual(review_directions(self.work, evidence, publish, self.day), 'directions-already-verified')
+        self.assertEqual(review_directions(published, evidence, publish, self.day), 'directions-already-verified')
         self.assertEqual(writes, self.api.writes)
         self.assertTrue(all(method == 'POST' and route == '/55/comments' for method, route in writes))
         self.assertTrue(all(route.startswith('/55') for route in self.api.reads))
 
     def run_protected_publisher(self, evidence, updated):
         self.api.token = 'offline-fixture'
-        initial = {name: (ROOT / name).read_bytes()
-                   for name in (*RELEASE_FILES, *EXTRAS, 'audit/closed-review-decisions.json')}
+        initial = {name: (self.predecision / name).read_bytes() for name in STAGING_FILES}
         base_opener = evidence.opener
         base_panels = evidence.postal_panels
         rechecking = False
@@ -269,6 +305,11 @@ class DirectionsPolicyTests(unittest.TestCase):
         self.assertIsNone(read_journal(self.issue, self.api.comments, policy.VENUE))
 
     def test_protected_gate_accepts_identical_candidate_with_updated_http_headers(self):
+        key = directions_key()
+        self.work.record(policy.ISSUE, 'staged', key, 'Candidate held by validation', FAILED_CANDIDATE)
+        failed_receipt = self.api.comments[-1]
+        self.assertEqual(receipts(self.api.comments)[('staged', key)], FAILED_CANDIDATE)
+        self.assertIsNone(read_journal(self.issue, self.api.comments, policy.VENUE))
         now = datetime.now(timezone.utc)
         urls = [policy.OPERATOR, FSA_API + policy.FSA_ID, policy.CAMRA]
         evidence = provider_fixture(ages=dict.fromkeys(urls, '4909'),
@@ -279,6 +320,8 @@ class DirectionsPolicyTests(unittest.TestCase):
         self.assertEqual(result, 'directions-verified-case-open')
         self.assertEqual(requested, urls * 2)
         self.assertEqual(releases, 1)
+        self.assertEqual(receipts(self.api.comments)[('staged', key)], CANDIDATE)
+        self.assertIn(('PATCH', f'/comments/{failed_receipt["id"]}'), self.api.writes)
         readback = read_journal(self.issue, self.api.comments, policy.VENUE)['directions_policy_readback']
         self.assertEqual(readback['sources']['operator'],
                          {'url': policy.OPERATOR, 'street': policy.STREET, 'postcode': policy.POSTCODE})

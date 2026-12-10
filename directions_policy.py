@@ -22,6 +22,7 @@ FSA_ID = '1592613'
 FSA = f'https://ratings.food.gov.uk/business/{FSA_ID}'
 CAMRA_ID = '133832'
 CAMRA = f'https://camra.org.uk/pubs/{CAMRA_ID}'
+CAMRA_CANONICAL = f'https://camra.org.uk/pubs/waveney-oulton-broad-{CAMRA_ID}'
 
 
 def same_listing(row):

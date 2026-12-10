@@ -3,7 +3,8 @@ import io
 import re
 import urllib.error
 import urllib.request
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+from email.utils import format_datetime, parsedate_to_datetime
 from html.parser import HTMLParser
 from http.client import HTTPException
 from urllib.parse import quote, urljoin
@@ -20,6 +21,7 @@ CAMRA = r'https://camra\.org\.uk/pubs/(?:[a-z0-9-]{1,180}-)?([1-9][0-9]{0,11})/?
 FSA = r'https://ratings\.food\.gov\.uk/business/([1-9][0-9]{0,11})'
 FSA_API = 'https://api.ratings.food.gov.uk/Establishments/'
 POSTCODE_API = 'https://api.postcodes.io/postcodes/'
+MAX_DIRECTIONS_ADDRESS_AGE = 24 * 60 * 60
 # Reviewed source identity. The case, comment, and interpreter cannot supply a destination.
 TIGER = ('v-de948283-fe31-5f55-b16a-547c37e592ce',
          'https://find-and-update.company-information.service.gov.uk/company/08104045/officers')
@@ -37,7 +39,7 @@ class EvidenceHold(ValueError):
 
 
 class StaleEvidence(EvidenceHold):
-    """A valid response Age exceeded the freshness limit."""
+    """The response exceeded the freshness limit."""
 
     def __init__(self):
         super().__init__('stale-evidence-response')
@@ -77,6 +79,30 @@ def camra_url(origin, target, source_id):
     if not match or match[1] != source_id:
         raise EvidenceHold('camra-location-identity-mismatch')
     return resolved
+
+
+def check_directions_freshness(headers, *, now=None):
+    if hasattr(headers, 'get_all') and any(len(headers.get_all(name, ())) > 1 for name in ('Age', 'Date')):
+        raise EvidenceHold('duplicate-directions-freshness-header')
+    age, sent = headers.get('Age'), headers.get('Date')
+    if age is None and sent is None:
+        raise EvidenceHold('missing-directions-freshness-headers')
+    if age is not None and not re.fullmatch(r'[0-9]{1,9}', age):
+        raise EvidenceHold('invalid-directions-age-header')
+    elapsed = 0
+    if sent is not None:
+        try:
+            issued = parsedate_to_datetime(sent)
+            if format_datetime(issued, usegmt=True) != sent:
+                raise ValueError('noncanonical HTTP date')
+        except (IndexError, OverflowError, TypeError, ValueError) as error:
+            raise EvidenceHold('invalid-directions-date-header') from error
+        observed = now or datetime.now(timezone.utc)
+        elapsed = (observed - issued).total_seconds()
+        if elapsed < 0:
+            raise EvidenceHold('future-directions-date-header')
+    if max(int(age or 0), elapsed) > MAX_DIRECTIONS_ADDRESS_AGE:
+        raise StaleEvidence()
 
 
 def pc_in(value):
@@ -277,6 +303,15 @@ class Evidence:
         self.postal_panels = postal_panels
 
     def fetch(self, url, *, headers=None, binary=False):
+        return self._fetch(url, headers=headers, binary=binary)
+
+    def _fetch_directions_address(self, url, *, headers=None):
+        if (url not in (*directions.OPERATOR_URLS, FSA_API + directions.FSA_ID)
+                and url.removesuffix('/') not in (directions.CAMRA, directions.CAMRA_CANONICAL)):
+            raise EvidenceHold('untrusted-directions-address-url')
+        return self._fetch(url, headers=headers, check_freshness=check_directions_freshness)
+
+    def _fetch(self, url, *, headers=None, binary=False, check_freshness=None):
         if not (url in (TIGER[1], TIGER_BUILDING, *directions.OPERATOR_URLS) or re.fullmatch(CAMRA, url)
                 or re.fullmatch(re.escape(FSA_API) + r'[1-9][0-9]{0,11}', url)
                 or re.fullmatch(re.escape(POSTCODE_API) + POSTCODE.replace(r'\s*', '%20'), url)):
@@ -288,11 +323,14 @@ class Evidence:
                 if hasattr(response, 'geturl') and response.geturl() != url:
                     raise EvidenceHold('unexpected-evidence-redirect')
                 response_headers = getattr(response, 'headers', {})
-                age = response_headers.get('Age', '0')
-                if not re.fullmatch(r'[0-9]{1,9}', age):
-                    raise EvidenceHold('stale-evidence-response')
-                if int(age) > 300:
-                    raise StaleEvidence()
+                if check_freshness:
+                    check_freshness(response_headers)
+                else:
+                    age = response_headers.get('Age', '0')
+                    if not re.fullmatch(r'[0-9]{1,9}', age):
+                        raise EvidenceHold('stale-evidence-response')
+                    if int(age) > 300:
+                        raise StaleEvidence()
                 limit = 20_000_000 if binary else 4_000_000
                 raw = response.read(limit + 1)
                 if len(raw) > limit:
@@ -306,21 +344,23 @@ class Evidence:
         except UnicodeError as error:
             raise EvidenceHold('invalid-provider-response') from error
 
-    def camra(self, url, source_id):
+    def camra(self, url, source_id, *, fetch=None):
+        fetch = fetch or self.fetch
         camra_url(url, url, source_id)
         try:
-            return url, self.fetch(url)
+            return url, fetch(url)
         except ProviderHTTP as error:
             if error.status not in (301, 302, 307, 308) or not error.location:
                 raise
             canonical = camra_url(url, error.location, source_id)
             if canonical == url:
                 raise EvidenceHold('untrusted-camra-redirect') from None
-        return canonical, self.fetch(canonical)
+        return canonical, fetch(canonical)
 
-    def fsa(self, source_id):
+    def fsa(self, source_id, *, fetch=None):
+        fetch = fetch or self.fetch
         try:
-            response = self.fetch(FSA_API + source_id, headers={'x-api-version': '2', 'Accept': 'application/json'})
+            response = fetch(FSA_API + source_id, headers={'x-api-version': '2', 'Accept': 'application/json'})
             source = load_strict(response)
         except EvidenceHold:
             raise
@@ -345,8 +385,8 @@ class Evidence:
         except (TypeError, KeyError, ValueError, RecursionError) as error:
             raise EvidenceHold('postcode-fallback-unverified') from error
 
-    def premises(self, url, source_id):
-        canonical, html = self.camra(url, source_id)
+    def premises(self, url, source_id, *, fetch=None):
+        canonical, html = self.camra(url, source_id, fetch=fetch)
         page = CamraPage()
         try:
             page.feed(html)
@@ -459,13 +499,16 @@ class Evidence:
     def directions_sources(self, row, cids):
         from venue_owner_maps import observe_postal_panels
 
+        if not directions.same_listing(row):
+            raise EvidenceHold('untrusted-directions-address-venue')
+        fetch = self._fetch_directions_address
         operator = directions.OPERATOR
         try:
-            html = self.fetch(operator)
+            html = fetch(operator)
         except StaleEvidence:
             operator = directions.OPERATOR_CONTACT
             try:
-                html = self.fetch(operator)
+                html = fetch(operator)
             except StaleEvidence as error:
                 raise EvidenceHold('operator-homepage-and-contact-stale-evidence-response') from error
         code = operator_postcode(html)
@@ -473,7 +516,7 @@ class Evidence:
         optional = (('fsa', self.directions_fsa), ('camra', self.directions_camra))
         for provider, lookup in optional:
             try:
-                url, other_code = lookup()
+                url, other_code = lookup(fetch)
             except EvidenceHold as error:
                 unavailable = (isinstance(error, StaleEvidence) or str(error) == 'provider-unavailable'
                                or isinstance(error, ProviderHTTP) and error.status in (403, 404, 429, 500, 502, 503, 504))
@@ -505,8 +548,8 @@ class Evidence:
             raise EvidenceHold('directions-needs-independent-address-corroboration')
         return sources
 
-    def directions_fsa(self):
-        source = self.fsa(directions.FSA_ID)
+    def directions_fsa(self, fetch):
+        source = self.fsa(directions.FSA_ID, fetch=fetch)
         locality = {words(source.get(f'AddressLine{line}') or '') for line in range(2, 5)}
         code = pc_in(source.get('PostCode') or '')
         if (norm(source.get('BusinessName') or '') != norm(directions.NAME) or not code
@@ -514,8 +557,8 @@ class Evidence:
             raise EvidenceHold('fsa-named-premises-address-mismatch')
         return directions.FSA, code
 
-    def directions_camra(self):
-        url, source, _ = self.premises(directions.CAMRA, directions.CAMRA_ID)
+    def directions_camra(self, fetch):
+        url, source, _ = self.premises(directions.CAMRA, directions.CAMRA_ID, fetch=fetch)
         code = pc_in(source['postcode'])
         name = re.split(r',| - ', source['name'], maxsplit=1)[0]
         if (norm(name) != norm(directions.NAME) or not code or not waveney_street(source['address'])

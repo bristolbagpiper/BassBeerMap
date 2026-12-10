@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import directions_policy as directions
@@ -351,7 +351,9 @@ def production_publish(workflow, env, target, key, number, payload, tag, case, r
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(_git_bytes(workflow.head, path))
             owner = None if automatic else workflow.api.owner
-            current = stage(baseline, refreshed, tag, case, row, scope, evidence, reply, owner, today())
+            # Keep the decision date bound to the candidate while the provider checks use the current clock.
+            decision_day = date.fromisoformat(effect['directions_address']['checked_at']) if automatic else today()
+            current = stage(baseline, refreshed, tag, case, row, scope, evidence, reply, owner, decision_day)
             if current != effect or any((refreshed / name).read_bytes() != _git_bytes(candidate, name)
                                         for name in (*RELEASE_FILES, *EXTRAS)):
                 raise EvidenceHold('fresh-evidence-or-exact-candidate-diff-changed')

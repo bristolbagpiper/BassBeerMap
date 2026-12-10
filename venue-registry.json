@@ -27954,6 +27954,48 @@
           ]
         }
       ],
+      "reviewed_postal_address": {
+        "building": {
+          "approved_coordinate": {
+            "lat": 52.473285139999994,
+            "lng": 1.70988504
+          },
+          "checked_at": "2026-10-19",
+          "review_map_url": "https://www.google.com/maps/place/52%C2%B028%2723.8%22N+1%C2%B042%2735.6%22E/@52.4732851,1.709885,20z/data=!3m1!1e3",
+          "reviewed_by": "bristolbagpiper"
+        },
+        "case": {
+          "id": 6906820619,
+          "number": 55,
+          "url": "https://github.com/bristolbagpiper/BassBeerMap/issues/55"
+        },
+        "checked_at": "2026-12-10",
+        "directory_postcode": "NR32 3LN",
+        "policy": "confirmed-building-operator-and-independent-address-v1",
+        "postcode": "NR33 9JT",
+        "sources": {
+          "camra": {
+            "postcode": "NR33 9JT",
+            "street": "132-134 Bridge Road",
+            "url": "https://camra.org.uk/pubs/waveney-oulton-broad-133832"
+          },
+          "fsa": {
+            "postcode": "NR33 9JT",
+            "street": "132-134 Bridge Road",
+            "url": "https://ratings.food.gov.uk/business/1592613"
+          },
+          "google": {
+            "status": "unavailable"
+          },
+          "operator": {
+            "postcode": "NR33 9JT",
+            "street": "132-134 Bridge Road",
+            "url": "https://www.craftunionpubs.com/pubs/waveney-oulton-broad"
+          }
+        },
+        "street": "132-134 Bridge Road",
+        "venue_key": "waveney|lowestoft: oulton broad|nr32 3ln"
+      },
       "verification_attempt": {
         "checked_at": "2026-11-25",
         "evidence": {

@@ -57,7 +57,7 @@ except (OSError, ValueError, ImportError) as error:
 '''.lstrip()
 
 
-BOOTSTRAP = LEGACY_BOOTSTRAP.replace(
+PREVIOUS_BOOTSTRAP = LEGACY_BOOTSTRAP.replace(
     "[python, '-I', '-B', __file__]", "[python, '-I', '-B', __file__, *sys.argv[1:]]"
 ).replace(
     "    if (job == 'unbound' or",
@@ -72,13 +72,24 @@ BOOTSTRAP = LEGACY_BOOTSTRAP.replace(
 ).replace(' else None, Path(repo))', ' else None, Path(repo), authorized=authorized)')
 
 
-def launcher_bytes(app, files, python, audit, state, home, app_id, key_path, packages, repo, job, *, legacy=False):
+BOOTSTRAP = PREVIOUS_BOOTSTRAP.replace(
+    "        os.execve(python, [python, '-I', '-B', __file__, *sys.argv[1:]], env)",
+    """        argv = [python, '-I', '-B', __file__, *sys.argv[1:]]
+        if os.name == 'nt':
+            import subprocess
+            return subprocess.run(argv, env=env, check=False).returncode
+        os.execve(python, argv, env)"""
+)
+
+
+def launcher_bytes(app, files, python, audit, state, home, app_id, key_path, packages, repo, job, *,
+                   legacy=False, bootstrap=BOOTSTRAP):
     values = dict(app_dir=str(app), hashes={name: digest(files[name]) for name in sorted(files)},
                   python=str(python), audit_state=str(audit), state_dir=str(state), home=str(home), app_id=app_id,
                   key_file=str(key_path), packages=str(packages) if packages else None, repo=str(repo), job=job)
     return ('import hashlib, json, os, re, sys\nfrom pathlib import Path\n' +
             ''.join(f'{name} = {value!r}\n' for name, value in values.items()) + '\n' +
-            (LEGACY_BOOTSTRAP if legacy else BOOTSTRAP)).encode('utf-8')
+            (LEGACY_BOOTSTRAP if legacy else bootstrap)).encode('utf-8')
 
 
 def install(repo, git, revision, python, audit, state, home, app_id, key, packages, job, *, check=False):
@@ -125,8 +136,9 @@ def install(repo, git, revision, python, audit, state, home, app_id, key, packag
                     old_files = installed_files(repo, git, previous, old_app, FILES,
                                                 (*LEGACY_APP_FILES, *CONSUMER_FILES), read=committed_files)
                 if all(old != launcher_bytes(old_app, old_files, python, audit, state, home, app_id, key, packages,
-                                             repo, accepted_job, legacy=legacy)
-                       for accepted_job in (job, 'unbound') for legacy in (False, True)):
+                                             repo, accepted_job, bootstrap=bootstrap)
+                       for accepted_job in (job, 'unbound')
+                       for bootstrap in (BOOTSTRAP, PREVIOUS_BOOTSTRAP, LEGACY_BOOTSTRAP)):
                     raise ValueError('Existing consumer launcher does not match its committed bytes')
             with tempfile.TemporaryDirectory(prefix='install-cases-', dir=state) as temporary:
                 staged = Path(temporary) / 'app'

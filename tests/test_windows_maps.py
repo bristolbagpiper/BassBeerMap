@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -110,11 +111,232 @@ class WindowsMapsTest(unittest.TestCase):
         fake = SimpleNamespace(audit=unittest.mock.Mock(return_value={'state': 'partial', 'reason': 'bad batch'}))
         native = uuid.uuid4()
         with patch.dict(sys.modules, {'hermes_google_audit': fake}):
-            ok, outcome = maps.browser_run({'state': str(self.root)}, native)
+            ok, outcome = maps.browser_run({'state': str(self.root)}, native, 'a' * 64)
         self.assertFalse(ok)
         self.assertEqual(outcome, {'state': 'partial', 'reason': 'worker_failed'})
+        runner = fake.audit.call_args.kwargs['runner']
         fake.audit.assert_called_once_with(self.root, maps.ROLE['browser'][0],
-                                           scheduler=(maps.ROLE['browser'][1], native.hex))
+                                           scheduler=(maps.ROLE['browser'][1], native.hex), runner=runner)
+        with patch.object(maps, 'isolated_browser_execute', return_value={'state': 'complete'}) as child:
+            self.assertEqual(runner(self.root, limit=45, priority_ids=('v-one',), fetch=False), {'state': 'complete'})
+        child.assert_called_once_with(self.root, config={'state': str(self.root)}, seal='a' * 64,
+                                      phase='production', limit=45, priority_ids=('v-one',), fetch=False)
+
+    def test_diagnostic_uses_one_child_and_existing_parent_verifier(self):
+        result = dict(state='complete', implementation_commit=maps.ROLE['browser'][0], source_commit=None,
+                      release_id='fixture', execution_id='a' * 32, observations_sha256='b' * 64,
+                      status_sha256='c' * 64, batch=dict(selected=1, attempted=1, checked=1))
+        def write(path, data):
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(maps.encode(data))
+
+        fake = SimpleNamespace(
+            baseline=lambda: ({'release_id': 'fixture'}, {'bundle': True}, {'registry': True}),
+            atomic_json=write, read_json=lambda path: json.loads(path.read_bytes()),
+            INPUT_FILES=maps.BROWSER_INPUTS, EMPTY={'observations': []},
+            verified_result=unittest.mock.Mock(return_value=(None, {}, [{'venue_id': 'v-proof'}])),
+        )
+        config = {'venue': 'v-proof'}
+        with patch.dict(sys.modules, {'hermes_google_audit': fake}), patch.object(
+            maps, 'ROOT', self.root
+        ), patch.object(maps, 'isolated_browser_execute', return_value=result) as child:
+            ok, receipt = maps.diagnostic(config, 'a' * 64)
+        self.assertTrue(ok)
+        self.assertEqual(receipt['state'], 'diagnostic_verified')
+        work, = child.call_args.args
+        child.assert_called_once_with(work, limit=1, venue_ids=('v-proof',), config=config, seal='a' * 64,
+                                      phase='rehearsal', fetch=False)
+        self.assertEqual(fake.verified_result.call_args.args, (work, result, {'bundle': True}, fake.EMPTY))
+        self.assertFalse(work.exists())
+
+    def fixture_browser_child(self, production_workspace_length=None):
+        app = self.root / 'browser'
+        app.mkdir()
+        revision = maps.ROLE['browser'][0]
+        runtime = self.root / 'runtime'
+        runtime.mkdir()
+        state = self.root / 'production'
+        if production_workspace_length is not None:
+            padding = production_workspace_length - len(str(self.root / 'audit-work-abcdefgh')) - 1
+            self.assertGreater(padding, 0)
+            state = self.root / ('s' * padding)
+        state.mkdir()
+        (app / 'implementation.json').write_bytes(maps.encode({'commit': revision}))
+        (app / 'hermes_google_runner.py').write_text(r"""
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import time
+
+def execute(work, limit, venue_ids, fetch, *, priority_ids):
+    global lease
+    assert fetch is False and 'HERMES_CRON_JOB_ID' not in os.environ and 'DUMMY_SECRET' not in os.environ
+    started = datetime.now(timezone.utc).isoformat()
+    path = work / 'browser-home' / 'pm-runtime' / '.leases' / 'lease'
+    path.parent.mkdir(parents=True)
+    lease = path.open('w')
+    lease.write('held until the interpreter exits')
+    lease.flush()
+    if venue_ids == ('v-timeout',):
+        time.sleep(60)
+    if priority_ids == ('v-long',):
+        base = work / 'browser-home' / 'installs' / 'fixture' / 'pm-runtime' / 'generations'
+        suffix = Path('Lib/site-packages/packaging-26.0.dist-info/licenses/LICENSE.APACHE')
+        license = base / ('g' * (260 - len(str(base / suffix)) - 1)) / suffix
+        assert len(str(license)) == 260
+        extended = Path('\\\\?\\' + str(license))
+        extended.parent.mkdir(parents=True)
+        extended.write_text('browser fixture', encoding='ascii')
+    (work / 'last-run.json').write_text(json.dumps({
+        'schema_version': 1, 'provider': 'hermes-browser', 'state': 'complete',
+        'execution_id': 'a' * 32, 'implementation_commit': '%s',
+        'started_at': started, 'finished_at': datetime.now(timezone.utc).isoformat(),
+        'selection': [limit, venue_ids, priority_ids],
+    }), encoding='utf-8')
+""" % revision, encoding='ascii')
+        browser_config = dict(python=str(Path(sys.executable)), state=str(state), runtime=str(runtime),
+                              venue='v-proof', revision=revision,
+                              hashes={file.name: maps.sha(file.read_bytes()) for file in app.iterdir()})
+        code = {}
+        for name in maps.CODE:
+            contents = (SOURCE / name).read_bytes()
+            (self.root / name).write_bytes(contents)
+            code[name] = maps.sha(contents)
+        config = maps.encode(dict(version=1, code=code, browser=browser_config))
+        (self.root / 'private.json').write_bytes(config)
+        return browser_config, maps.sha(config), state
+
+    def stage_browser_work(self, work):
+        (work / 'data').mkdir()
+        for name in maps.BROWSER_INPUTS:
+            (work / 'data' / name).write_bytes(b'{}')
+        (work / 'observations.json').write_bytes(b'{"observations":[]}')
+
+    @unittest.skipUnless(os.name == 'nt', 'Exercises the Windows process job and inherited runtime lease')
+    def test_browser_child_exits_before_cleanup_in_both_modes(self):
+        config, seal, state = self.fixture_browser_child()
+        clock = SimpleNamespace(parse_utc=datetime.fromisoformat)
+        for phase, parent, prefix, selection in (
+            ('rehearsal', self.root / 'runs', 'bass-maps-proof-', {'limit': 1, 'venue_ids': ('v-proof',)}),
+            ('production', state, 'audit-work-', {'limit': 45, 'priority_ids': ('v-due',)}),
+        ):
+            with self.subTest(phase=phase), patch.object(maps, 'ROOT', self.root), patch.dict(
+                sys.modules, {'hermes_google_review': clock}
+            ), patch.dict(os.environ, DUMMY_SECRET='fixture', HERMES_CRON_JOB_ID='fabricated'):
+                with TemporaryDirectory(dir=parent, prefix=prefix) as path:
+                    work = Path(path)
+                    self.stage_browser_work(work)
+                    receipt = maps.isolated_browser_execute(work, config=config, seal=seal, phase=phase, **selection)
+                    self.assertEqual(receipt['selection'], [
+                        selection['limit'], list(selection.get('venue_ids', ())),
+                        list(selection.get('priority_ids', ())),
+                    ])
+                    self.assertFalse((work / 'browser-home').exists())
+                self.assertFalse(work.exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'Exercises actual Windows extended-length path deletion')
+    def test_production_workspace_removes_only_browser_home_with_a_max_path_file(self):
+        config, seal, state = self.fixture_browser_child(production_workspace_length=98)
+        cleanup = maps.cleanup_browser_home
+
+        def check_profile(work):
+            profile = Path('\\\\?\\' + str(work / 'browser-home'))
+            license, = profile.rglob('LICENSE.APACHE')
+            self.assertEqual(len(str(license)[4:]), 260)
+            self.assertEqual(license.read_text(encoding='ascii'), 'browser fixture')
+            with patch.object(maps.shutil, 'rmtree', wraps=maps.shutil.rmtree) as remove:
+                cleanup(work)
+            remove.assert_called_once_with(profile)
+
+        clock = SimpleNamespace(parse_utc=datetime.fromisoformat)
+        with patch.object(maps, 'ROOT', self.root), patch.dict(sys.modules, {'hermes_google_review': clock}):
+            with TemporaryDirectory(dir=state, prefix='audit-work-') as folder:
+                work = Path(folder)
+                self.assertEqual(len(str(work)), 98)
+                self.stage_browser_work(work)
+                prior = (work / 'observations.json').read_bytes()
+                inputs = {path.name: path.read_bytes() for path in (work / 'data').iterdir()}
+                with patch.object(maps, 'cleanup_browser_home', side_effect=check_profile) as remove_home:
+                    receipt = maps.isolated_browser_execute(work, config=config, seal=seal, phase='production',
+                                                           limit=45, priority_ids=('v-long',))
+                remove_home.assert_called_once_with(work)
+                self.assertEqual(receipt['state'], 'complete')
+                self.assertFalse((work / 'browser-home').exists())
+                self.assertEqual((work / 'observations.json').read_bytes(), prior)
+                self.assertEqual({path.name: path.read_bytes() for path in (work / 'data').iterdir()}, inputs)
+                self.assertTrue((work / 'last-run.json').is_file())
+            self.assertFalse(work.exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'Exercises the Windows reparse attribute check')
+    def test_browser_cleanup_rejects_a_reparse_entry_before_traversal(self):
+        profile = self.root / 'browser-home'
+        profile.mkdir()
+        sentinel = profile / 'untouched'
+        sentinel.touch()
+        entry = unittest.mock.Mock()
+        entry.stat.return_value = SimpleNamespace(st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        entries = unittest.mock.MagicMock()
+        entries.__enter__.return_value = [entry]
+        with patch.object(maps.os, 'scandir', return_value=entries) as scan:
+            with self.assertRaisesRegex(ValueError, 'reparse_point_in_browser_home'):
+                maps.cleanup_browser_home(self.root)
+        scan.assert_called_once()
+        entry.stat.assert_called_once_with(follow_symlinks=False)
+        self.assertTrue(sentinel.exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'Exercises child timeout and Windows process-job cleanup')
+    def test_browser_timeout_drains_the_child_before_workspace_cleanup(self):
+        config, _, _ = self.fixture_browser_child()
+        config['venue'] = 'v-timeout'
+        path = self.root / 'private.json'
+        wrapper = json.loads(path.read_bytes())
+        wrapper['browser'] = config
+        path.write_bytes(maps.encode(wrapper))
+        seal = maps.sha(path.read_bytes())
+        cleanup = maps.cleanup_browser_home
+
+        def check_lease(work):
+            self.assertTrue((work / 'browser-home/pm-runtime/.leases/lease').is_file())
+            cleanup(work)
+
+        with patch.object(maps, 'ROOT', self.root), patch.object(maps, 'BROWSER_TIMEOUT', 3):
+            with TemporaryDirectory(dir=self.root / 'runs', prefix='bass-maps-proof-') as folder:
+                work = Path(folder)
+                self.stage_browser_work(work)
+                with patch.object(maps, 'cleanup_browser_home', side_effect=check_lease) as remove_home:
+                    with self.assertRaisesRegex(ValueError, 'browser_child_timeout'):
+                        maps.isolated_browser_execute(work, config=config, seal=seal, phase='rehearsal',
+                                                      limit=1, venue_ids=('v-timeout',))
+                remove_home.assert_called_once_with(work)
+                self.assertFalse((work / 'browser-home').exists())
+            self.assertFalse(work.exists())
+
+    def test_browser_rejects_stale_or_out_of_scope_workspace(self):
+        config, _, state = self.fixture_browser_child()
+        with TemporaryDirectory(dir=state, prefix='audit-work-') as path:
+            work = Path(path)
+            self.stage_browser_work(work)
+            (work / 'last-run.json').write_bytes(b'{}')
+            with self.assertRaisesRegex(ValueError, 'unexpected_browser_workspace_inventory'):
+                maps.browser_workspace(work, config, 'production')
+            with patch.object(maps, 'ROOT', self.root):
+                with self.assertRaisesRegex(ValueError, 'invalid_browser_workspace'):
+                    maps.browser_workspace(work, config, 'rehearsal')
+        now = datetime(2026, 12, 12, 8, 12, tzinfo=timezone.utc)
+        receipt_path = self.root / 'last-run.json'
+        receipt_path.write_bytes(b'{"state":"complete","state":"failed"}')
+        with self.assertRaisesRegex(ValueError, 'duplicate_browser_json_key'):
+            maps.browser_execution_receipt(receipt_path, config, now, now)
+        receipt_path.write_bytes(maps.encode({
+            'schema_version': 1, 'provider': 'hermes-browser', 'implementation_commit': config['revision'],
+            'state': 'complete', 'execution_id': 'a' * 32,
+            'started_at': (now - timedelta(seconds=2)).isoformat(),
+            'finished_at': (now - timedelta(seconds=1)).isoformat(),
+        }))
+        with patch.dict(sys.modules, {'hermes_google_review': SimpleNamespace(parse_utc=datetime.fromisoformat)}):
+            with self.assertRaisesRegex(ValueError, 'stale_browser_child_receipt'):
+                maps.browser_execution_receipt(receipt_path, config, now, now)
 
     def test_consumer_rehearsal_only_reads_and_verifies_retained_receipt(self):
         digest = 'a' * 64

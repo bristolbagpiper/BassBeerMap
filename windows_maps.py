@@ -2,8 +2,9 @@
 
 import argparse
 import ast
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import ctypes
+from ctypes import wintypes
 from datetime import datetime, timedelta, timezone
 import hashlib
 from io import StringIO
@@ -12,9 +13,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 
@@ -44,6 +47,12 @@ ENVIRONMENT = set('''
 START = {'browser': 7 * 60 + 40, 'consumer': 8 * 60 + 12}
 GRACE = {'browser': 55, 'consumer': 40}  # Minutes including missed-start delay.
 ORIGIN_MAIN = 'refs/remotes/origin/main'
+BROWSER_TIMEOUT = 25 * 60
+BROWSER_BATCH = 45
+BROWSER_INPUTS = ('directory-release.json', 'venue-registry.json')
+BROWSER_JOB_PREFIX = 'Local\\BassBeerMap.Browser.'
+BROWSER_BOOTSTRAP = ('import runpy, sys; '
+                     'raise SystemExit(runpy.run_path(sys.argv[1])["browser_child"]())')
 
 
 def require(condition, code):
@@ -361,7 +370,274 @@ def checked_payload(role, config, root=ROOT):
     return app
 
 
-def diagnostic(config):
+def strict_json(raw):
+    def unique_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, 'duplicate_browser_json_key')
+            result[key] = value
+        return result
+
+    def reject_constant(_):
+        raise ValueError('invalid_browser_json_constant')
+
+    return json.loads(raw.decode('utf-8'), object_pairs_hook=unique_pairs, parse_constant=reject_constant)
+
+
+def browser_workspace(work, config, phase):
+    if phase == 'rehearsal':
+        parent, prefix = ROOT / 'runs', 'bass-maps-proof-'
+    else:
+        require(phase == 'production', 'invalid_browser_phase')
+        parent, prefix = Path(config['state']), 'audit-work-'
+    directory(work)
+    require(work.parent == directory(parent) and re.fullmatch(prefix + r'[a-z0-9_]{8}', work.name),
+            'invalid_browser_workspace')
+    data = directory(work / 'data')
+    require({path.name for path in work.iterdir()} == {'data', 'observations.json'}
+            and {path.name for path in data.iterdir()} == set(BROWSER_INPUTS), 'unexpected_browser_workspace_inventory')
+    fingerprints = {}
+    for path in (work / 'observations.json', *(data / name for name in BROWSER_INPUTS)):
+        info = path.stat(follow_symlinks=False)
+        require(info.st_nlink == 1 and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                'linked_browser_input')
+        fingerprints[str(path.relative_to(work))] = sha(read(path, limit=24_000_000))
+    return fingerprints
+
+
+def browser_selection(config, phase, limit, venue_ids, priority_ids):
+    require(type(limit) is int and isinstance(venue_ids, (tuple, list)) and isinstance(priority_ids, (tuple, list)),
+            'invalid_browser_selection')
+    if phase == 'rehearsal':
+        require(limit == 1 and tuple(venue_ids) == (config['venue'],) and not priority_ids,
+                'invalid_diagnostic_selection')
+    else:
+        require(phase == 'production' and limit == BROWSER_BATCH and not venue_ids
+                and len(priority_ids) <= limit, 'invalid_scheduled_browser_selection')
+    ids = [*venue_ids, *priority_ids]
+    require(all(isinstance(item, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,120}', item) for item in ids)
+            and len(set(ids)) == len(ids), 'invalid_browser_venues')
+
+
+class BrowserJobLimits(ctypes.Structure):
+    """Windows JOBOBJECT_EXTENDED_LIMIT_INFORMATION."""
+
+    class Basic(ctypes.Structure):
+        _fields_ = [
+            ('process_time', ctypes.c_int64), ('job_time', ctypes.c_int64), ('flags', wintypes.DWORD),
+            ('min_working_set', ctypes.c_size_t), ('max_working_set', ctypes.c_size_t),
+            ('active_limit', wintypes.DWORD), ('affinity', ctypes.c_size_t),
+            ('priority_class', wintypes.DWORD), ('scheduling_class', wintypes.DWORD),
+        ]
+
+    _fields_ = [
+        ('basic', Basic), ('io_counters', ctypes.c_uint64 * 6), ('memory_limits', ctypes.c_size_t * 4),
+    ]
+
+
+class BrowserJobAccounting(ctypes.Structure):
+    """Windows JOBOBJECT_BASIC_ACCOUNTING_INFORMATION."""
+
+    _fields_ = [
+        ('times', ctypes.c_int64 * 4), ('page_faults', wintypes.DWORD), ('total', wintypes.DWORD),
+        ('active', wintypes.DWORD), ('terminated', wintypes.DWORD),
+    ]
+
+
+def browser_job_api():
+    api = ctypes.WinDLL('kernel32', use_last_error=True)
+    signatures = {
+        'CreateJobObjectW': (wintypes.HANDLE, ctypes.c_void_p, wintypes.LPCWSTR),
+        'OpenJobObjectW': (wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR),
+        'SetInformationJobObject': (wintypes.BOOL, wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD),
+        'QueryInformationJobObject': (wintypes.BOOL, wintypes.HANDLE, ctypes.c_int,
+                                      ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p),
+        'AssignProcessToJobObject': (wintypes.BOOL, wintypes.HANDLE, wintypes.HANDLE),
+        'TerminateJobObject': (wintypes.BOOL, wintypes.HANDLE, wintypes.UINT),
+        'OpenProcess': (wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD),
+        'WaitForSingleObject': (wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD),
+        'GetCurrentProcess': (wintypes.HANDLE,),
+        'CloseHandle': (wintypes.BOOL, wintypes.HANDLE),
+    }
+    for name, (result, *args) in signatures.items():
+        function = getattr(api, name)
+        function.restype, function.argtypes = result, args
+    return api
+
+
+def wait_for_browser_job(api, job):
+    class ProcessList(ctypes.Structure):
+        _fields_ = [
+            ('assigned', wintypes.DWORD), ('count', wintypes.DWORD), ('pids', ctypes.c_size_t * 1024),
+        ]
+
+    members = ProcessList()
+    require(api.QueryInformationJobObject(job, 3, ctypes.byref(members), ctypes.sizeof(members), None),
+            'browser_child_job_members_unavailable')
+    handles = []
+    try:
+        for pid in members.pids[:members.count]:
+            process = api.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+            if process:
+                handles.append(process)
+            else:
+                require(ctypes.get_last_error() == 87, 'browser_child_process_handle_unavailable')
+        require(api.TerminateJobObject(job, 1), 'browser_child_job_stop_failed')
+        deadline = time.monotonic() + 10
+        for process in handles:
+            remaining = max(0, int((deadline - time.monotonic()) * 1000))
+            require(api.WaitForSingleObject(process, remaining) == 0, 'browser_child_process_drain_failed')
+        accounting = BrowserJobAccounting()
+        while True:
+            require(api.QueryInformationJobObject(job, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None),
+                    'browser_child_job_readback_failed')
+            if accounting.active == 0:
+                return
+            require(time.monotonic() < deadline, 'browser_child_job_drain_failed')
+            time.sleep(0.05)
+    finally:
+        for process in handles:
+            api.CloseHandle(process)
+
+
+def cleanup_browser_home(work):
+    require(os.name == 'nt' and work.is_absolute() and re.fullmatch(r'[A-Za-z]:', work.drive)
+            and '..' not in work.parts, 'invalid_browser_cleanup_workspace')
+    extended = Path('\\\\?\\' + str(work))
+    reparse = stat.FILE_ATTRIBUTE_REPARSE_POINT
+    for ancestor in (*reversed(extended.parents), extended):
+        info = ancestor.lstat()
+        require(stat.S_ISDIR(info.st_mode) and not info.st_file_attributes & reparse,
+                'invalid_browser_cleanup_workspace')
+    profile = extended / 'browser-home'
+    try:
+        info = profile.lstat()
+    except FileNotFoundError:
+        return
+    require(stat.S_ISDIR(info.st_mode) and not info.st_file_attributes & reparse,
+            'invalid_browser_home_directory')
+    pending = [profile]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                require(not info.st_file_attributes & reparse, 'reparse_point_in_browser_home')
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(entry.path)
+    shutil.rmtree(profile)
+
+
+@contextmanager
+def browser_job(work):
+    api = browser_job_api()
+    name = BROWSER_JOB_PREFIX + uuid.uuid4().hex
+    ctypes.set_last_error(0)
+    handle = api.CreateJobObjectW(None, name)
+    require(handle, 'browser_child_job_unavailable')
+    try:
+        require(ctypes.get_last_error() != 183, 'browser_child_job_already_exists')
+        limits = BrowserJobLimits()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        require(api.SetInformationJobObject(handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)),
+                'browser_child_job_limits_failed')
+        try:
+            yield name
+        finally:
+            # The venv redirector waits on the real interpreter in normal runs.
+            # Wait on process handles so workspace cleanup cannot race with termination.
+            wait_for_browser_job(api, handle)
+            cleanup_browser_home(work)
+    finally:
+        api.CloseHandle(handle)
+
+
+def join_browser_job(name):
+    require(isinstance(name, str) and re.fullmatch(re.escape(BROWSER_JOB_PREFIX) + r'[0-9a-f]{32}', name),
+            'invalid_browser_child_job')
+    api = browser_job_api()
+    handle = api.OpenJobObjectW(0x0001, False, name)  # JOB_OBJECT_ASSIGN_PROCESS
+    require(handle, 'browser_child_job_missing')
+    try:
+        require(api.AssignProcessToJobObject(handle, api.GetCurrentProcess()), 'browser_child_job_join_failed')
+    finally:
+        api.CloseHandle(handle)
+
+
+def browser_child():
+    """Internal stdin-only entry. Run the verified browser payload in the staged working directory."""
+    require(os.name == 'nt' and sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode,
+            'isolated_windows_browser_required')
+    raw = sys.stdin.buffer.read(32_769)
+    require(len(raw) <= 32_768, 'browser_request_too_large')
+    request = strict_json(raw)
+    require(isinstance(request, dict) and set(request) ==
+            {'seal', 'phase', 'limit', 'venue_ids', 'priority_ids', 'inputs', 'job'}, 'invalid_browser_request')
+    require(isinstance(request['seal'], str) and re.fullmatch(r'[0-9a-f]{64}', request['seal']),
+            'invalid_browser_config_seal')
+    join_browser_job(request['job'])
+    config = sealed_config(request['seal'])['browser']
+    require(Path(sys.executable) == Path(config['python']), 'wrong_browser_child_interpreter')
+    phase = request['phase']
+    browser_selection(config, phase, request['limit'], request['venue_ids'], request['priority_ids'])
+    work = Path.cwd()
+    require(browser_workspace(work, config, phase) == request['inputs'], 'browser_child_inputs_changed')
+    app = checked_payload('browser', config)
+    for key in set(os.environ):
+        if key.upper() not in ENVIRONMENT:
+            os.environ.pop(key, None)
+    os.environ['HERMES_RUNTIME'] = str(directory(Path(config['runtime'])))
+    sys.path.insert(0, str(app))
+    packages = Path(config['python']).parent.parent / 'Lib/site-packages'
+    if packages.is_dir():
+        sys.path.append(str(directory(packages)))
+    from hermes_google_runner import execute
+
+    execute(work, limit=request['limit'], venue_ids=tuple(request['venue_ids']), fetch=False,
+            priority_ids=tuple(request['priority_ids']))
+    return 0
+
+
+def browser_execution_receipt(path, config, started, finished):
+    require(path.exists(), 'browser_child_receipt_missing')
+    try:
+        result = strict_json(read(path))
+    except (UnicodeError, json.JSONDecodeError):
+        raise ValueError('invalid_browser_child_receipt') from None
+    require(isinstance(result, dict) and type(result.get('schema_version')) is int and result['schema_version'] == 1
+            and result.get('provider') == 'hermes-browser' and result.get('implementation_commit') == config['revision']
+            and result.get('state') in ('complete', 'blocked', 'failed')
+            and isinstance(result.get('execution_id'), str) and re.fullmatch(r'[0-9a-f]{32}', result['execution_id']),
+            'invalid_browser_child_receipt')
+    from hermes_google_review import parse_utc
+
+    require(started <= parse_utc(result.get('started_at')) <= parse_utc(result.get('finished_at')) <= finished,
+            'stale_browser_child_receipt')
+    return result
+
+
+def isolated_browser_execute(work, *, limit, config, seal, phase, venue_ids=(), priority_ids=(), fetch=False):
+    require(fetch is False, 'browser_child_fetch_forbidden')
+    browser_selection(config, phase, limit, venue_ids, priority_ids)
+    inputs = browser_workspace(work, config, phase)
+    env = {key: value for key, value in os.environ.items() if key.upper() in ENVIRONMENT}
+    env.update(TEMP=str(work), TMP=str(work), TMPDIR=str(work))
+    command = [config['python'], '-I', '-S', '-B', '-c', BROWSER_BOOTSTRAP, str(ROOT / CODE[0])]
+    started = utc_now()
+    with tempfile.TemporaryFile(dir=ROOT / 'runs') as request_stream, browser_job(work) as job:
+        request = encode({'seal': seal, 'phase': phase, 'limit': limit, 'venue_ids': venue_ids,
+                          'priority_ids': priority_ids, 'inputs': inputs, 'job': job})
+        request_stream.write(request)
+        request_stream.seek(0)
+        try:
+            result = subprocess.run(command, stdin=request_stream, cwd=work, env=env, timeout=BROWSER_TIMEOUT,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        except subprocess.TimeoutExpired:
+            raise ValueError('browser_child_timeout') from None
+        require(result.returncode == 0, 'browser_child_failed')
+    return browser_execution_receipt(work / 'last-run.json', config, started, utc_now())
+
+
+def diagnostic(config, seal):
     import hermes_google_audit as audit
 
     before = audit.baseline()
@@ -371,7 +647,9 @@ def diagnostic(config):
         work = Path(scratch)
         for name, payload in zip(audit.INPUT_FILES, (bundle, registry), strict=True):
             audit.atomic_json(work / 'data' / name, payload)
-        result = audit.execute(work, limit=1, venue_ids=(venue,), fetch=False)
+        audit.atomic_json(work / 'observations.json', audit.EMPTY)
+        result = isolated_browser_execute(work, limit=1, venue_ids=(venue,), config=config, seal=seal,
+                                          phase='rehearsal', fetch=False)
         require(result['state'] == 'complete' and result['implementation_commit'] == ROLE['browser'][0]
                 and result['source_commit'] is None and result['release_id'] == identity['release_id'],
                 'diagnostic_browser_execution_failed')
@@ -410,11 +688,17 @@ def safe_code(value):
     return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z_]{1,80}', value) else 'worker_failed'
 
 
-def browser_run(config, native):
+def browser_run(config, native, seal):
     import hermes_google_audit as audit
 
+    def run_browser(work, **options):
+        try:
+            return isolated_browser_execute(work, config=config, seal=seal, phase='production', **options)
+        except ValueError as error:
+            raise audit.AuditBlocked(safe_code(str(error))) from None
+
     result = audit.audit(directory(Path(config['state'])), ROLE['browser'][0],
-                         scheduler=(ROLE['browser'][1], native.hex))
+                         scheduler=(ROLE['browser'][1], native.hex), runner=run_browser)
     state = result['state']
     ok = state == 'complete' or (state == 'duplicate' and result.get('previous_state') == 'complete')
     details = {key: result[key] for key in ('batch', 'audit_id', 'browser_execution_id', 'previous_state')
@@ -503,13 +787,11 @@ def run_task(role, phase, seal):
             app = checked_payload(role, config)
             sys.path.insert(0, str(app))
             packages = Path(config['python']).parent.parent / 'Lib/site-packages'
-            if packages.is_dir():
+            if role == 'consumer' and packages.is_dir():
                 sys.path.append(str(directory(packages)))
-            if role == 'browser':
-                os.environ['HERMES_RUNTIME'] = str(directory(Path(config['runtime'])))
             with open(os.devnull, 'w', encoding='utf-8') as sink, redirect_stdout(sink), redirect_stderr(sink):
                 if role == 'browser':
-                    ok, outcome = diagnostic(config) if phase == 'rehearsal' else browser_run(config, native)
+                    ok, outcome = diagnostic(config, seal) if phase == 'rehearsal' else browser_run(config, native, seal)
                 else:
                     ok, outcome = consumer_proof(config) if phase == 'rehearsal' else consumer_run(config)
     except Exception as error:

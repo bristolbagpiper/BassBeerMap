@@ -66,6 +66,10 @@ The standalone directory uses a current-user ACL. The private configuration cont
 
 The browser defaults to `hermes-agent\.venv\Scripts\python.exe` and the `bass-audit-runtime-bf0203a794` runtime. To use an existing dedicated copy, add `--browser-python C:\path\to\venv\Scripts\python.exe --browser-runtime C:\path\to\pinned-browser-runtime` at staging. Use an intact venv with that browser runtime's dependencies. The consumer uses its existing `bass-owner-decisions\runtime\Scripts\python.exe` and issue-only GitHub App path.
 
+Both browser modes use the same process boundary. The attested task process keeps the daily claim, stages the inputs and verifies the evidence. A fresh isolated Python child verifies the sealed browser payload and the staged input fingerprints, then invokes the pinned `execute` with `fetch=False` in the one-use audit workspace. Its command line carries only the installed bootstrap path. The child receives its bounded venue selection through inherited stdin. A Windows process job gives the child 25 minutes and drains it and any remaining descendants before the parent reads the fresh `last-run.json`. The audit's existing checks apply to the receipt, observations and release after the child exits. Normal temporary-directory cleanup then runs with the runtime's file leases released.
+
+For an existing installation, keep its directory and receipts as rollback evidence. Disable and drain the two Windows definitions before removing them using the commands in Roll back. Keep the two original Hermes jobs paused if continuing the migration. Stage the revised code in a fresh directory and follow the rehearsal commands with the new configuration seal. Use the default installation path for the monitor shim, or update the shim's worker path at monitor setup for a deliberately different directory.
+
 ## Rehearse the actual tasks
 
 Pause both original Hermes jobs and verify that any in-flight executions have finished. Check the same profile that owns the installed launchers. Leave the Windows tasks disabled if the Hermes jobs have yet to drain.
@@ -118,7 +122,7 @@ if (Compare-Object $before $after) { throw 'Audit or consumer evidence changed d
 if ($LASTEXITCODE) { throw 'Two verified Windows task receipts are required' }
 ```
 
-Expect distinct native instance GUIDs and `ok: true`. The browser should show `diagnostic_verified` with one selected, attempted and checked. The consumer should show `retained_receipt_verified` with the original Actions run ID and a SHA-256 of the retained receipt. A nonzero last result, missing receipt, `ok: false`, or evidence mismatch blocks cutover. A dated `.started` record without its corresponding JSON outcome indicates the task established identity and stopped before finishing. If even the start record is absent, check task result, interpreter path, execution policy and native identity attestation before repeating the rehearsal.
+Expect distinct native instance GUIDs and `ok: true`. The browser should show `diagnostic_verified` with one selected, attempted and checked. The consumer should show `retained_receipt_verified` with the original Actions run ID and a SHA-256 of the retained receipt. A nonzero last result, missing receipt, `ok: false`, or evidence mismatch blocks cutover. A dated `.started` record without its corresponding JSON outcome indicates the task established identity and stopped before finishing. If even the start record is absent, check task result, interpreter path, execution policy and native identity attestation before repeating the rehearsal. A browser child timeout, nonzero exit or missing or invalid execution receipt blocks the audit without promoting its observations.
 
 ## Cut over and verify production
 

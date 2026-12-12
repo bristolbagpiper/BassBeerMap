@@ -285,6 +285,46 @@ def execute(work, limit, venue_ids, fetch, *, priority_ids):
         entry.stat.assert_called_once_with(follow_symlinks=False)
         self.assertTrue(sentinel.exists())
 
+    @unittest.skipUnless(os.name == 'nt', 'Exercises actual Windows file sharing')
+    def test_browser_cleanup_retries_a_transient_sharing_violation(self):
+        profile = self.root / 'browser-home'
+        profile.mkdir()
+        sentinel = self.root / 'observations.json'
+        sentinel.touch()
+        with (profile / 'lease').open('w') as lease:
+            with patch.object(maps.time, 'sleep', side_effect=lambda _: lease.close()) as sleep:
+                maps.cleanup_browser_home(self.root)
+            sleep.assert_called_once_with(0.05)
+        self.assertFalse(profile.exists())
+        self.assertTrue(sentinel.is_file())
+
+    @unittest.skipUnless(os.name == 'nt', 'Exercises a persistent Windows sharing violation')
+    def test_browser_cleanup_propagates_a_persistent_sharing_violation(self):
+        profile = self.root / 'browser-home'
+        profile.mkdir()
+        with (profile / 'lease').open('w'), patch.object(maps.time, 'sleep') as sleep:
+            with self.assertRaises(PermissionError) as raised:
+                maps.cleanup_browser_home(self.root)
+            self.assertEqual(raised.exception.winerror, 32)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [0.05, 0.1, 0.2, 0.4])
+        self.assertTrue((profile / 'lease').is_file())
+
+    @unittest.skipUnless(os.name == 'nt', 'Exercises Windows retry safety checks')
+    def test_browser_cleanup_rechecks_reparse_points_before_retrying(self):
+        profile = self.root / 'browser-home'
+        profile.mkdir()
+        entry = unittest.mock.Mock()
+        entry.stat.return_value = SimpleNamespace(st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        entries = unittest.mock.MagicMock()
+        entries.__enter__.return_value = [entry]
+        with os.scandir(profile) as initial, patch.object(maps.os, 'scandir', side_effect=[initial, entries]):
+            with patch.object(maps.shutil, 'rmtree', side_effect=OSError(13, 'fixture', None, 32)) as remove:
+                with patch.object(maps.time, 'sleep') as sleep:
+                    with self.assertRaisesRegex(ValueError, 'reparse_point_in_browser_home'):
+                        maps.cleanup_browser_home(self.root)
+            remove.assert_called_once()
+            sleep.assert_called_once_with(0.05)
+
     @unittest.skipUnless(os.name == 'nt', 'Exercises child timeout and Windows process-job cleanup')
     def test_browser_timeout_drains_the_child_before_workspace_cleanup(self):
         config, _, _ = self.fixture_browser_child()
@@ -537,7 +577,9 @@ def execute(work, limit, venue_ids, fetch, *, priority_ids):
                 self.assertEqual(root.findtext('t:Settings/t:MultipleInstancesPolicy', namespaces=ns), 'IgnoreNew')
                 self.assertEqual(root.findtext('t:Principals/t:Principal/t:LogonType', namespaces=ns),
                                  'InteractiveToken')
-                self.assertEqual(len(root.find('t:Triggers', ns)), 0 if phase == 'rehearsal' else 2)
+                triggers = root.find('t:Triggers', ns)
+                self.assertEqual([trigger.attrib for trigger in triggers],
+                                 [] if phase == 'rehearsal' else [{'id': 'daily'}, {'id': 'logon'}])
                 interval = root.findtext('t:Triggers/t:CalendarTrigger/t:Repetition/t:Interval', namespaces=ns)
                 self.assertEqual(interval, 'PT15M' if (role, phase) == ('consumer', 'production') else None)
 

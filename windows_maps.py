@@ -504,6 +504,18 @@ def cleanup_browser_home(work):
     require(os.name == 'nt' and work.is_absolute() and re.fullmatch(r'[A-Za-z]:', work.drive)
             and '..' not in work.parts, 'invalid_browser_cleanup_workspace')
     extended = Path('\\\\?\\' + str(work))
+    # Windows can briefly hold a lease open even after the drained process signals.
+    for delay in (0.05, 0.1, 0.2, 0.4, None):
+        try:
+            remove_browser_home_once(extended)
+            return
+        except OSError as error:
+            if getattr(error, 'winerror', None) != 32 or delay is None:  # ERROR_SHARING_VIOLATION
+                raise
+            time.sleep(delay)
+
+
+def remove_browser_home_once(extended):
     reparse = stat.FILE_ATTRIBUTE_REPARSE_POINT
     for ancestor in (*reversed(extended.parents), extended):
         info = ancestor.lstat()

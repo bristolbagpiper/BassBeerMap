@@ -48,8 +48,8 @@ function New-TaskXml {
             '<Repetition><Interval>PT15M</Interval><Duration>PT3H46M</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>'
         } else { '' }
         $triggers = @"
-<CalendarTrigger Id="daily">$repeat<StartBoundary>2020-01-01T$time</StartBoundary><EndBoundary>2099-12-31T23:59:59</EndBoundary><Enabled>true</Enabled><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>
-<LogonTrigger Id="logon"><Enabled>true</Enabled><UserId>$expectedSid</UserId><Delay>PT1M</Delay></LogonTrigger>
+<CalendarTrigger id="daily">$repeat<StartBoundary>2020-01-01T$time</StartBoundary><EndBoundary>2099-12-31T23:59:59</EndBoundary><Enabled>true</Enabled><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>
+<LogonTrigger id="logon"><Enabled>true</Enabled><UserId>$expectedSid</UserId><Delay>PT1M</Delay></LogonTrigger>
 "@
     }
     @"

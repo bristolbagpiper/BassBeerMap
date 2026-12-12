@@ -10,7 +10,10 @@ on:
         description: Typed BassBeerMap decision submitted by the Hermes adapter
         type: string
       maps_issue:
-        description: One open Maps issue number for a question or the scoped reply replay
+        description: One original Maps issue number
+        type: string
+      maps_reconcile:
+        description: Offline inventory fingerprint for retiring one obsolete Maps notice
         type: string
       maps_reply_comment:
         description: Original owner comment ID for the Maps #56 retention replay
@@ -35,7 +38,7 @@ permissions:
 jobs:
   review:
     if: >-
-      (github.event_name != 'issue_comment' && github.ref == 'refs/heads/main' && !inputs.maps_issue && !inputs.maps_reply_comment) ||
+      (github.event_name != 'issue_comment' && github.ref == 'refs/heads/main' && !inputs.maps_issue && !inputs.maps_reply_comment && !inputs.maps_reconcile) ||
       (github.event_name == 'issue_comment' && github.ref == 'refs/heads/main' &&
        !github.event.issue.pull_request && github.event.issue.state == 'open' &&
        github.event.comment.user.type == 'User' && github.event.comment.user.login == github.repository_owner &&
@@ -132,7 +135,7 @@ jobs:
           python-version: '3.13'
       - run: python -m pip install pypdf==6.21.4 selenium==4.48.0
       - name: Send the question for one original Maps issue
-        if: inputs.maps_reply_comment == ''
+        if: inputs.maps_reply_comment == '' && inputs.maps_reconcile == ''
         env:
           GH_TOKEN: ${{ github.token }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
@@ -143,7 +146,12 @@ jobs:
           ALERT_FROM: ${{ secrets.ALERT_FROM }}
         run: python venue_owner_workflow.py maps-notice
       - name: Replay the original Maps retention reply
-        if: inputs.maps_reply_comment != ''
+        if: inputs.maps_reply_comment != '' && inputs.maps_reconcile == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: python venue_owner_workflow.py maps-replay
+      - name: Retire one obsolete Maps notice using its checked inventory
+        if: inputs.maps_reconcile != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python venue_owner_workflow.py maps-reconcile

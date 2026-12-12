@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlencode, urlsplit
 
-from directory_release import point_valid
+from directory_release import distance_metres, point_valid, read_json, venue_key
 from google_listings import business_profile, norm
 from hermes_google_browser import GOOGLE_CHALLENGE, _DOM_READ, _point_from_url
 from venue_owner_intent import POSTCODE, google_cid, postcode, words
@@ -26,6 +26,12 @@ BLOCKED = re.compile(r'before you continue to google|review your privacy options
 
 class MapsHold(ValueError):
     """The provider did not supply a usable named listing or visitor readback."""
+
+
+def publishable_maps_point(root, row, point):
+    overrides = read_json(root / 'venue-coordinate-overrides.json')['venues']
+    postcodes = read_json(root / 'pub-coordinates.json')['coordinates']
+    return venue_key(row) not in overrides and distance_metres(postcodes[row['postcode']], point) <= 6000
 
 
 def cid_url(cid):

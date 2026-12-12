@@ -5,7 +5,7 @@ from datetime import timedelta
 import re
 from urllib.parse import unquote_plus, urlsplit
 
-from bass_maps_case_evidence import link, literal, references
+from bass_maps_case_evidence import link, linked_sources, literal, references
 from bass_maps_cases import (IDENTITY, MAX_RECHECKS, PIN, TRIAGE_ONLY, digest, encode, feature, load_strict,
                              named_marker, parse_utc)
 from bass_maps_recheck import on_demand_start, target
@@ -17,7 +17,8 @@ from venue_owner_intent import POSTCODE, bot, latest_owner
 
 JOURNAL = re.compile(r'^<!-- bass-maps-followup:v1:([A-Za-z0-9_-]{1,10000}) -->$', re.M)
 SETTLED = {'source_preserved', 'reviewed_directions', 'no_discrepancy', 'approved_saved_point',
-           'retained_reviewed_point', 'exact_visitor_readback', 'owner_retained', 'directions_readback'}
+           'retained_reviewed_point', 'exact_visitor_readback', 'owner_retained', 'directions_readback',
+           'evidence_retained'}
 
 
 def accepted_cid(location):
@@ -132,11 +133,14 @@ def initial_state(issue, case, row, location, entry, previous):
     state = dict(issue=issue['number'], issue_id=issue['id'], venue=case[0], binding=case[1],
                 basis=basis, material=material, generation=generation,
                 generations=[*(previous['generations'] if previous else []), generation][-16:],
-                fields=dict(fields, postal_directions=previous['fields']['postal_directions'])
-                if previous and previous['basis'] == basis and previous['fields']['postal_directions'] in SETTLED else fields,
+                fields=fields,
                 last_owner_disposition=previous.get('last_owner_disposition') if previous else None,
                 postcodes=postcodes, attempts=0, visits=0, due=None, result=None,
                 status='assessment', event=None, revision=(previous['revision'] + 1 if previous else 1))
+    if previous and previous['basis'] == basis:
+        for field in ('postal_directions', 'maps_point'):
+            if previous['fields'][field] in SETTLED - {'evidence_retained'}:
+                fields[field] = previous['fields'][field]
     readback = (previous or {}).get('directions_policy_readback')
     if (readback and (location.get('directions_address') or {}).get('policy_verified')
             and readback['evidence'] == digest(entry.get('reviewed_postal_address'))):
@@ -164,23 +168,45 @@ def resolve_state(state, location, check, now, *, finished=None):
     current = request_for(state)
     if not current or any(current[key] != check[key] for key in ('issue', 'issue_id', 'token', 'due')):
         return None
+    visits = state['visits']
+    if ('checks' not in state and visits and state.get('result')
+            and state['result']['observations'] == [['unavailable', 'unavailable']]):
+        visits -= 1  # Older journals counted this driver/provider failure as a visit.
+    if not actual_check(result):
+        # Rotate the token for the next browser run without spending an
+        # evidence attempt. A replay of this token returns the same receipt.
+        retry = dict(state, event=check['token'], result=result, attempts=visits, visits=visits,
+                     checks=check_history(state), revision=state['revision'] + 1)
+        if now < due:
+            # An early technical failure leaves the original scheduled slot in place.
+            retry['generation'] = digest([state['generation'], check['token']])
+        else:
+            retry['due'] = next_due(now)
+        return retry
     fields = dict(state['fields'])
     accepted = accepted_cid(location)
     good = next((url for category, url in check['results']
                  if category == 'identity_and_pin_consistent' and named_marker(url)), '')
     if good:
-        fields['maps_name'] = 'candidate_needs_exact_panel_check'
-        if not accepted or feature(good) != accepted:
-            fields['maps_link'] = 'candidate_differs_from_public_link'
-        else:
-            fields['maps_link'] = 'candidate_matches_saved_cid'
+        if fields['maps_name'] not in SETTLED:
+            fields['maps_name'] = 'candidate_needs_exact_panel_check'
+        if fields['maps_link'] not in SETTLED:
+            fields['maps_link'] = ('candidate_matches_saved_cid' if feature(good) == accepted
+                                   else 'candidate_differs_from_public_link')
         if fields['maps_point'] not in SETTLED:
             fields['maps_point'] = 'awaiting_exact_marker_comparison'
-    visited = check['results'] != [['not_reached', 'unavailable']]
-    return dict(state, fields=fields, event=check['token'], attempts=state['attempts'] + 1,
-                visits=state['visits'] + int(visited),
+    return dict(state, fields=fields, event=check['token'], attempts=visits + 1, visits=visits + 1,
                 status='assessment', revision=state['revision'] + 1,
-                result=result)
+                result=result, checks=[*check_history(state), result][-MAX_RECHECKS:])
+
+
+def actual_check(result):
+    return any(category not in ('not_reached', 'unavailable') for category, _ in result['observations'])
+
+
+def check_history(state):
+    result = state.get('result')
+    return state.get('checks', [result] if result and actual_check(result) else [])
 
 
 def journal_states(issue, comments, venue):
@@ -226,20 +252,23 @@ def journal_comment(state):
                       'This decision covers the directions postcode.')
         report.extend(link(f'{label} address evidence', source['url']) for label, source in proof['sources'].items()
                       if source.get('url'))
-    if state['result']:
-        categories = ', '.join(kind.replace('_', ' ') for kind, _ in state['result']['observations'])
-        if issued := state['result'].get('on_demand'):
+    checks = check_history(state)
+    if state['result'] and state['result'] not in checks:
+        checks = [*checks, state['result']]
+    for result in checks:
+        categories = ', '.join(kind.replace('_', ' ') for kind, _ in result['observations'])
+        if issued := result.get('on_demand'):
             report.append(f"Early on-demand Maps check authorized at {issued}. "
-                          f"The original check was due at {state['result']['original_due']}.")
-        report.append(f"Targeted audit result at {state['result']['at']} · {categories}.")
-        for url in dict.fromkeys(url for _, url in state['result']['observations'] if url.startswith('https://')):
+                          f"The original check was due at {result['original_due']}.")
+        report.append(f"Targeted audit result at {result['at']} · {categories}.")
+        for url in dict.fromkeys(url for _, url in result['observations'] if url.startswith('https://')):
             report.append(link('Observed Maps result', url))
+        if not actual_check(result):
+            report.append('The browser returned no evidence. This result did not use a check.')
     if state['status'] == 'scheduled':
         report.append(f"Targeted browser check {state['attempts'] + 1} of {MAX_RECHECKS} eligible from {state['due']}.")
-    elif state['status'] in ('exhausted', 'publisher_review') and state['attempts'] >= MAX_RECHECKS:
-        report.append(f"Both targeted audit opportunities are recorded, with {state['visits']} browser visits attempted. "
-                      'Unresolved fields stay open '
-                      'for the checked publisher’s evidence and owner-decision review.')
+    elif state['status'] in ('exhausted', 'publisher_review') and state['visits'] >= MAX_RECHECKS:
+        report.append('Both targeted evidence checks are recorded. The publisher will assess the remaining fields.')
     elif state['status'] == 'complete':
         report.append('Closing because every recorded field is settled by the current release or verified evidence.')
     elif state['status'] == 'owner_reply_preserved':
@@ -251,6 +280,11 @@ def journal_comment(state):
     elif state['status'] == 'retained_readback':
         report.append('The owner has chosen to retain the change. The case stays open until the published field '
                       'passes rendered readback.')
+    if assessment := state.get('evidence_retention'):
+        report.append('**Evidence-only disposition.** This records what the evidence supports.')
+        report.extend(literal(reason, 500) for reason in assessment['reasons'])
+        if links := linked_sources(assessment['urls'], limit=12):
+            report.append(f'Recorded evidence {links}.')
     if decision := state.get('last_owner_disposition'):
         if decision.get('url', '').startswith('https://github.com/'):
             report.append(f"Owner disposition for {decision['field'].replace('_', ' ')} was recorded from "

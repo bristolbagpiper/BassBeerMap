@@ -324,6 +324,39 @@ class Intake:
              'identity_conflict': key in self.conflicts}
             for key in sorted((self.index.keys() | self.conflicts.keys()) - active)
         ]
+        if 'recheck' not in self.payload and self.payload['part'] == 1:
+            # A rotating audit may omit a resolved venue. Return its terminal
+            # revision through the same authenticated intake receipt.
+            completed = []
+            for item in receipt['known_outside_part']:
+                key = item['venue_id'], item['kind']
+                if (key[1] != 'named-listing' or not item['in_release'] or item['identity_conflict']
+                        or len(item['issues']) != 1):
+                    continue
+                number, = item['issues']
+                issue = self.issues[number]
+                comments = self.comments.get(number, [])
+                _, valid, anchored, _ = case_identity(issue, comments)
+                if issue['state'] != 'closed' or issue.get('state_reason') != 'completed' or not valid or not anchored:
+                    continue
+                try:
+                    latest = read_journal(issue, comments, key[0])
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if not latest or latest['status'] != 'complete' or not latest.get('evidence_retention'):
+                    continue
+                try:
+                    issue, comments, anchored, _ = self.live_thread(number, key)
+                    if (issue['state'] != 'closed' or issue.get('state_reason') != 'completed'
+                            or not bot(issue.get('closed_by')) or not anchored
+                            or read_journal(issue, comments, key[0]) != latest):
+                        continue
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+                completed.append({field: latest[field] for field in ('venue', 'binding', 'issue', 'issue_id', 'revision',
+                                                                     'status', 'due', 'attempts', 'visits', 'result')})
+            if completed:
+                receipt['completed_followups'] = completed
         for case in self.payload['cases']:
             try:
                 result = self.one(case)

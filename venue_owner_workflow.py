@@ -396,7 +396,7 @@ def workflow_at(api, commit, *, recover_pages=False):
 
 def main(env=os.environ):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('intake', 'consume', 'maps-notice', 'maps-replay'))
+    parser.add_argument('mode', choices=('intake', 'consume', 'maps-notice', 'maps-replay', 'maps-reconcile'))
     args = parser.parse_args()
     if (env['GITHUB_REPOSITORY'] != REPOSITORY or env['GITHUB_REF'] != 'refs/heads/main'
             or env['GITHUB_REPOSITORY_OWNER_ID'] != str(OWNER_ID)):
@@ -404,7 +404,8 @@ def main(env=os.environ):
     event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
     inputs = event.get('inputs') or {}
     comment_id = inputs.get('maps_reply_comment') or ''
-    if args.mode in ('maps-notice', 'maps-replay'):
+    reconciliation = inputs.get('maps_reconcile') or ''
+    if args.mode in ('maps-notice', 'maps-replay', 'maps-reconcile'):
         number = inputs.get('maps_issue') or ''
         if (env['GITHUB_EVENT_NAME'] != 'workflow_dispatch' or env['GITHUB_RUN_ATTEMPT'] != '1'
                 or not re.fullmatch(r'[1-9][0-9]{0,9}', number) or inputs.get('owner_decision')
@@ -417,13 +418,21 @@ def main(env=os.environ):
 
             if (number, comment_id) != (str(RAMS_HEAD[0]), str(RAMS_HEAD_REPLY)):
                 raise ValueError('Maps replay is limited to the original #56 reply')
-        elif comment_id:
-            raise ValueError('Maps notice dispatch cannot replay a reply')
-    elif inputs.get('maps_issue') or comment_id:
+        if (bool(reconciliation) != (args.mode == 'maps-reconcile')
+                or reconciliation and not re.fullmatch(r'[a-f0-9]{64}', reconciliation)
+                or args.mode != 'maps-replay' and comment_id):
+            raise ValueError('Use exactly one single-case Maps operation')
+    elif inputs.get('maps_issue') or comment_id or reconciliation:
         raise ValueError('The single-case Maps dispatch cannot run the ordinary publisher modes')
     api = BassGitHub(env['GH_TOKEN'])
     workflow = workflow_at(api, git('rev-parse', 'HEAD'),
                            recover_pages=env['GITHUB_EVENT_NAME'] == 'schedule')
+    if args.mode == 'maps-reconcile':
+        from bass_maps_owner import reconcile
+
+        result = reconcile(workflow, int(number), reconciliation)
+        print(json.dumps({'maps_issue': int(number), 'result': result}))
+        return int(result not in ('closed', 'already-reconciled'))
     if args.mode == 'maps-replay':
         from bass_maps_owner import replay_rams_head_reply
 
@@ -436,7 +445,7 @@ def main(env=os.environ):
         result = review(workflow, int(number), Evidence(), None, today(), allow_mail=True, notice_only=True)
         print(json.dumps({'maps_issue': int(number), 'result': result}))
         return int(result not in ('notice-accepted', 'notice-already-accepted', 'existing-disposition-or-reply-held',
-                                  'no-owner-decision-needed'))
+                                  'no-owner-decision-needed', 'closed', 'evidence-check-scheduled'))
     if args.mode == 'consume':
         actor = env.get('BASS_HERMES_ACTOR_ID', '')
         raw = inputs.get('owner_decision') or ''

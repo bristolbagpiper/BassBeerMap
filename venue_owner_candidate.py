@@ -9,6 +9,7 @@ from directory_release import (FIELDS, RELEASE_FILES, distance_metres, read_json
 from google_listings import IDENTITY
 from trading_notice_candidate import stage as stage_trading
 from venue_owner_evidence import EvidenceHold, NeedsOwner
+from venue_owner_maps import publishable_maps_point
 
 
 EXTRAS = ('venue-coordinate-overrides.json', 'audit/manual-place-checks.csv', 'ingestion-decisions.json',
@@ -249,10 +250,7 @@ def stage_maps(target, root, row, scope, evidence, reply, owner, today, registry
             if google.place_id:
                 entry['google_listing']['observed_place_id'] = google.place_id
         else:
-            postcodes = read_json(target / 'pub-coordinates.json')['coordinates']
-            overrides = read_json(target / 'venue-coordinate-overrides.json')['venues']
-            if (public_link != expected['google_listing'] or venue_key(row) in overrides
-                    or distance_metres(postcodes[row['postcode']], google.point) > 6000):
+            if public_link != expected['google_listing'] or not publishable_maps_point(target, row, google.point):
                 raise EvidenceHold('maps-point-must-match-the-current-link-and-respect-existing-override')
             previous_pin = entry.get('verified_pin') or {}
             entry.setdefault('maps_point_approvals', []).append(dict(approval, previous_pin=previous_pin))

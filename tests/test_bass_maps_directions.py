@@ -209,12 +209,14 @@ class DirectionsPolicyTests(unittest.TestCase):
 
         with patch.object(Evidence, 'maps_address', side_effect=EvidenceHold('offline')):
             result = review(published, 55, Evidence(), lambda *_: self.fail('Unexpected publication'), self.day)
-        self.assertEqual(result, 'awaiting-original-owner-reply')
+        self.assertEqual(result, 'closed')
         state = read_journal(self.issue, self.api.comments, policy.VENUE)
-        self.assertEqual(state['question']['field'], 'maps_link')
+        self.assertIsNone(state['question'])
+        self.assertEqual(state['fields']['maps_link'], 'evidence_retained')
         self.assertEqual(state['fields']['postal_directions'], 'directions_readback')
         self.assertEqual(state['directions_policy_readback'], after['directions_policy_readback'])
-        self.assertTrue(all(method == 'POST' and route == '/55/comments' for method, route in self.api.writes))
+        self.assertTrue(all(method == 'POST' and route == '/55/comments' for method, route in self.api.writes[:-1]))
+        self.assertEqual(self.api.writes[-1], ('PATCH', '/55'))
 
     def test_contact_fallback_is_only_for_stale_homepage(self):
         scenarios = (

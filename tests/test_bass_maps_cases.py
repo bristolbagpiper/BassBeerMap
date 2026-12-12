@@ -424,13 +424,20 @@ class CaseTests(unittest.TestCase):
             due = parse_utc(first['due'])
             self.assertEqual(due_requests(state, public[1], due - timedelta(seconds=1), read_json), [])
             self.assertEqual(due_requests(state, public[1], due, read_json), [first])
-            for ordinal in (1, 2):
+            for ordinal, category in enumerate(('not_reached', 'unavailable', 'ambiguous', 'ambiguous'), 1):
                 request = read_json(state / REQUESTS)[0]
-                self.assertEqual(request['attempt'], ordinal)
+                self.assertEqual(request['attempt'], 2 if ordinal == 4 else 1)
                 clock = parse_utc(request['due']) + timedelta(days=2 if ordinal == 1 else 0, hours=2)
                 selected = due_requests(state, public[1], clock, read_json)
                 self.assertEqual(selected, [request])
-                retain_results(state, selected, [], dict(audit_id=current['audit_id'],
+                venue = next(row for row in public[1]['rows'] if row['venue_id'] == WAVENEY)
+                row = dict(venue_id=WAVENEY, **signatures(venue, public[1]['locations'][WAVENEY]))
+                stamp = clock.isoformat()
+                search = 'https://www.google.com/maps/search?q=Review'
+                browser_rows = ([] if category == 'not_reached' else
+                                [_record(row, category, stamp, stamp if category != 'unavailable' else None,
+                                         search, search)])
+                retain_results(state, selected, browser_rows, dict(audit_id=current['audit_id'],
                                browser_execution_id=str(ordinal) * 32, source_commit=current['source_commit'],
                                release_id=current['release_id']), clock.isoformat())
                 self.assertTrue(outcome_file(state, request['token']).is_file())
@@ -438,10 +445,10 @@ class CaseTests(unittest.TestCase):
                 consume(state, state, Remote, now=clock, lookup=lookup)
                 result = consume(state, state, Remote, now=clock, lookup=lookup)
                 state_row = receipts[99 + len(dispatched)]['cases'][0]['followup']
-                self.assertEqual(state_row['attempts'], ordinal)
-                self.assertEqual(state_row['visits'], 0)
-                self.assertEqual(state_row['result']['observations'], [['not_reached', 'unavailable']])
-            self.assertEqual(len(dispatched), 3)
+                self.assertEqual(state_row['attempts'], max(ordinal - 2, 0))
+                self.assertEqual(state_row['visits'], max(ordinal - 2, 0))
+                self.assertEqual(state_row['result']['observations'][0][0], category)
+            self.assertEqual(len(dispatched), 5)
             self.assertEqual(len({payload['audit'] for payload in dispatched}), 1)
             self.assertEqual(result['targeted_checks'], [])
             self.assertEqual(state_row['status'], 'publisher_review')
@@ -576,7 +583,10 @@ class CaseTests(unittest.TestCase):
             self.assertTrue(all('Early on-demand Maps check' in comment['body'] for comment in api.comments[-10:]))
 
             replay = dispatched[1]
-            self.assertEqual(run(api, replay, public)['cases'][0]['followup']['attempts'], 1)
+            replayed = run(api, replay, public)['cases'][0]
+            self.assertEqual(replayed['followup']['attempts'], 0)
+            self.assertEqual(replayed['recheck']['due'], replay['recheck']['due'])
+            self.assertNotEqual(replayed['recheck']['token'], replay['recheck']['token'])
             early_ordinary = copy.deepcopy(replay)
             del early_ordinary['recheck']['on_demand']
             with self.assertRaisesRegex(ValueError, 'invalid_targeted_recheck'):

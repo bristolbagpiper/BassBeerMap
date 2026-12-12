@@ -12,8 +12,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 import uuid
 from zipfile import BadZipFile, ZipFile
 
-from bass_maps_cases import (APP_ACTOR, APP_LOGIN, DISPATCH_LIMIT, MAX_RECHECKS, MAX_RECHECK_AGE, PAYLOAD_VERSION, RECEIPT_VERSION,
-                             REPO, UUID, WORKFLOW, case_key, digest, encode, google_result, load_strict,
+from bass_maps_cases import (APP_ACTOR, APP_LOGIN, DISPATCH_LIMIT, HEX, MAX_RECHECKS, MAX_RECHECK_AGE, PAYLOAD_VERSION,
+                             RECEIPT_VERSION, REPO, UUID, VENUE, WORKFLOW, case_key, digest, encode, google_result, load_strict,
                              matches, parse_utc, payloads, project_live, read_bytes, sha256, utc_now, validate_payload)
 from bass_maps_recheck import MAX_QUEUE, REQUESTS, claimed_tokens, demand_runs, on_demand_start, outcome_file, target
 from github_owner_app import AppInstallationError, OwnerReplyApp, check_key_path, checked_site_packages
@@ -199,6 +199,24 @@ def verify_receipt(receipt, payload, run_id, correlation):
     if receipt['state'] == 'complete' and (observed != set(expected) or any(
             item['disposition'] == 'failed' for item in receipt['cases'])):
         raise ValueError('incomplete_per_venue_receipt')
+    completed = receipt.get('completed_followups', [])
+    seen = set()
+    if type(completed) is not list or (completed and ('recheck' in payload or payload['part'] != 1)):
+        raise ValueError('wrong_completed_followups')
+    outside = {(item['venue_id'], item['issues'][0]) for item in receipt.get('known_outside_part', [])
+               if completed and item['kind'] == 'named-listing' and item['in_release'] and not item['identity_conflict']
+               and len(item['issues']) == 1}
+    for item in completed:
+        if (not matches(item['venue'], VENUE) or not matches(item['binding'], HEX)
+                or (item['venue'], 'named-listing') in expected or (item['venue'], item['issue']) not in outside
+                or type(item['issue']) is not int or item['issue'] <= 0
+                or type(item['issue_id']) is not int or not 0 < item['issue_id'] < 10**20 or item['issue_id'] in seen
+                or type(item['revision']) is not int or item['revision'] <= 0
+                or item['status'] != 'complete' or item['due'] is not None
+                or type(item['attempts']) is not int or not 0 <= item['attempts'] <= MAX_RECHECKS
+                or type(item['visits']) is not int or not 0 <= item['visits'] <= item['attempts']):
+            raise ValueError('wrong_completed_followup')
+        seen.add(item['issue_id'])
     return receipt
 
 
@@ -224,6 +242,12 @@ def keep_followups(store, payload, receipt):
                                  case=cases[(item['venue_id'], item['kind'])], request=item.get('recheck'),
                                  issue=item['issue'], due=latest['due'], attempts=latest['attempts'],
                                  visits=latest['visits'], result=latest['result'])
+    for latest in receipt.get('completed_followups', []):
+        previous = store.get(str(latest['issue_id']))
+        if (previous and previous['revision'] < latest['revision'] and previous['issue'] == latest['issue']
+                and previous['case'][:2] == [latest['venue'], latest['binding']]):
+            previous.update({key: latest[key] for key in ('revision', 'status', 'due', 'attempts', 'visits', 'result')},
+                            request=None)
 
 
 def recheck_payload(proof, item, now):

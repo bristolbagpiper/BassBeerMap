@@ -183,8 +183,10 @@ class OwnerJourney(unittest.TestCase):
             self.assertEqual(owner.review(mail=True, notice_only=True), 'notice-already-accepted')
         state = owner.state()
         self.assertEqual(state['question']['field'], 'postal_directions')
-        self.assertEqual(state['question']['proposal'], {'action': 'maps-directions',
-                                                        'street': ADDRESS['street'], 'postcode': ADDRESS['postcode']})
+        proposal = state['question']['proposal']
+        self.assertEqual((proposal['action'], proposal['street'], proposal['postcode']),
+                         ('maps-directions', ADDRESS['street'], ADDRESS['postcode']))
+        self.assertEqual(proposal['cid'], state['google_primary']['panels'][0]['cid'])
         connection.assert_called_once_with(ENV['SMTP_HOST'], 587, timeout=25)
         smtp.starttls.assert_called_once_with(context=tls_context)
         smtp.login.assert_called_once_with(ENV['SMTP_USERNAME'], ENV['SMTP_PASSWORD'])

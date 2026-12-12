@@ -11,7 +11,7 @@ from bass_maps_cases import (APP_ACTOR, APP_LOGIN, HEX, INPUT_LIMIT, MAX_RECHECK
                              validate_payload)
 from bass_maps_case_evidence import describe
 from bass_maps_followthrough import (SETTLED, initial_state, journal_comment, next_due, read_journal,
-                                     request_for, resolve_state)
+                                     receipt_followup, request_for, resolve_state)
 from venue_owner_intent import OWNER_ID, bot, identity as venue_case_identity, latest_owner, original, receipt_key
 from venue_owner_transport import BassGitHub
 from venue_review_cases import owner_user
@@ -261,8 +261,10 @@ class Intake:
             if check and 'on_demand' in check:
                 return dict(result, disposition='recheck_held')
             if previous and previous['binding'] == case[1]:
-                return dict(result, followup=(previous if previous['status'] == 'complete'
-                                              else dict(previous, status='closed_externally', due=None)))
+                followup = receipt_followup(previous)
+                if previous['status'] != 'complete':
+                    followup.update(status='closed_externally', due=None)
+                return dict(result, followup=followup)
             return result
         location = self.bundle['locations'][key[0]]
         if reopening:
@@ -296,7 +298,7 @@ class Intake:
             reply = self.api.request('PATCH', f'/{number}', {'state': 'open'})
             if issue_number(reply) != number or reply['id'] != issue['id'] or reply['state'] != 'open':
                 raise ValueError('issue_reopen_receipt_mismatch')
-        return dict(result, followup=state, recheck=request_for(state))
+        return dict(result, followup=receipt_followup(state), recheck=request_for(state))
 
     def one(self, case):
         identifier, _, evidence, _, _ = case

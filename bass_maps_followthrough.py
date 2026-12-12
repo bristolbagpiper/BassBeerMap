@@ -15,10 +15,11 @@ from hermes_google_review import identity_review_signature, marker_signature
 from venue_owner_intent import POSTCODE, bot, latest_owner
 
 
-JOURNAL = re.compile(r'^<!-- bass-maps-followup:v1:([A-Za-z0-9_-]{1,10000}) -->$', re.M)
+JOURNAL_TOKEN = re.compile(r'[A-Za-z0-9_-]{1,24000}')
+JOURNAL = re.compile(rf'^<!-- bass-maps-followup:v1:({JOURNAL_TOKEN.pattern}) -->$', re.M)
 SETTLED = {'source_preserved', 'reviewed_directions', 'no_discrepancy', 'approved_saved_point',
            'retained_reviewed_point', 'exact_visitor_readback', 'owner_retained', 'directions_readback',
-           'evidence_retained'}
+           'evidence_retained', 'primary_agrees', 'primary_partial_agrees'}
 
 
 def accepted_cid(location):
@@ -141,6 +142,11 @@ def initial_state(issue, case, row, location, entry, previous):
         for field in ('postal_directions', 'maps_point'):
             if previous['fields'][field] in SETTLED - {'evidence_retained'}:
                 fields[field] = previous['fields'][field]
+    if previous and previous['binding'] == state['binding']:
+        if previous.get('google_material_hold'):
+            state['google_material_hold'] = True
+        if previous.get('google_reassessment'):
+            state['google_reassessment'] = previous['google_reassessment']
     readback = (previous or {}).get('directions_policy_readback')
     if (readback and (location.get('directions_address') or {}).get('policy_verified')
             and readback['evidence'] == digest(entry.get('reviewed_postal_address'))):
@@ -236,9 +242,14 @@ def read_journal(issue, comments, venue):
     return records[-1] if records else None
 
 
+def receipt_followup(state):
+    return {key: value for key, value in state.items()
+            if key not in ('google_primary', 'google_reassessment', 'google_revalidation', 'google_material_hold')}
+
+
 def journal_comment(state):
     token = base64.urlsafe_b64encode(encode(state).encode('ascii')).decode('ascii').rstrip('=')
-    if not re.fullmatch(r'[A-Za-z0-9_-]{1,10000}', token):
+    if not JOURNAL_TOKEN.fullmatch(token):
         raise ValueError('oversize_followup_journal')
     postcodes = state['postcodes']
     report = ['### Maps audit follow-through',
@@ -265,12 +276,55 @@ def journal_comment(state):
             report.append(link('Observed Maps result', url))
         if not actual_check(result):
             report.append('The browser returned no evidence. This result did not use a check.')
+    if primary := state.get('google_primary'):
+        current = primary['current']
+        marker = current['marker']
+        report.append(f"**Google Maps assessment at {literal(primary['at'])}.** "
+                      f"The published directory lists {literal(current['name'])}. "
+                      f"Visitor directions use {literal(current['street'] or 'directory locality')} and "
+                      f"{literal(current['postcode'])}. Saved point `{marker['lat']}, {marker['lng']}`.")
+        destination = linked_sources([current['link']])
+        report.append(f'Published Maps destination {destination or literal(current["place_id"] or "directory search")}.')
+        for panel in primary['panels']:
+            marker = panel['marker']
+            code = (f"Postcode {literal(panel['postcode'])}" if panel['postcode'] else
+                    f"Outward postcode {literal(panel['outward_postcode'])} (partial evidence)")
+            report.append(f"Exact panel {link(literal(panel['name']), panel['link'])} at {literal(panel['address'])}. "
+                          f"{code}, CID `{panel['cid']}`, marker "
+                          f"`{marker['lat']}, {marker['lng']}`."
+                          + (f" Place ID `{panel['place_id']}`." if panel['place_id'] else ''))
+        for problem in primary['problems']:
+            target = f"CID `{problem['cid']}`" if problem['cid'] else 'Saved listing or bounded discovery'
+            report.append(f"{target} returned {literal(problem['kind'])} "
+                          f"(`{problem['reason']}`).")
+            if observed := problem.get('observation'):
+                parts = [literal(observed['kind'].capitalize())]
+                parts += [literal(observed[key], 300) for key in ('name', 'address') if observed.get(key)]
+                if cid := observed.get('cid'):
+                    parts.append(f'CID `{cid}`')
+                if marker := observed.get('marker'):
+                    parts.append(f"marker `{marker['lat']}, {marker['lng']}`")
+                report.append('Non-authoritative Google observation · ' + ' · '.join(parts) + '.')
+        report.extend(literal(reason, 500) for reason in primary['reasons'])
+        if primary['supplementary'] or primary.get('supplementary_urls'):
+            report.append('Supplementary references recorded earlier in the venue review.')
+            report.extend(literal(reason, 500) for reason in primary['supplementary'])
+            if links := linked_sources(primary.get('supplementary_urls', []), limit=6):
+                report.append(links)
     if state['status'] == 'scheduled':
         report.append(f"Targeted browser check {state['attempts'] + 1} of {MAX_RECHECKS} eligible from {state['due']}.")
+    elif state['status'] == 'publisher_review' and (state.get('google_primary') or {}).get('outcome', '').startswith('google_primary_'):
+        report.append(f"Assessment held · {state['google_primary']['outcome'].removeprefix('google_primary_')}.")
     elif state['status'] in ('exhausted', 'publisher_review') and state['visits'] >= MAX_RECHECKS:
         report.append('Both targeted evidence checks are recorded. The publisher will assess the remaining fields.')
     elif state['status'] == 'complete':
-        report.append('Closing because every recorded field is settled by the current release or verified evidence.')
+        outcome = (state.get('google_primary') or {}).get('outcome')
+        if outcome == 'google_primary_inconclusive':
+            report.append('Evidence review complete. The checks established no supported correction.')
+        elif outcome == 'google_primary_partial_agreement':
+            report.append('Evidence review complete. The bound partial match supports retaining the visitor details.')
+        else:
+            report.append('Closing because every recorded field is settled by the current release or verified evidence.')
     elif state['status'] == 'owner_reply_preserved':
         report.append('Existing owner reply preserved. Review of this reply is outside this automated route.')
     elif state['status'] == 'postal_evidence_held':
@@ -295,6 +349,10 @@ def journal_comment(state):
                           'fresh evidence or explicitly retain the current field.')
         else:
             report.append(f"The publisher will retry the independent check on or after {failure['retry_on']} UTC.")
+    if revalidation := state.get('google_revalidation'):
+        problem = revalidation['problem']
+        report.append(f"Google revalidation at {literal(revalidation['at'])} returned {literal(problem['kind'])} "
+                      f"(`{problem['reason']}`). The question is held until a fresh check succeeds.")
     if readback := state.get('readback_failure'):
         if readback['reason'] != 'release-assets' and readback['attempts'] >= 3:
             report.append('The rendered change failed three readbacks. The publisher will keep checking the published '

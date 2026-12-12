@@ -29,6 +29,7 @@ TARGETS = (55, *range(57, 65))
 class OfflineInventoryApi:
     """Narrow GitHub API fixture. Mutation is isolated in this object's memory."""
     owner = "bristolbagpiper"
+    stamp = "2026-12-12T12:00:00Z"
 
     def __init__(self, issues, comments):
         self.issues = {int(issue["number"]): copy.deepcopy(issue) for issue in issues}
@@ -75,7 +76,7 @@ class OfflineInventoryApi:
         if method == "POST" and endpoint == f"/{self.target}/comments":
             number = self.target
             comment_id = max(c["id"] for group in self.comments.values() for c in group) + 1
-            stamp = "2026-12-12T12:00:00Z"
+            stamp = self.stamp
             comment = dict(id=comment_id, body=payload["body"], user=BOT, created_at=stamp, updated_at=stamp,
                            issue_url=f"https://api.github.com/repos/bristolbagpiper/BassBeerMap/issues/{number}",
                            html_url=f"{self.url(number)}#issuecomment-{comment_id}")

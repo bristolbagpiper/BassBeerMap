@@ -3,13 +3,15 @@ import hashlib
 import shutil
 from pathlib import Path
 
+from bass_maps_assessment import checked_panel, visitor_approval
 from convert_pdf_to_csv import PdfReader, parse_pdf_rows
 from directory_release import (FIELDS, RELEASE_FILES, distance_metres, read_json, read_rows, reconcile,
                                validate_pdf_listings, validate_release, venue_key, write_json, write_release)
 from google_listings import IDENTITY
 from trading_notice_candidate import stage as stage_trading
-from venue_owner_evidence import EvidenceHold, NeedsOwner
-from venue_owner_maps import publishable_maps_point
+from venue_owner_evidence import EvidenceHold, NeedsOwner, pc_in
+from venue_owner_intent import digest, google_cid, words
+from venue_owner_maps import MapsHold, publishable_maps_point
 
 
 EXTRAS = ('venue-coordinate-overrides.json', 'audit/manual-place-checks.csv', 'ingestion-decisions.json',
@@ -216,14 +218,30 @@ def stage_maps(target, root, row, scope, evidence, reply, owner, today, registry
     action = scope['action']
     if action not in ('maps-directions', 'maps-link', 'maps-point') or not reply or not owner:
         raise EvidenceHold('unsupported-maps-audit-publication')
+    if action != 'maps-directions' and not google_cid(scope.get('cid')):
+        raise EvidenceHold('maps-audit-publication-requires-an-exact-cid')
     review = dict(checked_at=today.isoformat(), reviewed_by=owner, review_url=reply['html_url'])
-    if action == 'maps-directions' and 'street' in scope:
-        proof = {'street': scope['street'], 'postcode': scope['postcode']}
-        review.update(source_url=reply['html_url'], scope='maps-directions')
-    else:  # Original legacy replies and named Maps changes keep the existing provider checks.
-        proof = evidence.maps_address(row, entry, address=scope.get('address', ''), fsa_id=scope.get('fsa_id', ''))
-        review.update(source_url=proof['source_url'], corroborating_source_url=proof['corroborating_source_url'])
+    if action != 'maps-directions' or 'named_place' in scope or 'street' not in scope:
+        try:
+            google, panel = checked_panel(evidence, row, previous, entry, registry, scope.get('cid'), full=True)
+        except MapsHold as error:
+            raise EvidenceHold(str(error)) from error
+        if 'named_place' in scope and digest(visitor_approval(google)) != scope['named_place']:
+            raise EvidenceHold('the-named-maps-proposal-changed')
     if action == 'maps-directions':
+        if 'street' in scope:
+            proof = {'street': scope['street'], 'postcode': scope['postcode']}
+        else:
+            address = scope['address']
+            if (not panel['street'] or pc_in(address) != panel['postcode']
+                    or words(address.split(',')[0]) != words(panel['street'])):
+                raise EvidenceHold('maps-directions-reply-differs-from-checked-panel')
+            proof = {key: panel[key] for key in ('street', 'postcode')}
+        review.update(source_url=reply['html_url'], scope='maps-directions')
+        if 'named_place' in scope or 'street' not in scope:
+            if proof != {key: panel[key] for key in proof}:
+                raise EvidenceHold('maps-directions-reply-differs-from-checked-panel')
+            review['google_panel'] = panel
         entry['reviewed_postal_address'] = dict(review, venue_key=venue_key(row), street=proof['street'],
                                               postcode=proof['postcode'], directory_postcode=row['postcode'])
         expected = {'directions_address': {'street': proof['street'], 'postcode': proof['postcode'],
@@ -231,17 +249,11 @@ def stage_maps(target, root, row, scope, evidence, reply, owner, today, registry
                                            'directory_postcode': row['postcode']}}
     elif action in ('maps-link', 'maps-point'):
         public_link = previous.get('google_listing') or {}
-        google = evidence.maps_place(row, entry, proof, public_link, registry, scope['cid'])
-        if 'named_place' in scope:
-            from bass_maps_owner import visitor_approval
-            from venue_owner_intent import digest
-
-            if digest(visitor_approval(google, proof)) != scope['named_place']:
-                raise EvidenceHold('the-named-maps-proposal-changed')
+        review['source_url'] = google.link
         expected = {'google_listing': {'maps_url': google.link}}
         approval = dict(
             review, google_link=expected['google_listing'], google_title=google.title, google_address=google.address,
-            google_postcode=proof['postcode'], google_point=google.point, google_place_id=google.place_id,
+            google_postcode=panel['postcode'], google_point=google.point, google_place_id=google.place_id,
             previous_google_listing=entry.get('google_listing'))
         if action == 'maps-link':
             entry.setdefault('maps_link_approvals', []).append(approval)
@@ -258,7 +270,7 @@ def stage_maps(target, root, row, scope, evidence, reply, owner, today, registry
                 dict(review, source='google-maps-named-place', url=google.link, provider_premises_id=google.cid,
                      match='owner_approved_current_named_panel_and_exact_google_marker',
                      reference_coordinate=google.point, reference_name=google.title, reference_address=google.address,
-                     reference_postcode=proof['postcode'])])
+                     reference_postcode=panel['postcode'])])
             if previous_pin.get('metadata_issue'):
                 entry['verified_pin']['metadata_issue'] = previous_pin['metadata_issue']
             expected.update(google.point, precision='venue')

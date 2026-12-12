@@ -6,18 +6,19 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from bass_maps_followthrough import journal_comment, read_journal
+from bass_maps_followthrough import accepted_cid, journal_comment, read_journal
 from bass_maps_owner import (MAX_CASES, RAMS_HEAD, RAMS_HEAD_CLARIFICATION, RAMS_HEAD_REPLY, authorize, context,
-                             question_scope, reply_scope, review, update)
-from bass_maps_cases import payloads, project
+                             closed_reassessment_token, question_scope, reply_scope, retention, review,
+                             secondary_disagreements, update)
+from bass_maps_cases import RECEIPT_VERSION, payloads, project
 from tests.test_bass_maps_cases import BREWERY, NOW, OWNER, STRANGER, MemoryIssues, build_projection, public_at, run
-from venue_owner_evidence import EvidenceHold
+from venue_owner_evidence import Evidence, EvidenceHold
 from directory_release import read_json, read_rows
-from venue_owner_candidate import EXTRAS, RELEASE_FILES, stage
+from hermes_bass_maps_cases import verify_receipt
+from venue_owner_candidate import EXTRAS, RELEASE_FILES, stage, stage_maps
 from venue_owner_intent import OWNER_ID, REPOSITORY, body_hash, digest, receipt_key
 from venue_owner_maps import MapsHold, NamedPlace
 from venue_owner_workflow import Workflow, main, production_publish
@@ -28,6 +29,12 @@ DAY = date(2026, 12, 12)
 FSA = 'https://ratings.food.gov.uk/business/4321'
 ADDRESS = {'street': '248 Slag Lane', 'postcode': 'WA3 2ED', 'address': '248 Slag Lane, Lowton, WA3 2ED',
            'source_url': FSA, 'corroborating_source_url': 'https://camra.org.uk/pubs/170979'}
+BEACH = 'v-25c8ed6f-bb10-5204-a12d-a706011d440d'
+BENCH = 'v-58016f32-d341-575c-a2d9-875de0d14f22'
+BLACK_BULL = 'v-39d9e9c3-3b34-5919-84db-1301c4022b08'
+BLACK_LION_OSWESTRY = 'v-a53a96f3-3672-5b95-a6f6-c15ee1b976eb'
+BLACK_LION_BUTTERTON = 'v-fce96a29-0814-5fc4-a21b-2b10bb5b9d1e'
+BELL_FOUNDRY = 'v-7243c93a-08da-53c6-af08-c96618b6a371'
 
 
 class OwnerApi(MemoryIssues):
@@ -56,7 +63,7 @@ class MapsOwnerTests(unittest.TestCase):
     def setUp(self):
         self.api = OwnerApi(self.public[0]['source_commit'])
         work = self.work = Workflow.__new__(Workflow)
-        work.head, work.api, work.root = self.api.commit, self.api, Path('.')
+        work.head, work.api, work.root = self.api.commit, self.api, Path(__file__).resolve().parents[1]
         work.registry, work.bundle = copy.deepcopy((self.public[2], self.public[1]))
         self.sent, self.visits = [], []
         self.is_public = True
@@ -67,14 +74,17 @@ class MapsOwnerTests(unittest.TestCase):
         work.visitor = lambda *values: self.visits.append(values)
         work.directions_visitor = lambda *values: self.visits.append(values)
         work.effect_on_main = lambda *_: False
-        self.evidence = SimpleNamespace(maps_address=lambda *args, **kwargs: ADDRESS)
-        def missing_place(*args):
-            raise EvidenceHold('named-business-panel-missing-or-ambiguous')
-        self.evidence.maps_place = missing_place
+        self.evidence = Evidence(opener=lambda *args, **kwargs: self.fail('External evidence is forbidden'),
+                                 primary=self.rams_panel)
         self.published = []
+        self.case_venue = self.rams
+
+    def rams_panel(self, row, location, entry, registry, cid=None, *, address=ADDRESS['address']):
+        return NamedPlace(cid or accepted_cid(location), row['pub_name'], address, location['lat'], location['lng'])
 
     def case(self, venue=None, *, fields=None, url=None, initial='publisher_review'):
         venue = venue or self.rams
+        self.case_venue = venue
         evidence = (venue, 'ambiguous') if url is None else (venue, 'identity_conflict', url)
         current, observations, status = build_projection(self.public, ids=[evidence])
         payload = next(payloads(current, status, project(current, observations, status, self.public)))
@@ -96,7 +106,7 @@ class MapsOwnerTests(unittest.TestCase):
 
     def state(self):
         issue = self.api.issues[self.number]
-        return read_journal(issue, self.api.comments, self.rams if self.rams in issue['body'] else BREWERY)
+        return read_journal(issue, self.api.comments, self.case_venue)
 
     def reply(self, text, user=OWNER):
         return self.api.add_comment(self.number, text, user)
@@ -204,7 +214,7 @@ class MapsOwnerTests(unittest.TestCase):
         retained = self.reply('Leave the directions address blank.')
         self.api.hidden_edits = (retained['id'],)
         self.assertEqual(self.review(), 'edited-reply-held')
-        self.assertEqual(self.state()['fields']['postal_directions'], 'independent_postal_evidence_needed')
+        self.assertEqual(self.state()['fields']['postal_directions'], 'checked_directions_change')
         self.api.hidden_edits = ()
         self.reply('Leave the directions address blank.')
         self.assertEqual(self.review(), 'publisher_review')
@@ -280,24 +290,20 @@ class MapsOwnerTests(unittest.TestCase):
         url = ('https://www.google.com/maps/place/1852+Bar+%26+Grill/@53,-2,17z/'
                'data=!1s0x487766e565a5b7cb:0x9aea924a288f3298!8m2!3d52.5817592!4d-1.1222952')
         self.case(BREWERY, url=url)
-        self.evidence.maps_address = lambda *args: dict(ADDRESS, street='2 Station Road', postcode='LE18 2DH',
-                                                       address='2 Station Road, LE18 2DH')
-        self.evidence.maps_place = lambda *args: NamedPlace('11162895473596904088', '1852 Bar & Grill',
+        self.evidence.primary = lambda *args: NamedPlace('11162895473596904088', '1852 Bar & Grill',
             '2 Station Road, LE18 2DH', 52.5817592, -1.1222952)
         self.work.visitor = lambda *args: (_ for _ in ()).throw(MapsHold('wrong rendered visitor destination'))
-        self.assertEqual(self.review(mail=True), 'closed')
-        self.assertEqual(self.api.issues[self.number]['state'], 'closed')
+        self.assertEqual(self.review(mail=True), 'google-primary-conflict')
+        self.assertEqual(self.api.issues[self.number]['state'], 'open')
         self.assertNotEqual(self.state()['fields']['maps_link'], 'exact_visitor_readback')
         self.assertFalse(self.published or self.sent)
 
-    def test_no_checked_correction_closes_on_evidence_without_owner_authority(self):
-        current, observations, status = build_projection(self.public, ids=[(self.rams, 'ambiguous')])
+    def complete_targeted_checks(self, venue=None):
+        self.case_venue = venue or self.rams
+        current, observations, status = build_projection(self.public, ids=[(self.case_venue, 'ambiguous')])
         payload = next(payloads(current, status, project(current, observations, status, self.public)))
         initial = run(self.api, payload, self.public)['cases'][0]
         self.number = initial['issue']
-        def conflicting_address(*args):
-            raise EvidenceHold('maps-address-authoritative-sources-disagree')
-        self.evidence.maps_address = conflicting_address
         request = initial['recheck']
         for attempt in (1, 2):
             self.api.writes.clear()
@@ -311,21 +317,59 @@ class MapsOwnerTests(unittest.TestCase):
                           self.public, now=now)['cases'][0]
             request = checked['recheck']
         self.assertIsNone(request)
+
+    def test_no_checked_correction_closes_on_evidence_without_owner_authority(self):
+        self.evidence.primary = lambda *args: self.rams_panel(*args, address='248 Slag Lane, Lowton, WA3 2EY')
+        self.complete_targeted_checks()
         self.api.writes.clear()
         self.assertEqual(self.review(mail=True), 'closed')
         state = self.state()
-        self.assertEqual(state['fields']['postal_directions'], 'evidence_retained')
-        self.assertEqual(state['fields']['maps_link'], 'evidence_retained')
+        self.assertEqual(state['fields']['postal_directions'], 'primary_agrees')
+        self.assertEqual(state['fields']['maps_link'], 'exact_visitor_readback')
         self.assertEqual((state['attempts'], state['visits']), (2, 2))
         self.assertIsNone(state['last_owner_disposition'])
         self.assertIsNone(state['question'])
         journal = self.api.comments[-1]['body']
         self.assertIn('Evidence-only disposition', journal)
         self.assertIn('https://camra.org.uk/pubs/170979', journal)
-        self.assertIn('maps&#45;address&#45;authoritative&#45;sources&#45;disagree', journal)
+        self.assertIn('agrees with the effective directions postcode', journal)
+        self.assertEqual(state['google_primary']['panels'][0]['postcode'], 'WA3 2EY')
         self.assertEqual(self.api.writes, [('POST', f'/{self.number}/comments'), ('PATCH', f'/{self.number}')])
         self.assertEqual(self.review(mail=True), 'ignored')
         self.assertFalse(self.sent or self.published)
+
+    def test_closed_evidence_reassessment_holds_on_failure_and_replays_unchanged(self):
+        self.complete_targeted_checks()
+        found = context(self.work, self.number)
+        update(self.work, found, status='complete',
+               fields=dict(found[1]['fields'], maps_link='evidence_retained', maps_name='evidence_retained',
+                           maps_point='evidence_retained', postal_directions='evidence_retained'),
+               evidence_retention=retention(found, ['Earlier comparison retained the visitor settings.']))
+        issue = self.api.issues[self.number]
+        issue.update(state='closed', state_reason='completed', closed_by=BOT, closed_at='2026-12-12T12:00:00Z')
+        original = copy.deepcopy(self.api.comments)
+        self.assertEqual(len(original), 5)
+        fingerprint = closed_reassessment_token(issue, original)
+        with patch('bass_maps_owner.CLOSED_REASSESSMENT', {self.number: fingerprint}):
+            self.api.writes.clear()
+            self.api.comments[-1]['body'] += '\nExtra text'
+            self.assertEqual(self.review(notice_only=True), 'reassessment-held')
+            self.assertFalse(self.api.writes)
+            self.api.comments[:] = copy.deepcopy(original)
+            self.evidence.primary = None
+            with patch.dict('sys.modules', {'bass_maps_panel': None}):
+                self.assertEqual(self.review(notice_only=True), 'google-primary-technical')
+                self.assertEqual(self.review(notice_only=True), 'google-primary-technical')
+                self.assertEqual(self.state()['google_primary']['problems'][0]['reason'],
+                                 'google-primary-technical-reader-unavailable')
+            self.assertEqual(self.api.writes, [('POST', f'/{self.number}/comments')])
+            self.evidence.primary = lambda *args: self.rams_panel(*args, address='248 Slag Lane, Lowton, WA3 2EY')
+            self.assertEqual(self.review(notice_only=True), 'closed-reassessed')
+            self.assertEqual(self.review(notice_only=True), 'already-reassessed')
+        self.assertEqual(self.api.comments[:5], original)
+        self.assertEqual(self.api.writes, [('POST', f'/{self.number}/comments')] * 2)
+        self.assertEqual(issue['state'], 'closed')
+        self.assertFalse(self.published or self.sent)
 
     def test_settling_directions_advances_to_distinct_link_without_recalling_the_pin(self):
         self.case(fields={'maps_point': 'approved_saved_point'})
@@ -333,8 +377,8 @@ class MapsOwnerTests(unittest.TestCase):
         def checked_place(*args):
             if args[-1] == alternative.cid:
                 return alternative
-            raise EvidenceHold('named-business-panel-missing-or-ambiguous')
-        self.evidence.maps_place = checked_place
+            raise MapsHold('google-primary-ambiguous-no-exact-panel')
+        self.evidence.primary = checked_place
         found = context(self.work, self.number)
         url = ('https://www.google.com/maps/place/The+Rams+Head/@53.475266,-2.5810367,17z/'
                'data=!1s0x487b069e079bb651:0x10f3d3780a2540f0!8m2!3d53.476!4d-2.581')
@@ -367,8 +411,10 @@ class MapsOwnerTests(unittest.TestCase):
                   for day, feature in zip((11, 12), ('10f3d3780a2540f0', '10f3d3780a2540f1'))]
         update(self.work, context(self.work, self.number), result=checks[-1], checks=checks, attempts=2, visits=2)
         def checked_place(*args):
+            if not args[-1]:
+                raise MapsHold('google-primary-ambiguous-no-exact-panel')
             return NamedPlace(args[-1], 'Rams Head', ADDRESS['address'], 53.476, -2.581)
-        self.evidence.maps_place = checked_place
+        self.evidence.primary = checked_place
         self.assertEqual(self.review(mail=True), 'awaiting-original-owner-reply')
         question = self.state()['question']
         self.assertEqual(set(question['proposal']['choices']), set(cids))
@@ -381,6 +427,195 @@ class MapsOwnerTests(unittest.TestCase):
             self.assertEqual(self.review(), 'promoted')
         self.assertEqual(stage_link.call_args.args[5], {'action': 'maps-link', 'cid': cids[1],
                                                       'named_place': question['proposal']['choices'][cids[1]]})
+
+    def test_ambiguous_provider_failure_and_material_panel_conflict_stay_distinct(self):
+        url = ('https://www.google.com/maps/place/The+Rams+Head/@53.475266,-2.5810367,17z/'
+               'data=!1s0x487b069e079bb651:0x10f3d3780a2540f0!8m2!3d53.476!4d-2.581')
+        payload = self.case(url=url)
+        for kind in ('ambiguous', 'technical', 'unavailable'):
+            with self.subTest(kind=kind):
+                self.evidence.primary = lambda *_: (_ for _ in ()).throw(MapsHold(f'google-primary-{kind}-test'))
+                expected = 'google-primary-conflict' if kind == 'ambiguous' else f'google-primary-{kind}'
+                self.assertEqual(self.review(mail=True), expected)
+                writes = list(self.api.writes)
+                self.assertEqual(self.review(mail=True), expected)
+                self.assertEqual(self.api.writes, writes)
+                self.assertFalse(self.state()['google_primary']['panels'])
+
+        def conflicting(row, location, entry, registry, cid):
+            return self.rams_panel(row, location, entry, registry, cid,
+                                   address='16 Oak Road, Lowton, WA3 2AB' if cid else ADDRESS['address'])
+
+        self.evidence.primary = conflicting
+        self.assertEqual(self.review(mail=True), 'google-primary-conflict')
+        record = self.state()['google_primary']
+        self.assertEqual({panel['postcode'] for panel in record['panels']}, {'WA3 2AB', 'WA3 2ED'})
+        self.assertEqual(record['current']['postcode'], 'WA3 2EY')
+        self.assertEqual(self.api.issues[self.number]['state'], 'open')
+        self.assertFalse(self.sent or self.published)
+        receipt = run(self.api, payload, self.public)
+        followup = receipt['cases'][0]['followup']
+        self.assertEqual(followup['status'], 'publisher_review')
+        self.assertNotIn('google_primary', followup)
+        receipt.update(v=RECEIPT_VERSION, run_id=21, correlation='offline-receipt', audit=payload['audit'],
+                       browser=payload['browser'], part=payload['part'], payload_sha256=digest(payload))
+        self.assertIs(verify_receipt(receipt, payload, 21, 'offline-receipt'), receipt)
+
+    def test_partial_bench_panel_closes_without_full_readback_or_publication_authority(self):
+        self.case(BENCH)
+        self.evidence.primary = None
+        row = dict(self.work.registry['venues'][BENCH]['listing'], venue_id=BENCH)
+        location = self.work.bundle['locations'][BENCH]
+        panel = NamedPlace('1857753559476672903', 'Bench & Bar',
+                           'Bench & Bar, 93 Christchurch St, Fenton, Stoke-on-Trent ST4',
+                           location['lat'], location['lng'])
+        with patch('bass_maps_panel.observe_primary', return_value=panel) as reader:
+            self.assertEqual(self.review(mail=True), 'closed')
+            reader.assert_called_once()
+            state = self.state()
+            record = state['google_primary']
+            self.assertEqual(record['outcome'], 'google_primary_partial_agreement')
+            self.assertEqual(record['panels'][0]['address'], panel.address)
+            self.assertEqual(record['panels'][0]['outward_postcode'], 'ST4')
+            self.assertIsNone(record['panels'][0]['postcode'])
+            self.assertEqual(state['fields']['maps_link'], 'primary_partial_agrees')
+            self.assertIsNone(state['question'])
+            self.assertFalse(self.sent or self.published or self.visits)
+            with tempfile.TemporaryDirectory() as temporary:
+                scope = {'action': 'maps-point', 'cid': panel.cid}
+                with self.assertRaisesRegex(EvidenceHold, 'outward-postcode-only'):
+                    stage_maps(Path(temporary), self.work.root, row, scope, self.evidence,
+                               {'html_url': self.api.url(self.number) + '#issuecomment-123'},
+                               OWNER['login'], DAY, self.work.registry, location)
+
+    def test_locality_only_cosmetic_street_and_street_expansion_need_no_question(self):
+        for venue, title, address, expected_street in (
+                (BLACK_LION_BUTTERTON, 'Black Lion Inn', 'Black Lion Inn, Butterton, Leek ST13 7SP', ''),
+                (BEACH, 'Beach', 'Victoria Rd, Exmouth EX8 1DR', 'Victoria Rd'),
+                (BELL_FOUNDRY, 'Bell Foundry', '18 Swan Street, Loughborough LE11 5BL', '18 Swan Street')):
+            with self.subTest(venue=venue):
+                self.setUp()
+                self.case(venue)
+                self.evidence.primary = lambda row, location, *_: NamedPlace(
+                    accepted_cid(location), title, address, location['lat'], location['lng'])
+                self.assertEqual(self.review(mail=True), 'closed')
+                self.assertEqual(self.state()['google_primary']['panels'][0]['street'], expected_street)
+                self.assertIsNone(self.state()['question'])
+                self.assertFalse(self.sent or self.published)
+
+    def test_salop_house_number_question_and_exact_single_field_revalidation(self):
+        self.case(BLACK_LION_OSWESTRY)
+        location = self.work.bundle['locations'][self.case_venue]
+        title = 'Black Lion Barn Retreat (Best pub for Sports)'
+        cid = accepted_cid(location)
+
+        def observed(number):
+            return NamedPlace(cid, title, f'{number} Salop Rd, Oswestry SY11 2RJ', location['lat'], location['lng'])
+
+        self.evidence.primary = lambda *_: observed(61)
+        self.assertEqual(self.review(mail=True), 'awaiting-original-owner-reply')
+        question = self.state()['question']
+        self.assertEqual(question['field'], 'postal_directions')
+        self.assertIn('61 Salop Rd', self.sent[0]['body'])
+        self.assertIn('CAMRA', self.sent[0]['body'])
+        self.assertIn('59 Salop Road', self.sent[0]['body'])
+        self.assertEqual(location['directions_address']['street'], '59 Salop Road')
+        self.assertFalse(self.published)
+        self.assertEqual(self.review(mail=True), 'awaiting-original-owner-reply')
+        self.assertEqual(len(self.sent), 1)
+        reply = self.reply('Approve')
+        row = dict(self.work.registry['venues'][self.case_venue]['listing'], venue_id=self.case_venue)
+        with tempfile.TemporaryDirectory() as temporary:
+            draft = Path(temporary) / 'draft'
+            source = Path(temporary) / 'source'
+            for name in (*RELEASE_FILES, *EXTRAS, 'audit/closed-review-decisions.json'):
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                data = (self.work.root / name).read_bytes()
+                path.write_bytes(data if path.suffix == '.pdf' else data.replace(b'\r\n', b'\n'))
+            effect = stage(source, draft, ('maps-audit', self.case_venue, None), None, row,
+                           question['proposal'], self.evidence, reply, OWNER['login'], date.today())
+            self.assertEqual(set(effect), {'directions_address'})
+            self.assertEqual(effect['directions_address']['street'], '61 Salop Rd')
+            self.assertEqual(read_json(draft / 'directory-release.json')['locations'][self.case_venue],
+                             dict(location, **effect))
+            self.evidence.primary = lambda *_: observed(63)
+            with self.assertRaisesRegex(EvidenceHold, 'named-maps-proposal-changed'):
+                stage(source, draft, ('maps-audit', self.case_venue, None), None, row,
+                      question['proposal'], self.evidence, reply, OWNER['login'], date.today())
+        self.assertEqual(self.review(), 'superseded')
+        self.assertEqual(self.state()['question']['proposal']['street'], '63 Salop Rd')
+        self.assertFalse(self.published)
+
+    def test_two_checks_can_finish_an_ambiguous_building_without_confirming_it(self):
+        self.complete_targeted_checks(BLACK_BULL)
+        observation = {'kind': 'building', 'name': '32 Post Street', 'address': '32 Post St, Godmanchester PE29 2AQ',
+                       'cid': '123', 'marker': {'lat': 52.312, 'lng': -0.175}}
+        def interrupted_discovery(*_):
+            error = MapsHold('google-primary-technical-navigation-unavailable')
+            raise MapsHold('google-primary-ambiguous-building-panel', observation=observation) from error
+
+        self.evidence.primary = interrupted_discovery
+        self.assertEqual(self.review(mail=True), 'google-primary-technical')
+        self.assertEqual(self.api.issues[self.number]['state'], 'open')
+        problem = self.state()['google_primary']['problems'][0]
+        self.assertEqual(problem['reason'], 'google-primary-technical-navigation-unavailable')
+        self.assertEqual(problem['observation'], observation)
+        found = context(self.work, self.number)
+        with patch('bass_maps_owner.references', return_value=[
+                (('Food Standards Agency', FSA), 'Black Bull', '32 Post Street', 'PE29 2AB', None)]):
+            self.assertEqual(secondary_disagreements(*found[3:]), [])
+        self.evidence.primary = lambda *_: (_ for _ in ()).throw(
+            MapsHold('google-primary-ambiguous-building-panel', observation=observation))
+        self.assertEqual(self.review(mail=True), 'closed')
+        record = self.state()['google_primary']
+        self.assertEqual(record['outcome'], 'google_primary_inconclusive')
+        self.assertEqual(record['problems'][0]['observation'], observation)
+        self.assertFalse(record['panels'])
+        self.assertEqual(self.state()['fields']['maps_link'], 'evidence_retained')
+        self.assertTrue(any('Non-authoritative Google observation' in comment['body'] for comment in self.api.comments))
+        self.assertEqual(self.review(mail=True), 'ignored')
+        self.assertFalse(self.sent or self.published)
+
+    def test_google_only_link_approval_stages_exact_link_and_rejects_panel_drift(self):
+        self.case(fields={'postal_directions': 'owner_retained', 'maps_point': 'approved_saved_point'})
+        cid = '1221552436467286256'
+        self.evidence.primary = lambda row, location, entry, registry, requested: NamedPlace(
+            cid, row['pub_name'], '248 Slag Lane, Lowton, WA3 2EY', location['lat'], location['lng'],
+            'ChIJabcdefghijklmnop')
+        self.assertEqual(self.review(mail=True), 'awaiting-original-owner-reply')
+        self.assertEqual(self.state()['question']['field'], 'maps_link')
+        self.assertFalse(self.published)
+        self.assertEqual(self.state()['google_primary']['panels'][0]['place_id'], 'ChIJabcdefghijklmnop')
+        self.reply('Approve')
+        baseline, head = self.work.root, self.work.head
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            for name in (*RELEASE_FILES, *EXTRAS, 'audit/closed-review-decisions.json'):
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                data = (baseline / name).read_bytes()
+                path.write_bytes(data if path.suffix == '.pdf' else data.replace(b'\r\n', b'\n'))
+            self.work.root = source
+
+            def publish(target, key, number, payload, tag, case, row, scope, reply, evidence, effect):
+                self.assertEqual(authorize(self.work, payload, evidence)[2], scope)
+                self.assertEqual(effect, {'google_listing': {'maps_url': f'https://www.google.com/maps?cid={cid}'}})
+                self.assertEqual(read_json(target / 'directory-release.json')['locations'][self.rams],
+                                 dict(self.public[1]['locations'][self.rams], **effect))
+                self.assertEqual((target / 'pubs.csv').read_bytes(), (source / 'pubs.csv').read_bytes())
+                self.assertEqual((target / 'latest-bass-directory.pdf').read_bytes(),
+                                 (source / 'latest-bass-directory.pdf').read_bytes())
+                return 'protected-test-receipt'
+
+            self.assertEqual(review(self.work, self.number, self.evidence, publish, date.today()),
+                             'protected-test-receipt')
+            self.evidence.primary = lambda row, location, entry, registry, requested: NamedPlace(
+                cid, row['pub_name'], '249 Slag Lane, Lowton, WA3 2EY', location['lat'], location['lng'],
+                'ChIJabcdefghijklmnop')
+            self.assertEqual(self.review(), 'evidence-retry-due')
+            self.assertFalse(self.published)
+        self.assertEqual(self.work.head, head)
 
     def test_retired_notice_does_not_spend_later_actionable_delivery(self):
         self.case()
@@ -443,7 +678,7 @@ class MapsOwnerTests(unittest.TestCase):
                     path.write_text((root / name).read_text(encoding='utf-8'), encoding='utf-8', newline='\n')
             scope = reply_scope(reply['body'], self.state()['question'])
             effect = stage(source, target, ('maps-audit', self.rams, None), None, row,
-                           scope, object(), reply, OWNER['login'], date.today())
+                           scope, self.evidence, reply, OWNER['login'], date.today())
             old = self.public[1]['locations'][self.rams]
             updated = read_json(target / 'directory-release.json')['locations'][self.rams]
             self.assertEqual(updated, dict(old, **effect))
@@ -469,10 +704,10 @@ class MapsOwnerTests(unittest.TestCase):
         self.api.reads.clear()
         self.assertEqual(self.review(mail=True, notice_only=True), 'notice-accepted')
         question = self.state()['question']
-        self.assertEqual(question['proposal'], {'action': 'maps-directions', 'street': '248 Slag Lane',
-                                                 'postcode': 'WA3 2ED'})
+        self.assertEqual({key: question['proposal'][key] for key in ('action', 'street', 'postcode')},
+                         {'action': 'maps-directions', 'street': '248 Slag Lane', 'postcode': 'WA3 2ED'})
         self.assertEqual(question['street'], '248 Slag Lane')
-        self.assertIn('https://camra.org.uk/pubs/170979', self.sent[0]['body'])
+        self.assertIn('https://www.google.com/maps?cid=1221552436467286255', self.sent[0]['body'])
         self.assertIn('WA3 2EY', self.sent[0]['body'])
         self.assertIn('Show 248 Slag Lane, WA3 2ED', self.sent[0]['body'])
         self.assertEqual(issue['body'], body)
@@ -569,16 +804,17 @@ class MapsOwnerTests(unittest.TestCase):
                        evidence=old['id'], intent={'action': 'maps-directions'})
         self.assertIsNotNone(authorize(self.work, payload, self.evidence))
 
-        self.evidence.maps_address = lambda *args: (_ for _ in ()).throw(EvidenceHold('provider-unavailable'))
+        self.evidence.primary = lambda *args: (_ for _ in ()).throw(MapsHold('google-primary-technical-browser'))
         self.assertIsNone(authorize(self.work, payload, self.evidence))
         self.assertEqual(self.review(mail=True), 'evidence-check-unavailable')
         self.assertEqual(self.state()['question'], old)
 
-        self.evidence.maps_address = lambda *args: dict(ADDRESS, street='17 Oak Road', postcode='WA3 2AB')
+        self.evidence.primary = lambda *args: self.rams_panel(*args, address='17 Oak Road, Lowton, WA3 2AB')
         self.assertEqual(self.review(mail=True), 'superseded')
         question = self.state()['question']
         self.assertNotEqual(old['id'], question['id'])
-        self.assertEqual(question['proposal'], {'action': 'maps-directions', 'street': '17 Oak Road', 'postcode': 'WA3 2AB'})
+        self.assertEqual({key: question['proposal'][key] for key in ('action', 'street', 'postcode')},
+                         {'action': 'maps-directions', 'street': '17 Oak Road', 'postcode': 'WA3 2AB'})
         self.assertIsNone(authorize(self.work, dict(payload, evidence=question['id']), self.evidence))
         self.assertEqual(self.review(mail=True), 'awaiting-original-owner-reply')
         self.assertEqual(len(self.sent), 1)
@@ -680,6 +916,11 @@ class MapsOwnerTests(unittest.TestCase):
                 self.assertEqual(notice.call_args.args[1], 56)
                 self.assertIsNone(notice.call_args.args[3])
                 self.assertEqual(notice.call_args.kwargs, {'allow_mail': True, 'notice_only': True})
+                for outcome, code in (('closed-reassessed', 0), ('already-reassessed', 0),
+                                      ('existing-disposition-or-reply-held', 1), ('reassessment-held', 1),
+                                      ('google-primary-technical', 1), ('google-primary-conflict', 1)):
+                    notice.return_value = outcome
+                    self.assertEqual(main(env), code)
 
             with patch('sys.argv', ['venue_owner_workflow.py', 'maps-reconcile']), \
                     patch('venue_owner_workflow.BassGitHub'), \
@@ -720,6 +961,7 @@ class MapsOwnerTests(unittest.TestCase):
             numbers = [call.args[1] for call in review_batch.call_args_list]
             self.assertEqual(len(set(numbers)), 2 * MAX_CASES)
             self.assertTrue(all(not call.kwargs['allow_mail'] for call in review_batch.call_args_list))
+            self.assertTrue(all(call.kwargs['scheduled'] for call in review_batch.call_args_list))
 
     def test_material_comparison_reopens_only_the_automatically_closed_issue(self):
         payload = self.case(initial='closed')

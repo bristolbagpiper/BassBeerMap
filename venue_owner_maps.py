@@ -27,6 +27,10 @@ BLOCKED = re.compile(r'before you continue to google|review your privacy options
 class MapsHold(ValueError):
     """The provider did not supply a usable named listing or visitor readback."""
 
+    def __init__(self, reason, *, observation=None):
+        super().__init__(reason)
+        self.observation = {} if observation is None else observation
+
 
 def publishable_maps_point(root, row, point):
     overrides = read_json(root / 'venue-coordinate-overrides.json')['venues']
@@ -338,7 +342,6 @@ def verify_directions(row, location, approval, site, *, browser=anonymous_browse
 def verify_visitor(row, point, approval, site, *, browser=anonymous_browser):
     href = approval['google_link']['maps_url']
     marker = approval.get('google_point', point)
-    name = approval.get('google_title') if 'google_point' in approval else row['pub_name']
     code = approval.get('google_postcode', row['postcode'])
     expected = NamedPlace(listing_cid(href), approval['google_title'], approval['google_address'],
                           marker['lat'], marker['lng'], approval.get('google_place_id', ''))
@@ -347,6 +350,11 @@ def verify_visitor(row, point, approval, site, *, browser=anonymous_browser):
             destination = visitor_popup(driver, row['venue_id'], point['postcode_location'], href, site, precision='postcode')
         else:
             destination = visitor_popup(driver, row['venue_id'], point, href, site)
-        actual = open_panel(driver, destination, dict(row, pub_name=name), expected.address, code)
+        if 'google_point' in approval:
+            from bass_maps_panel import read_published_panel
+
+            actual = read_published_panel(driver, destination, expected, code)
+        else:
+            actual = open_panel(driver, destination, row, expected.address, code)
         if actual != expected:
             raise MapsHold('public-venue-google-panel-changed')

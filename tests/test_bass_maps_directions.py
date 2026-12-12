@@ -22,7 +22,7 @@ from ingest_directory import stage_import
 from tests.test_bass_maps_cases import MemoryIssues, public_at
 from venue_owner_candidate import EXTRAS, RELEASE_FILES, stage
 from venue_owner_evidence import Evidence, EvidenceHold, FSA_API, StaleEvidence, check_directions_freshness
-from venue_owner_maps import MapsHold, panel_address
+from venue_owner_maps import MapsHold, NamedPlace, panel_address
 from venue_owner_workflow import Workflow
 from venue_review_cases import BOT
 
@@ -207,16 +207,24 @@ class DirectionsPolicyTests(unittest.TestCase):
         self.assertEqual(recover(), 'directions-already-verified')
         self.assertEqual(writes, self.api.writes)
 
-        with patch.object(Evidence, 'maps_address', side_effect=EvidenceHold('offline')):
+        with patch.object(Evidence, 'maps_primary', side_effect=MapsHold('google-primary-technical-offline')):
             result = review(published, 55, Evidence(), lambda *_: self.fail('Unexpected publication'), self.day)
-        self.assertEqual(result, 'closed')
+        self.assertEqual(result, 'google-primary-technical')
         state = read_journal(self.issue, self.api.comments, policy.VENUE)
         self.assertIsNone(state['question'])
-        self.assertEqual(state['fields']['maps_link'], 'evidence_retained')
         self.assertEqual(state['fields']['postal_directions'], 'directions_readback')
         self.assertEqual(state['directions_policy_readback'], after['directions_policy_readback'])
-        self.assertTrue(all(method == 'POST' and route == '/55/comments' for method, route in self.api.writes[:-1]))
-        self.assertEqual(self.api.writes[-1], ('PATCH', '/55'))
+        location = published.bundle['locations'][policy.VENUE]
+        panel = NamedPlace('123456789', policy.NAME, '132-134 Bridge Road, NR33 9JT',
+                           location['lat'], location['lng'])
+        result = review(published, 55, Evidence(primary=lambda *_: panel),
+                        lambda *_: self.fail('Unexpected publication'), self.day)
+        self.assertEqual(result, 'awaiting-original-owner-reply')
+        state = read_journal(self.issue, self.api.comments, policy.VENUE)
+        self.assertEqual(state['question']['field'], 'maps_link')
+        self.assertEqual(state['fields']['postal_directions'], 'directions_readback')
+        self.assertEqual(state['directions_policy_readback'], after['directions_policy_readback'])
+        self.assertTrue(all(method == 'POST' and route == '/55/comments' for method, route in self.api.writes))
 
     def test_contact_fallback_is_only_for_stale_homepage(self):
         scenarios = (

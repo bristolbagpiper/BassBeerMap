@@ -444,8 +444,8 @@ def main(env=os.environ):
 
         result = review(workflow, int(number), Evidence(), None, today(), allow_mail=True, notice_only=True)
         print(json.dumps({'maps_issue': int(number), 'result': result}))
-        return int(result not in ('notice-accepted', 'notice-already-accepted', 'existing-disposition-or-reply-held',
-                                  'no-owner-decision-needed', 'closed', 'evidence-check-scheduled'))
+        return int(result not in ('notice-accepted', 'notice-already-accepted', 'no-owner-decision-needed',
+                                  'closed', 'closed-reassessed', 'already-reassessed'))
     if args.mode == 'consume':
         actor = env.get('BASS_HERMES_ACTOR_ID', '')
         raw = inputs.get('owner_decision') or ''
@@ -484,7 +484,7 @@ def main(env=os.environ):
                 try:
                     results[number] = review(workflow, number, Evidence(),
                         lambda *args: production_publish(workflow, env, *args), day,
-                        allow_mail=env.get('BASS_MAPS_OWNER_EMAIL') == '1')
+                        allow_mail=env.get('BASS_MAPS_OWNER_EMAIL') == '1', scheduled=True)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                     results[number] = f'retry-needed:{type(error).__name__}'
                 if api.head() != workflow.head or git('rev-parse', 'HEAD') != workflow.head:

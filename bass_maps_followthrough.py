@@ -362,4 +362,32 @@ def journal_comment(state):
                           'The Pages retry budget is exhausted.')
         else:
             report.append(f"Public readback is pending. The next check is due {readback['retry_on']} UTC.")
-    return '\n\n'.join(report) + f'\n\n<!-- bass-maps-followup:v1:{token} -->'
+    status = state['status']
+    if status == 'scheduled':
+        due = parse_utc(state['due'])
+        summary = f'No owner action yet. The next Maps check is eligible from {due:%d %b %Y at %H:%M} UTC.'
+    elif status == 'owner_question':
+        summary = 'See the top of this issue for any current owner decision.'
+        if state.get('readback_failure'):
+            summary = f'Publication verification is pending. {summary}'
+        elif state.get('evidence_failure'):
+            summary = f'Independent evidence is still needed. {summary}'
+        elif state.get('google_revalidation'):
+            summary = f'The earlier question is on hold for a fresh Maps check. {summary}'
+    elif status == 'complete':
+        summary = {
+            'google_primary_inconclusive': 'Evidence review complete. The checks found no supported correction.',
+            'google_primary_partial_agreement': 'Evidence review complete. The partial match supports keeping the visitor details.',
+        }.get(outcome, 'Evidence review complete for the recorded fields.')
+    else:
+        summary = {
+            'assessment': 'Maps evidence is under assessment.',
+            'exhausted': 'Targeted Maps checks have ended. Publisher review remains open.',
+            'owner_reply_preserved': 'The existing owner reply remains on record.',
+            'postal_evidence_held': 'Directions evidence is awaiting publisher review.',
+            'publisher_review': 'Publisher review remains open.',
+            'retained_readback': 'Owner decision recorded. The published field still needs verification.',
+        }.get(status, 'Maps audit updated.')
+    details = '\n\n'.join(report)
+    return (f'{summary}\n\n<details>\n<summary>Evidence and check history</summary>\n\n'
+            f'{details}\n\n</details>\n\n<!-- bass-maps-followup:v1:{token} -->')

@@ -1,0 +1,77 @@
+name: Venue issue inbox
+
+on:
+  workflow_run:
+    workflows: ['Bass Maps audit cases', 'Trading notice review', 'Apply reviewed location', 'Update CSV From PDF']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preview the changes or apply them
+        type: choice
+        options: [preview, apply]
+        default: preview
+      issue_number:
+        description: One case number, or leave blank for all cases
+        type: string
+      expected_inventory_digest:
+        description: Optional SHA-256 from a preview with the same scope
+        type: string
+
+permissions: {}
+
+jobs:
+  preview:
+    if: >-
+      github.repository == 'bristolbagpiper/BassBeerMap' &&
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'preview'
+    permissions:
+      contents: read
+      issues: read
+    concurrency:
+      group: directory-data
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Preview venue issue changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B venue_inbox.py --github-actions
+
+  reconcile:
+    if: >-
+      github.repository == 'bristolbagpiper/BassBeerMap' &&
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.mode == 'apply') ||
+       (github.event_name == 'workflow_run' && github.event.action == 'completed' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.id == github.event.repository.id &&
+        contains(fromJSON('["success","failure","timed_out"]'), github.event.workflow_run.conclusion) &&
+        (github.event.workflow_run.event != 'issue_comment' || github.event.workflow_run.actor.id == 85064083) &&
+        (github.event.workflow_run.name != 'Bass Maps audit cases' || github.event.workflow_run.actor.id == 366681427)))
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: directory-data
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Reconcile venue issue presentation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B venue_inbox.py --github-actions

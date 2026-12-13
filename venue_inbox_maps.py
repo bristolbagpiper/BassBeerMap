@@ -1,0 +1,437 @@
+"""Read-only presentation for anchored, named-listing Maps issues."""
+
+import base64
+from datetime import date
+from html import unescape
+import re
+
+from bass_maps_assessment import same_street, visitor_approval
+from bass_maps_case_evidence import RELEASE_LINK, link, literal, linked_sources, plain, references, source
+from bass_maps_case_intake import EVIDENCE, MARKER, PRESENTATION, RECORD, case_identity, issue_comment, issue_number
+from bass_maps_cases import HEX, MAX_RECHECKS, REPO, SHA, UUID, parse_utc, signatures
+from bass_maps_followthrough import JOURNAL, SETTLED, accepted_cid, actual_check, journal_states
+from bass_maps_owner import (CLOSED_REASSESSMENT, ELIGIBLE, changes_field, closed_reassessment_token,
+                             comment_order, question_current, question_introduction, question_scope, reply_scope)
+from venue_owner_intent import RECEIPT, bot, digest, google_cid, latest_owner, original, receipt_key, words
+from venue_owner_maps import MapsHold, NamedPlace, cid_url
+
+
+HISTORY = '\n\n<details>\n<summary>Earlier audit evidence</summary>\n\n'
+ENVELOPE = '<!-- bass-maps-inbox:v1:'
+CLOSING = '\n\n</details>\n\n' + ENVELOPE
+TRAILER = re.compile(
+    rf'\n\n<!-- bass-maps-audit-browser:{UUID} release:{HEX} -->'
+    rf'\n\n{EVIDENCE.pattern[1:-1]}(?:\n{PRESENTATION.pattern[1:-1]})?\n{MARKER.pattern[1:-1]}\Z'
+)
+MARKDOWN_LINK = re.compile(r'(?<!!)\[[^\[\]<>\r\n]+\]\(<([^<>\s]+)>\)')
+UNSAFE_MARKDOWN = re.compile(r'[\[\]<>@\\\r]|\w+://|www\.|[\x00-\x08\x0b\x0c\x0e-\x1f]|\x60{3}|~{3}', re.I)
+AUDIT_END = ('The owner decision will appear below on this issue when a specific change or retention '
+             'is ready for review.')
+FIELDS = {'postal_directions': 'directions address', 'maps_link': 'Maps link', 'maps_point': 'saved pin'}
+HOUSE_NUMBER = re.compile(r'^\d+[A-Za-z]?(?:\s*[-–]\s*\d+[A-Za-z]?)?(?=\s|$)')
+
+
+def safe_markdown(value):
+    """Preserve the audit renderer's markup and allow only its evidence destinations."""
+    for match in MARKDOWN_LINK.finditer(value):
+        url = unescape(match[1])
+        safe_source = source(url)
+        if not ((safe_source and safe_source[1] == url) or url == RELEASE_LINK
+                or re.fullmatch(rf'https://github\.com/{re.escape(REPO)}/blob/{SHA}/venue-registry\.json', url)
+                or re.fullmatch(r'https://www\.google\.com/maps/search/\?api=1&query=[\w%+.-]+', url, re.ASCII)):
+            return False
+    return not UNSAFE_MARKDOWN.search(MARKDOWN_LINK.sub('', value))
+
+
+def unpack(issue):
+    body = issue['body']
+    trailer = TRAILER.search(body)
+    if not trailer:
+        raise ValueError('missing Maps issue trailer')
+    history, suffix = body[:trailer.start()], trailer[0]
+    title = issue['title']
+    if ENVELOPE in history:
+        opening, separator, folded = history.partition(HISTORY)
+        evidence, ending, token = folded.partition(CLOSING)
+        match = re.fullmatch(rf'([A-Za-z0-9_-]{{1,1200}}):({HEX}) -->', token)
+        if not separator or not ending or not match or not safe_markdown(opening):
+            raise ValueError('invalid Maps presentation')
+        original_title = base64.urlsafe_b64decode(match[1] + '=' * (-len(match[1]) % 4)).decode()
+        binding = [issue['number'], issue['id'], title, opening, original_title, evidence + suffix]
+        if match[1] != title_token(original_title) or digest(binding) != match[2]:
+            raise ValueError('Maps presentation changed')
+        title, history = original_title, evidence
+    if (not title or len(title) > 256 or not history.endswith('\n\n' + AUDIT_END)
+            or not safe_markdown(history)):
+        raise ValueError('unsafe Maps audit history')
+    return title, history, suffix
+
+
+def original_issue(issue):
+    """Recover the exact title/body for the existing historical fingerprint check."""
+    if ENVELOPE not in (issue.get('body') or ''):
+        return issue
+    title, history, suffix = unpack(issue)
+    return dict(issue, title=title, body=history + suffix)
+
+
+def title_token(title):
+    return base64.urlsafe_b64encode(title.encode()).decode('ascii').rstrip('=')
+
+
+def validate_archive(issue, comments, states, title, history):
+    expected = CLOSED_REASSESSMENT.get(issue['number'])
+    if expected is None:
+        return True
+    assessment = next((state['google_reassessment'] for state in states if state.get('google_reassessment')), {})
+    first_five = sorted(comments, key=comment_order)[:5]
+    saved = dict(issue, title=title, body=history, closed_at=assessment.get('closed_at'))
+    return (assessment.get('original') == expected and len(first_five) == 5
+            and all(bot(comment.get('user')) and comment['created_at'] == comment['updated_at']
+                    for comment in first_five)
+            and closed_reassessment_token(saved, first_five) == expected)
+
+
+def current_setting(field, location, row):
+    if field == 'postal_directions':
+        address = location.get('directions_address') or {}
+        if address:
+            return literal(f"{address['street']}, {address['postcode']}")
+        return literal(f"{row['place_name']}, {row['postcode']}") + ' (no directions street)'
+    if field == 'maps_point':
+        return literal(f"{location['lat']}, {location['lng']}")
+    listing = location.get('google_listing') or {}
+    return (linked_sources([listing.get('maps_url')]) or
+            (f"Google Place ID {literal(listing['place_id'])}" if listing.get('place_id') else 'Google Maps search'))
+
+
+def postal_change(proposal, row, location, entry):
+    published = location.get('directions_address') or {}
+    current = published.get('street', '')
+    street, code = proposal['street'], proposal['postcode']
+    before, after = HOUSE_NUMBER.match(current), HOUSE_NUMBER.match(street)
+    same_code = code == published.get('postcode', row['postcode'])
+    cid = proposal.get('cid')
+    google = link('Google', cid_url(cid)) if google_cid(cid) and proposal.get('named_place') else None
+    if before and after and before[0] != after[0]:
+        title = f"change {plain(before[0], 15)} to {plain(street, 55)}?"
+        if words(current[before.end():]) == words(street[after.end():]):
+            if not same_code:
+                return title, f"{google or 'The checked address'} shows a different house number and postcode."
+            reason = f"{google or 'The checked address'} shows {literal(after[0])}."
+            for (provider, url), _, ref_street, ref_code, _ in references(entry, row):
+                if (provider == 'CAMRA' and ref_code == code and same_street(ref_street, current)
+                        and (recorded := HOUSE_NUMBER.match(ref_street)) and recorded[0] == before[0]):
+                    reason += f" {link('CAMRA', url)} shows {literal(before[0])}."
+                    break
+            return title, reason
+    else:
+        target = code if current == street else street
+        title = f"change directions to {plain(target, 55)}?"
+    source_name = google or 'The checked address'
+    if not current:
+        reason = ('supplies a street address.' if same_code else 'supplies a street and a different postcode.')
+    elif same_street(current, street):
+        reason = 'shows a different postcode.' if not same_code else 'supplies the proposed address.'
+    else:
+        reason = 'shows a different street.' if same_code else 'shows a different street and postcode.'
+    return title, f'{source_name} {reason}'
+
+
+def checked_listing(state, cid, expected):
+    if not google_cid(cid) or not re.fullmatch(HEX, expected or ''):
+        raise ValueError('invalid checked Maps listing')
+    panels = [panel for panel in (state.get('google_primary') or {}).get('panels', []) if panel.get('cid') == cid]
+    if not panels:
+        return f'Maps CID {cid}', None
+    panel, = panels
+    place = NamedPlace(cid, panel['name'], panel['address'], panel['marker']['lat'], panel['marker']['lng'],
+                       panel['place_id'])
+    try:
+        if digest(visitor_approval(place)) == expected:
+            return place.title, place.point
+    except MapsHold:
+        pass
+    raise ValueError('Maps panel differs from the checked proposal')
+
+
+def action_view(found, question, *, retry=False):
+    _, state, _, row, location, entry = found
+    field, proposal = question['field'], question['proposal']
+    action = proposal['action']
+    current = current_setting(field, location, row)
+    choices = ['approve', 'keep existing']
+    alternative = ''
+    if action == 'choose-maps-link':
+        listings = {cid: checked_listing(state, cid, binding)[0] for cid, binding in proposal['choices'].items()}
+        if not listings:
+            raise ValueError('invalid Maps choices')
+        proposed = ' or '.join(link(literal(name, 65), cid_url(cid)) for cid, name in listings.items())
+        choices = [*listings, 'keep existing']
+        title = 'which Maps listing should we use?'
+        reason = 'Multiple listings match the checked address.'
+    elif field == 'postal_directions':
+        proposed = literal(f"{proposal['street']}, {proposal['postcode']}")
+        title, reason = postal_change(proposal, row, location, entry)
+        alternative = ', or give the correct address'
+    else:
+        cid = proposal['cid']
+        name, point = checked_listing(state, cid, proposal['named_place'])
+        url = cid_url(cid)
+        name_link = link(literal(name, 100), url)
+        if field == 'maps_link':
+            proposed = name_link
+            title = 'use the named Maps link?'
+            reason = ('Opens the checked business directly instead of a search.' if current == 'Google Maps search'
+                      else 'Opens the checked business at a different Maps link.')
+            alternative = ', or give the correct link'
+        else:
+            proposed = link(literal(f"{point['lat']}, {point['lng']}"), url) if point else f'Marker for {name_link}'
+            title = 'move the saved pin to the Maps marker?'
+            reason = 'The checked marker differs from the saved pin.'
+    if any(not reply_scope(choice, question, location=location) for choice in choices):
+        raise ValueError('invalid Maps reply option')
+    choices = ' or '.join(f'`{choice}`' for choice in choices)
+    lead = 'Post a new comment: ' if retry else ''
+    return 'Action required', title, [f'**Current:** {current}', f'**Proposed:** {proposed}', f'**Why:** {reason}',
+                                      f'**Reply:** {lead}{choices}{alternative}.']
+
+
+def status_view(label, title, next_step, reason):
+    return label, title, [f'**Next.** {next_step} No reply needed.', f'**Why.** {reason}']
+
+
+def investigating(title, next_step, reason):
+    return 'Investigating', title, [f'**No reply needed.** {next_step}', reason]
+
+
+def blocked(title, next_step, reason):
+    return status_view('Blocked', title, next_step, reason)
+
+
+def retry_day(record):
+    return f"on or after {date.fromisoformat(record['retry_on']).isoformat()} UTC"
+
+
+def receipt_stages(issue, comments, reply):
+    key = receipt_key(issue, reply)
+    seen = {}
+    for comment in comments:
+        if bot(comment.get('user')):
+            for stage, binding, extra in RECEIPT.findall(comment['body']):
+                if binding == key and stage in ('staged', 'pages', 'public', 'ack'):
+                    if stage in seen or not comment['body'].endswith(
+                            f'<!-- bass-owner-decision:v1:{stage}:{key}{":" + extra if extra else ""} -->'):
+                        raise ValueError('ambiguous Maps receipt')
+                    if stage in ('staged', 'public') and not re.fullmatch(SHA, extra):
+                        raise ValueError('invalid Maps publication receipt')
+                    if stage == 'ack' and not re.fullmatch(HEX, extra):
+                        raise ValueError('invalid Maps clarification receipt')
+                    seen[stage] = extra
+    return key, seen
+
+
+def released_effect(field, entry, location, reply_url):
+    if field == 'postal_directions':
+        postal, current = entry.get('reviewed_postal_address') or {}, location.get('directions_address') or {}
+        return (postal.get('scope') == 'maps-directions' and postal.get('review_url') == reply_url
+                and current.get('owner_reviewed') and
+                all(postal.get(k) == current.get(k) for k in ('street', 'postcode')))
+    approval_key = 'maps_link_approvals' if field == 'maps_link' else 'maps_point_approvals'
+    return any(item.get('review_url') == reply_url and item.get('google_link') == location.get('google_listing')
+               and (field == 'maps_link' or item['google_point'] == {k: location[k] for k in ('lat', 'lng')})
+               for item in entry.get(approval_key, []))
+
+
+def question_view(found, states, question, reply, revalidation):
+    issue, state, comments, _, location, entry = found
+    field, proposal = question['field'], question.get('proposal') or {}
+    if proposal.get('action') == 'retain' or not proposal or field not in FIELDS or state['fields'][field] in SETTLED:
+        raise ValueError('not a current scoped Maps question')
+    introduction = question_introduction(comments, question)
+    if not introduction:
+        raise ValueError('missing original Maps question')
+    initial = journal_states(issue, [c for c in comments if comment_order(c) <= comment_order(introduction)],
+                             state['venue'])[-1]
+    if (initial not in states or initial.get('question') != question or question['id'] !=
+            digest([issue['id'], initial['revision'], field, question['scope'], proposal, question['text']])):
+        raise ValueError('invalid original Maps question')
+    if proposal['action'] not in ({'maps-link', 'choose-maps-link'} if field == 'maps_link' else
+                                  {'maps-directions' if field == 'postal_directions' else 'maps-point'}):
+        raise ValueError('cross-field Maps question')
+    title = f'checking the {FIELDS[field]}'
+    if field == 'postal_directions' and (location.get('directions_address') or {}).get('policy_verified'):
+        return investigating(title, 'The publisher will review the question against the checked directions policy.',
+                             'The current release already has policy-verified directions.')
+    if revalidation:
+        return blocked(title, 'The publisher must recheck the Google evidence.',
+                       'The latest revalidation could not confirm the proposed change.')
+    fresh = question_current(found, question)
+    if reply and comment_order(reply) > comment_order(introduction):
+        if not original(reply):
+            if fresh:
+                return action_view(found, question, retry=True)
+        else:
+            key, seen = receipt_stages(issue, comments, reply)
+            scope = reply_scope(reply['body'], question, location=location)
+            if failure := state.get('evidence_failure'):
+                if failure['owner'] == key and fresh:
+                    step = (f"The publisher retries the evidence check {retry_day(failure)}."
+                            if failure['attempts'] < 3 else
+                            'The evidence retry limit was reached. The publisher needs fresh evidence.')
+                    return blocked(title, step, 'The publisher could not verify the change in the owner reply.')
+            effect = released_effect(field, entry, location, reply['html_url'])
+            if 'public' in seen and 'staged' in seen:
+                if effect:
+                    return investigating(f'finishing the {FIELDS[field]} review', 'The publisher will finish the issue.',
+                                         'The change has been verified in the public release.')
+                return blocked(title, 'The publisher needs to check the release against the recorded readback.',
+                               'The current directory no longer shows the verified effect of this reply.')
+            if 'staged' in seen and scope and scope['action'] != 'retain' and (effect or (fresh and changes_field(scope, location))):
+                failure = state.get('readback_failure') or {}
+                if failure.get('owner') == key and failure['field'] == field:
+                    if failure['attempts'] >= 3:
+                        return blocked(title, 'The publisher will check the published change again.',
+                                       'The approved change reached its public verification retry limit.')
+                    step = f"The publisher retries public verification {retry_day(failure)}."
+                else:
+                    step = ('The publisher will verify the public change.' if effect
+                            else 'The publisher will validate and publish the approved change.')
+                return status_view('Approved', f'verify the approved {FIELDS[field]}', step,
+                                   'The publisher has recorded a candidate for this reply.')
+            if fresh:
+                if not scope and seen.get('ack') == question['id']:
+                    return action_view(found, question, retry=True)
+                return investigating(title, 'The publisher will check the owner reply.',
+                                     'An owner reply is on the issue and processing is pending.')
+    if not fresh:
+        return investigating(title, 'The publisher will reassess the question against the current release.',
+                             'The earlier question no longer matches the published details.')
+    return action_view(found, question)
+
+
+def scheduled_view(state, evidence, location, entry):
+    due = parse_utc(state['due'])
+    step = f"Automated recheck eligible from {due:%d %b %Y, %H:%M} UTC."
+    result = state.get('result')
+    if result and not actual_check(result):
+        return blocked('retry the Maps check', step, 'The last browser check returned no usable evidence.')
+    fields = state['fields']
+    audit = evidence.partition('\n\n### Google Maps audit\n\n')[2].partition('\n\n')[0]
+    labels = set(re.findall(r'URL label “(.*?)”\. This label comes from the URL\.', audit))
+    if fields['maps_name'] == 'recorded_name_comparison':
+        published = (location.get('google_listing') or {}).get('maps_url')
+        saved = entry.get('google_listing') or {}
+        if len(labels) == 1 and published and published == saved.get('maps_url'):
+            observed = literal(unescape(next(iter(labels))), 80)
+            name = literal(saved.get('matched_name') or saved.get('pub_name'), 80)
+            name_type = 'Saved Maps name' if saved.get('matched_name') else 'Directory name'
+            reason = f"{name_type}: {name}. Audit URL label: {observed}." if name else f"Audit URL label: {observed}."
+        else:
+            reason = 'The audit candidate matches the saved listing ID.'
+        return investigating('checking the Maps link', step, reason)
+    if fields['maps_point'] == 'check_marker_disagreement':
+        return investigating('checking the Maps marker', step,
+                             'The audit recorded a possible marker discrepancy.')
+    if len(labels) == 1:
+        reason = f"Audit URL label: {literal(unescape(next(iter(labels))), 80)}. Business address unverified."
+    elif labels:
+        reason = 'The audit found candidate links without a verified business address.'
+    else:
+        reason = 'The audit found no unique business match.'
+    return investigating('checking the Maps listing', step, reason)
+
+
+def view(found, states, evidence):
+    issue, state, comments, _, location, entry = found
+    status = state['status']
+    reply = latest_owner(issue, comments)
+    primary = state.get('google_primary') or {}
+    outcome = primary.get('outcome')
+    revalidation = state.get('google_revalidation')
+    if status == 'complete':
+        if not all(value in SETTLED for value in state['fields'].values()):
+            return investigating('checking remaining Maps details', 'The publisher will review the remaining fields.',
+                                 'The case still has unresolved checks.')
+        return investigating('finishing the Maps review', 'The publisher will finish the issue.',
+                             'The recorded evidence review is complete.')
+    if status == 'retained_readback':
+        pending = state['retained_readback']
+        field, decision = pending['field'], state['last_owner_disposition']
+        if (not original(reply) or decision['action'] != 'retained' or decision['field'] != field
+                or receipt_key(issue, reply) != decision['owner']
+                or pending['scope'] != question_scope(state, location, field)
+                or not released_effect(field, entry, location, pending['publication_reply_url'])):
+            return investigating('checking the retained setting', 'The publisher will review the retained setting.',
+                                 'The recorded readback needs to be checked against the current release and reply.')
+        return status_view('Approved', f'verify the retained {FIELDS[field]}',
+                           f'The publisher checks the live setting {retry_day(pending)}.',
+                           'The owner chose to retain the published setting and readback is pending.')
+    if status == 'owner_question':
+        return question_view(found, states, state['question'], reply, revalidation)
+    if state.get('question'):
+        raise ValueError('Maps question outside the active question status')
+    if status == 'scheduled':
+        return scheduled_view(state, evidence, location, entry)
+    reason = literal(primary['reasons'][-1], 320) if primary.get('reasons') else ''
+    if outcome == 'google_primary_conflict':
+        return blocked('resolve conflicting Maps evidence', 'The publisher needs new evidence to reassess.',
+                       reason or 'The recorded evidence conflicts with the published visitor details.')
+    if outcome == 'google_primary_technical':
+        return blocked('retry the Maps assessment', 'The publisher can retry on its next scheduled review.',
+                       reason or 'A technical failure interrupted the latest assessment.')
+    if status == 'owner_reply_preserved':
+        return blocked('review the existing owner reply', 'The publisher needs to review the original reply.',
+                       'The reply is outside the automated Maps route.')
+    if outcome == 'google_primary_ambiguous' and state['visits'] >= MAX_RECHECKS:
+        return investigating('checking the Maps identity', 'The publisher can reassess when new evidence is recorded.',
+                             reason or 'The completed checks did not establish a unique business.')
+    return investigating('assessing the Maps evidence', 'The publisher will check the evidence on its next scheduled review.',
+                         reason or 'The current evidence still needs a publisher assessment.')
+
+
+def present(issue, comments, bundle, registry):
+    """Render the first screen from the latest authenticated record, or defer the case."""
+    try:
+        number = issue_number(issue)
+        if (not number or issue['state'] != 'open' or issue.get('locked') or not bot(issue.get('user'))
+                or not isinstance(comments, list) or issue.get('comments', len(comments)) != len(comments)
+                or any(issue_comment(comment) != number or not isinstance(comment['body'], str)
+                       for comment in comments) or len({comment['id'] for comment in comments}) != len(comments)):
+            return None
+        keys, valid, anchored, body_evidence = case_identity(issue, comments)
+        if not valid or len(keys) != 1:
+            return None
+        (venue, kind), = keys
+        if (kind != 'named-listing' or MARKER.findall(issue['body']) != [(venue, kind)]
+                or len(body_evidence) != 1 or not body_evidence <= anchored
+                or any(bot(comment.get('user')) and comment['created_at'] != comment['updated_at']
+                       and any(marker.search(comment['body']) for marker in (EVIDENCE, RECORD, JOURNAL))
+                       for comment in comments)):
+            return None
+        title, evidence, suffix = unpack(issue)
+        states = journal_states(issue, comments, venue)
+        if not states or not validate_archive(issue, comments, states, title, evidence + suffix):
+            return None
+        state = states[-1]
+        entry, location = registry['venues'][venue], bundle['locations'][venue]
+        row = dict(entry['listing'], venue_id=venue)
+        # Interrupted legacy reconciliations still bind the issue's exact current bytes.
+        if (state.get('reconciled_notice') or [item for item in bundle['rows'] if item['venue_id'] == venue] != [row]
+                or state['status'] not in ELIGIBLE | {'complete'}
+                or (not state.get('question') and state['binding'] != signatures(row, location)['binding_signature'])):
+            return None
+        name = plain(row['pub_name'], 65)
+        town = re.sub(r'\s*:\s*', ' – ', plain(row['place_name'], 55))
+        if not name or not town:
+            return None
+        label, topic, lines = view((issue, state, comments, row, location, entry), states, evidence)
+        new_title = f'{name}, {town}: {topic}'
+        opening = '\n\n'.join(lines)
+        if not safe_markdown(opening):
+            return None
+        seal = digest([number, issue['id'], new_title, opening, title, evidence + suffix])
+        body = f'{opening}{HISTORY}{evidence}{CLOSING}{title_token(title)}:{seal} -->{suffix}'
+        return {'label': label, 'title': new_title, 'body': body}
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError):
+        return None

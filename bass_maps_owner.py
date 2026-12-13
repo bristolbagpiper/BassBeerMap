@@ -1156,9 +1156,13 @@ def reassessment_context(workflow, number):
             return found
         records = journal_states(issue, comments, venue)[original_state['revision']:]
         first = next((record for record in records if record.get('google_reassessment')), None)
-        if (not first or first['google_reassessment'].get('original') != expected or
-                closed_reassessment_token(dict(issue, closed_at=first['google_reassessment'].get('closed_at')),
-                                          baseline) != expected):
+        if not first or first['google_reassessment'].get('original') != expected:
+            return None
+        # The rendered inbox keeps the original title and body for this same fingerprint.
+        from venue_inbox_maps import original_issue
+
+        original_case = dict(original_issue(issue), closed_at=first['google_reassessment'].get('closed_at'))
+        if closed_reassessment_token(original_case, baseline) != expected:
             return None
         if not any(record.get('google_reassessment') == first['google_reassessment']
                    and (record.get('question') or (record.get('google_primary') or {}).get('outcome') == 'google_primary_conflict')

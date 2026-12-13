@@ -193565,6 +193565,14 @@
         "date": "2026-11-27",
         "outcome": "identity_conflict"
       },
+      "google_listing": {
+        "checked_at": "2026-12-13",
+        "maps_url": "https://www.google.com/maps?cid=12962205427021070805",
+        "matched_name": "Black Boy Inn Hotel Caernarfon",
+        "place_name": "Caernarfon",
+        "postcode": "LL55 1RW",
+        "pub_name": "Black Boy"
+      },
       "independent_location_check": {
         "actionable": false,
         "checked_at": "2026-11-26",
@@ -193730,6 +193738,26 @@
             "https://cadwpublic-api.azurewebsites.net/reports/listedbuilding/FullReport?id=3905&lang=en",
             "https://www.black-boy-inn.com/the-black-boy-inn/"
           ]
+        }
+      ],
+      "maps_link_approvals": [
+        {
+          "checked_at": "2026-12-13",
+          "google_address": "Stryd Pedwar a Chwech, Caernarfon LL55 1RW, United Kingdom",
+          "google_link": {
+            "maps_url": "https://www.google.com/maps?cid=12962205427021070805"
+          },
+          "google_place_id": "",
+          "google_point": {
+            "lat": 53.1411723,
+            "lng": -4.2759817
+          },
+          "google_postcode": "LL55 1RW",
+          "google_title": "Black Boy Inn Hotel Caernarfon",
+          "previous_google_listing": null,
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/75#issuecomment-7677426356",
+          "reviewed_by": "bristolbagpiper",
+          "source_url": "https://www.google.com/maps?cid=12962205427021070805"
         }
       ],
       "verification_attempt": {

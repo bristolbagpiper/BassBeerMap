@@ -1,15 +1,23 @@
 import base64
 import copy
 import json
+import subprocess
 import unittest
 from html import unescape
 
+from venue_inbox import make_plan
 from venue_inbox_trading import present
 from venue_owner_intent import OWNER_ID, REPOSITORY, TRADING, body_hash, identity, owner_scope, receipt_key
-from venue_review_cases import BOT
+from venue_review_cases import BOT, digest
 
 
 class TradingInboxTests(unittest.TestCase):
+    ADVISORY = 'Confirm service arrangements before making a special journey.'
+    SHORT_REPLIES = (
+        '**`keep`** keeps the notice as written and schedules the next review 14 days after your comment (UTC).',
+        '**`withdraw`** removes the notice only. The venue stays on the map.',
+    )
+
     def setUp(self):
         self.venue_id = 'v-11111111-2222-4333-8444-555555555555'
         self.venue = dict(venue_id=self.venue_id, pub_name='The Example Inn', place_name='Exampletown')
@@ -37,6 +45,7 @@ class TradingInboxTests(unittest.TestCase):
         }[self.state['delivery']]
         return dict(
             number=self.number, html_url=self.url, state='open', user=dict(BOT),
+            created_at='2026-12-10T00:00:00Z',
             title=f"Trading notice review: {venue['pub_name']} — {venue['place_name']} ({notice['review_by']} UTC)",
             body='\n\n'.join((
                 f"{venue['pub_name']} | {venue['place_name']}",
@@ -74,6 +83,7 @@ class TradingInboxTests(unittest.TestCase):
         return reply
 
     def test_legacy_issue_becomes_action_first_and_is_idempotent(self):
+        self.notice['text'] = self.ADVISORY
         issue = self.issue()
         before = copy.deepcopy((issue, self.bundle, self.registry))
         result = self.render(issue)
@@ -85,7 +95,7 @@ class TradingInboxTests(unittest.TestCase):
             '**Keep, amend or withdraw this notice?**',
             f"**Current notice:** {self.notice['text']}",
             '**Review due:** 2026-12-10 (UTC)',
-            '**Reply:** Open “Reply options” below and copy one template. If unsure, choose **Cannot verify**.',
+            *self.SHORT_REPLIES,
         ])
         reply_options = options.split('</details>', 1)[0]
         self.assertIn('a dated operator update', reply_options)
@@ -100,7 +110,37 @@ class TradingInboxTests(unittest.TestCase):
         updated = dict(issue, **result)
         self.assertEqual(identity(updated), identity(issue))
         self.assertEqual(self.render(updated), result)
+        legacy_head = '\n\n'.join(first_screen.strip().split('\n\n')[:3] + [
+            '**Reply:** Open “Reply options” below and copy one template. If unsure, choose **Cannot verify**.',
+        ])
+        self.assertEqual(self.render(dict(updated, body=legacy_head + '\n\n<details>' + options)), result)
         self.assertEqual(before, (issue, self.bundle, self.registry))
+
+    def test_simple_closure_offers_evidence_and_migrates_old_folded_headings(self):
+        issue = self.issue()
+        result = self.render(issue)
+        self.assertIn('current independent evidence for the same premises', result['body'])
+        self.assertNotIn('`keep`', result['body'])
+        self.assertNotIn('`withdraw`', result['body'])
+        previous = result['body'].replace(
+            '**Reply:** Open “Reply options” below and copy one template. If unsure, choose **Cannot verify**.',
+            '\n\n'.join(self.SHORT_REPLIES),
+        )
+        self.assertEqual(self.render(dict(issue, title=result['title'], body=previous)), result)
+        old_native = issue['body'].replace('### Owner response\n\n', '### Owner response\n\n'
+            'Reply with exactly `keep` to keep the existing notice and set its next review 14 days after your reply (UTC), '
+            'or exactly `withdraw` to remove only the notice. These editorial replies leave the venue and pin in place.\n\n')
+        updated = self.render(dict(issue, body=old_native))
+        first_screen, _, history = updated['body'].partition('<summary>Original review and technical history</summary>')
+        self.assertNotIn('`keep`', first_screen)
+        self.assertIn('exactly `keep`', history)
+        self.assertEqual(self.render(dict(issue, **updated)), updated)
+        for word, action in (('keep', 'still-accurate'), ('withdraw', 'withdraw')):
+            reply = self.comment(word)
+            effect = dict(self.notice, review_by='2026-12-26') if word == 'keep' else None
+            self.state['decision'] = dict(kind='owner-editorial', action=action, id=reply['id'],
+                                          commentUrl=reply['html_url'], submittedDay='2026-12-12', expected=effect)
+            self.assertIsNone(self.render(self.issue(), reply))
 
     def test_reply_is_pending_until_an_authenticated_stage_or_question(self):
         issue = self.issue()
@@ -137,6 +177,91 @@ class TradingInboxTests(unittest.TestCase):
         reply = self.decision(withdrawal=True)
         del self.bundle['trading_notices'][self.venue_id]
         self.assertEqual(self.render(self.issue(), reply)['label'], 'Approved')
+
+    def test_short_commands_require_the_exact_original_reply_and_notice_effect(self):
+        self.notice['text'] = self.ADVISORY
+        for action, word in (('still-accurate', 'keep'), ('withdraw', 'withdraw')):
+            with self.subTest(action=action):
+                reply = self.comment(f' \t{word.upper()}\r\n')
+                expected = dict(self.notice, review_by='2026-12-26') if word == 'keep' else None
+                self.state['decision'] = dict(kind='owner-editorial', action=action, id=reply['id'],
+                                              commentUrl=reply['html_url'], submittedDay='2026-12-12', expected=expected)
+                self.bundle['trading_notices'][self.venue_id] = self.notice
+                self.assertEqual(self.render(self.issue(), reply)['label'], 'Approved')
+                self.assertEqual(self.render(self.issue(), dict(reply, body=word + '.'))['label'], 'Blocked')
+                self.assertEqual(self.render(self.issue(), dict(reply, updated_at='2026-12-12T13:00:00Z'))['label'], 'Blocked')
+                newer = self.comment('Owner reply recorded. Please wait.', id=reply['id'] + 1)
+                self.assertEqual(self.render(self.issue(), reply, newer)['label'], 'Investigating')
+                marker = f'<!-- bass-owner-decision:v1:ack:{receipt_key(self.issue(), reply)}:'
+                wrong = self.comment(f"{marker}{'0' * 64} -->", user=BOT, id=130)
+                valid = dict(wrong, body=f'{marker}{digest(self.notice)} -->')
+                self.assertEqual(self.render(self.issue(), reply, wrong)['label'], 'Blocked')
+                self.assertEqual(self.render(self.issue(), reply, valid)['label'], 'Approved')
+                self.assertEqual(self.render(self.issue(), reply, valid, dict(valid, id=131))['label'], 'Blocked')
+                self.assertEqual(self.render(self.issue(), reply, reply)['label'], 'Blocked')
+                saved = self.state['decision'].pop('kind')
+                self.assertIsNone(self.render(self.issue(), reply))
+                self.state['decision']['kind'] = saved
+                self.state['decision']['expected'] = dict(self.notice, review_by='2026-12-27')
+                self.assertIsNone(self.render(self.issue(), reply))
+
+    def test_real_js_editorial_states_are_projected_by_the_inbox(self):
+        self.notice['text'] = self.ADVISORY
+        for body, effect in ((' \tKEeP\r\n', dict(self.notice, review_by='2026-12-26')),
+                             ('\vWiThDrAw\f', None)):
+            with self.subTest(body=body):
+                issue = {key: value for key, value in self.issue().items() if key not in ('title', 'body')}
+                issue.update(id=42, labels=[{'name': 'Approved'}])
+                reply = self.comment(body)
+                receipt = f'<!-- bass-owner-decision:v1:ack:{receipt_key(issue, reply)}:{digest(self.notice)} -->'
+                comments = [reply, self.comment(receipt, user=BOT, id=130)]
+                for comment in comments:
+                    comment['issue_url'] = f'https://api.github.com/repos/{REPOSITORY}/issues/{self.number}'
+                result = subprocess.run(['node', 'tests/emit_trading_inbox_states.mjs'],
+                                        input=json.dumps(dict(template=issue, comments=comments, bundle=self.bundle,
+                                                              venue=self.venue_id,
+                                                              publishedNotice=effect)),
+                                        check=True, capture_output=True, encoding='utf-8')
+                states = json.loads(result.stdout)
+                self.assertEqual(states['pending']['comments'][0]['body'], body)
+                for name, notice, label, title in (
+                    ('open', self.notice, 'Action required', 'Keep, amend or withdraw?'),
+                    ('pending', self.notice, 'Approved', 'publish the checked notice decision'),
+                    ('held', self.notice, 'Blocked', 'check the trading release failure'),
+                    ('readback', effect, 'Approved', 'verify the public notice change'),
+                ):
+                    state = states[name]
+                    bundle = dict(self.bundle, trading_notices={self.venue_id: notice} if notice else {})
+                    updated = present(state['issue'], state['comments'], bundle, self.registry)
+                    self.assertEqual(updated['label'], label, name)
+                    self.assertIn(title, updated['title'])
+                    wrapped = dict(state['issue'], **updated)
+                    self.assertEqual(present(wrapped, state['comments'], bundle, self.registry), updated)
+                    changes, held, _ = make_plan([state['issue']], {str(self.number): state['comments']},
+                                                 bundle, self.registry, [present])
+                    self.assertEqual(held, [])
+                    self.assertEqual(changes[0].label, label)
+                    self.assertEqual(changes[0].fields['body'], updated['body'])
+                pending = states['pending']
+                thread = pending['comments'][:1]
+                changes, held, _ = make_plan([dict(pending['issue'], comments=1)], {str(self.number): thread},
+                                             self.bundle, self.registry, [present])
+                self.assertEqual(held, [])
+                self.assertEqual(changes[0].label, 'Approved')
+                self.assertEqual(changes[0].fields, {})
+                self.assertEqual(states['closed'], states['replay'])
+                for name in ('closed', 'replay', 'stale'):
+                    state = states[name]
+                    notice = state.get('notice', effect)
+                    bundle = dict(self.bundle, trading_notices={self.venue_id: notice} if notice else {})
+                    self.assertIsNone(present(state['issue'], state['comments'], bundle, self.registry))
+                    changes, held, _ = make_plan([state['issue']], {str(self.number): state['comments']},
+                                                 bundle, self.registry, [present])
+                    if name == 'stale':
+                        self.assertEqual((changes, held), ([], [self.number]))
+                    else:
+                        self.assertEqual(held, [])
+                        self.assertEqual(changes[0].operations(), ['remove Approved'])
 
     def test_unverifiable_notice_and_failed_reminder(self):
         self.issue()

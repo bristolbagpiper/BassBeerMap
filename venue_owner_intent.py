@@ -13,6 +13,10 @@ OWNER_ID = 85064083
 POSTCODE = r'[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}'
 PIN_COORDINATE = r'-?\d{1,3}\.\d{5,9}'
 GOOGLE_CID = r'[1-9][0-9]{0,19}'
+CLOSED = r'temporarily closed|permanently closed'
+NOTICE_CLOSURE = re.compile(
+    rf'(?:The (?:pub|venue) is|(?:Google Maps|CAMRA) (?:lists|reports) the premises as) ({CLOSED})'
+    r'(?: \(since \d{4}-\d{2}-\d{2}\))?\. Check before travelling\.', re.I)
 TRADING = re.compile(r'\n\n<!-- bassbeermap-trading-review:v1:([A-Za-z0-9_-]+) -->\Z')
 RECEIPT = re.compile(r'^<!-- bass-owner-decision:v1:(ack|staged|pages|public|question|reserved|mail):([a-f0-9]{64})(?::([a-f0-9]{40,64}|accepted|failed_pre_send|uncertain))? -->$', re.M)
 QUESTIONS = {
@@ -27,6 +31,22 @@ QUESTIONS = {
 
 def body_hash(body):
     return hashlib.sha256(body.encode('utf-8')).hexdigest()
+
+
+def short_command(body):
+    if not isinstance(body, str):
+        return None
+    word = body.strip(' \t\n\r\v\f')
+    if word.isascii() and (word := word.lower()) in ('keep', 'withdraw'):
+        return word
+    return None
+
+
+def editorial_command(body, notice):
+    text = notice.get('text')
+    if isinstance(text, str) and not NOTICE_CLOSURE.fullmatch(text):
+        return short_command(body)
+    return None
 
 
 def bot(user):
@@ -63,12 +83,15 @@ def automation(comment):
         r'using \[the original reply\]|no further reply is needed\b)', body))
 
 
-def latest_owner(issue, comments):
+def latest_owner(issue, comments, *, editorial=False):
     url = f"https://github.com/{REPOSITORY}/issues/{issue['number']}"
     def belongs(c):
         return (owner_user(c.get('user') or {}, REPOSITORY.split('/')[0], OWNER_ID)
                 and type(c.get('id')) is int and c['id'] > 0 and isinstance(c.get('body'), str)
                 and c.get('html_url') == f"{url}#issuecomment-{c['id']}" and isinstance(c.get('created_at'), str))
+    if editorial:
+        return max((c for c in comments if belongs(c) and c['id'] < 2**53 and not c.get('performed_via_github_app')),
+                   key=lambda c: c['id'], default=None)
     return max((c for c in comments if belongs(c) and not automation(c)),
                key=lambda c: (c['created_at'], c['id']), default=None)
 
@@ -90,6 +113,14 @@ def receipt_key(issue, comment):
 def receipts(comments):
     return {(stage, key): extra for comment in comments if bot(comment.get('user'))
             for stage, key, extra in RECEIPT.findall(comment.get('body') or '')}
+
+
+def editorial_binding(issue, notice, reply, comments):
+    key = receipt_key(issue, reply)
+    bindings = [binding for comment in comments if bot(comment.get('user'))
+                for stage, receipt, binding in RECEIPT.findall(comment.get('body') or '')
+                if stage == 'ack' and receipt == key]
+    return not bindings or bindings == [digest(notice)]
 
 
 def bound_case(issue, tag, cases, bundle):
@@ -120,6 +151,8 @@ def provenance(root_registry, bundle, tag, comment):
     url = comment['html_url']
     if kind == 'trading':
         decision = state.get('decision') or {}
+        if decision.get('kind') == 'owner-editorial' and not editorial_command(comment['body'], state['notice']):
+            return False
         return (decision.get('commentUrl') == url and 'expected' in decision
                 and bundle.get('trading_notices', {}).get(venue) == decision['expected'])
     postcode = entry.get('listing', {}).get('postcode')

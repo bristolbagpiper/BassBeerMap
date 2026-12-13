@@ -2,14 +2,15 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { ReviewRun, utcDay } from './trading_notice_review.mjs';
+import { ownerUser } from './venue_reply_follow_up.mjs';
 
 const PUBLIC_BUNDLE = 'https://bassbeermap.com/directory-release.json';
 
 function githubApi(repository, token, fetcher) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? '') || !token) throw new Error('GitHub repository and workflow token are required.');
   const base = `https://api.github.com/repos/${repository}`;
-  async function request(path, method = 'GET', body) {
-    const response = await fetcher(base + path, {
+  async function request(path, method = 'GET', body, allowMissing = false) {
+    const response = await fetcher(path === '/graphql' ? 'https://api.github.com/graphql' : base + path, {
       method,
       headers: {
         Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`,
@@ -19,6 +20,7 @@ function githubApi(repository, token, fetcher) {
       body: body === undefined ? undefined : JSON.stringify(body),
       redirect: 'error', signal: AbortSignal.timeout(20000),
     });
+    if (allowMissing && response.status === 404) return null;
     if (!response.ok) throw new Error(`GitHub ${method} ${path} returned HTTP ${response.status}.`);
     return response.json();
   }
@@ -42,8 +44,42 @@ function githubApi(repository, token, fetcher) {
     create: fields => request('/issues', 'POST', fields),
     update: (issue, fields) => request(`/issues/${issue}`, 'PATCH', fields),
     comments: issue => collect(`/issues/${issue}/comments`),
+    getComment: id => request(`/issues/comments/${id}`, 'GET', undefined, true),
     comment: (issue, body) => request(`/issues/${issue}/comments`, 'POST', { body }),
+    async unedited(comment) {
+      if (!/^[a-zA-Z0-9_+=/-]{1,160}$/.test(comment.node_id ?? '')) return false;
+      const result = await request('/graphql', 'POST', {
+        variables: { id: comment.node_id },
+        query: 'query($id: ID!) { node(id: $id) { ... on IssueComment { id url body createdAt updatedAt lastEditedAt } } }',
+      });
+      if (result.errors) throw new Error('GitHub comment edit metadata is unavailable.');
+      const node = result.data?.node;
+      return node?.id === comment.node_id && node.url === comment.html_url && node.body === comment.body &&
+        node.createdAt === comment.created_at && node.updatedAt === comment.updated_at && node.lastEditedAt === null;
+    },
   };
+}
+
+function replyTargets(env, event, owner) {
+  if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.GITHUB_REF !== 'refs/heads/main' ||
+      env.BASS_OWNER_DECISION_WORKER !== '1' || event.repository?.full_name !== env.GITHUB_REPOSITORY ||
+      !ownerUser(event.sender, owner) || env.GITHUB_ACTOR !== owner.login ||
+      env.GITHUB_TRIGGERING_ACTOR !== owner.login ||
+      env.GITHUB_ACTOR_ID !== String(owner.id) || env.GITHUB_REPOSITORY_OWNER_ID !== String(owner.id) ||
+      env.GITHUB_REPOSITORY_OWNER !== owner.login || env.GITHUB_REPOSITORY.split('/')[0] !== owner.login ||
+      ['owner_decision', 'issue_number', 'maps_issue', 'maps_reply_comment', 'maps_reconcile'].some(key => event.inputs?.[key]) ||
+      (event.inputs?.delivery_resolution && event.inputs.delivery_resolution !== 'none')) {
+    throw new Error('Targeted trading replies require a dedicated repository owner dispatch on main.');
+  }
+  const targets = JSON.parse(env.BASS_TRADING_REPLY_TARGETS);
+  if (!Array.isArray(targets) || targets.length === 0 ||
+      targets.some(pair => !Array.isArray(pair) || pair.length !== 2 ||
+        pair.some(value => !Number.isSafeInteger(value) || value <= 0)) ||
+      new Set(targets.map(([number]) => number)).size !== targets.length ||
+      new Set(targets.map(([, id]) => id)).size !== targets.length) {
+    throw new Error('Provide a nonempty list of unique trading issue and original comment ID pairs.');
+  }
+  return targets;
 }
 
 function sendUsingSmtp(message) {
@@ -116,6 +152,9 @@ async function runWorkflow({ env, event, manifestBytes, bundleBytes, commit,
   if (event.repository?.full_name && event.repository.full_name !== env.GITHUB_REPOSITORY) throw new Error('Repository event mismatch.');
   if (env.GITHUB_REPOSITORY_OWNER_ID && (String(owner?.id) !== env.GITHUB_REPOSITORY_OWNER_ID ||
       owner.login !== env.GITHUB_REPOSITORY_OWNER)) throw new Error('Repository owner context mismatch.');
+  if (env.BASS_TRADING_REPLY_TARGETS) {
+    return run.replayReplies({ targets: replyTargets(env, event, owner), owner, publisher });
+  }
   if (env.GITHUB_EVENT_NAME === 'issue_comment') return { reply: await run.reply({ event, owner, publisher }) };
   if (!['schedule', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME) || env.GITHUB_REF !== 'refs/heads/main') {
     throw new Error('Scan requires the main-branch schedule or dispatch.');
@@ -138,7 +177,7 @@ if (typeof process !== 'undefined' && process.argv[1] && import.meta.url === pat
     bundleBytes: readFileSync('directory-release.json'), commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
     publisher: processPublisher(env) });
   console.log(JSON.stringify(result));
-  if (result.deliveryFailures?.length) process.exitCode = 1;
+  if (result.deliveryFailures?.length || result.pending?.length) process.exitCode = 1;
 }
 
 export { runWorkflow };

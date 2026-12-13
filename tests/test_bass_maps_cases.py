@@ -154,9 +154,10 @@ class CaseTests(unittest.TestCase):
                          if not any(cls.public[2]['venues'][identifier].get(key) for key in
                                      ('location_approvals', 'identity_reviews', 'google_identity_review')))
 
-    def package(self, ids):
-        current, observations, status = build_projection(self.public, ids=ids)
-        cases = project(current, observations, status, self.public)
+    def package(self, ids, *, public=None):
+        public = self.public if public is None else public
+        current, observations, status = build_projection(public, ids=ids)
+        cases = project(current, observations, status, public)
         return next(payloads(current, status, cases))
 
     def test_digest_verified_full_snapshot_and_stale_guard(self):
@@ -216,18 +217,30 @@ class CaseTests(unittest.TestCase):
         self.assertEqual(api.issues[number]['body'], 'Human-edited case body')
 
     def test_empty_repo_creates_named_case_and_routes_charles_separately(self):
-        payload = self.package([(self.fresh, 'ambiguous'), (CHARLES, 'trading_conflict')])
-        api = MemoryIssues('a' * 40)
-        receipt = run(api, payload, self.public)
-        result = {case['venue_id']: case for case in receipt['cases']}
-        self.assertEqual(result[self.fresh]['disposition'], 'created')
-        self.assertEqual(result[CHARLES]['disposition'], 'separate_trading_review')
-        self.assertEqual(result[CHARLES]['review_by'], '2026-12-10')
-        self.assertEqual(len(api.issues), 1)
-        self.assertEqual(len(api.writes), 3)
-        again = {case['venue_id']: case for case in run(api, payload, self.public)['cases']}
-        self.assertEqual(again[self.fresh]['disposition'], 'reused')
-        self.assertEqual(len(api.writes), 3)
+        identity, bundle, registry = self.public
+        for review_by in ('2026-12-10', '2026-12-23'):
+            with self.subTest(review_by=review_by):
+                notice = dict(venue_id=CHARLES, text='Temporary closure fixture', source='Test source',
+                              published_at='2026-12-01', review_by=review_by)
+                fixture = dict(bundle, trading_notices={CHARLES: notice})
+                del fixture['release_id']
+                release_id = sha256(encode(fixture).encode('ascii'))
+                public = (dict(identity, release_id=release_id), dict(fixture, release_id=release_id), registry)
+                payload = self.package([(self.fresh, 'ambiguous'), (CHARLES, 'trading_conflict')], public=public)
+                api = MemoryIssues('a' * 40)
+                receipt = run(api, payload, public)
+                result = {case['venue_id']: case for case in receipt['cases']}
+                self.assertEqual(result[self.fresh]['disposition'], 'created')
+                self.assertEqual(result[CHARLES]['kind'], 'trading-observation')
+                self.assertEqual(result[CHARLES]['disposition'], 'separate_trading_review')
+                self.assertEqual(result[CHARLES]['review_by'], review_by)
+                self.assertIsNone(result[CHARLES]['issue'])
+                self.assertEqual(len(api.issues), 1)
+                self.assertEqual(len(api.writes), 3)
+                again = {case['venue_id']: case for case in run(api, payload, public)['cases']}
+                self.assertEqual(again[self.fresh]['disposition'], 'reused')
+                self.assertEqual(again[CHARLES], result[CHARLES])
+                self.assertEqual(len(api.writes), 3)
 
     def test_fresh_ticket_evidence_from_named_and_search_results(self):
         waveney_url = ('https://www.google.com/maps/place/The+Waveney%2C+132-134+Bridge+Road/'

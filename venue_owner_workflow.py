@@ -15,8 +15,8 @@ from request_pages_release import DIRECTORY_PATHS, LIVE_URL, PagesReleaseError, 
 from send_trading_notice_email import deliver
 from venue_owner_evidence import Evidence, EvidenceHold, NeedsOwner
 from venue_owner_intent import (BINDING, OWNER_ID, QUESTIONS, RECEIPT, REPOSITORY, body_hash, bot, bound_case,
-                               check_payload, digest, google_approval, identity, latest_owner, load_strict, original,
-                               owner_scope, provenance, receipt_key, receipts, typed_intent)
+                               check_payload, digest, editorial_command, google_approval, identity, latest_owner,
+                               load_strict, original, owner_scope, provenance, receipt_key, receipts, typed_intent)
 from venue_owner_maps import MapsHold, verify_directions, verify_visitor
 from venue_owner_transport import BassGitHub, open_exact, public_assets_match
 from venue_review_cases import load_cases, owner_user
@@ -188,6 +188,8 @@ class Workflow:
                       or event['issue'].get('body') != issue['body'] or
                       any(event['comment'].get(key) != reply.get(key) for key in ('id', 'body', 'created_at', 'updated_at'))):
             return 'ignored'
+        if tag[0] == 'trading' and editorial_command(reply['body'], tag[2]['notice']):
+            return 'trading-js-reply'
         self.assert_main()
         existing = self.recover(context)
         if existing:
@@ -248,6 +250,8 @@ class Workflow:
             return None
         issue, tag, reply, seen = context
         if reply['id'] != payload['comment'] or body_hash(reply['body']) != payload['hash']:
+            return None
+        if tag[0] == 'trading' and editorial_command(reply['body'], tag[2]['notice']):
             return None
         if payload['head'] != self.head or self.bound(context) != payload['evidence']:
             return None
@@ -394,15 +398,82 @@ def workflow_at(api, commit, *, recover_pages=False):
     return Workflow(api, Path('.'), commit, public, pages_retry=pages_retry if recover_pages else None)
 
 
+def replay_request(env, event):
+    inputs = event.get('inputs') or {}
+    kind, raw = inputs.get('replay_kind'), inputs.get('replay_replies')
+    if (env.get('GITHUB_EVENT_NAME') != 'workflow_dispatch' or env.get('GITHUB_RUN_ATTEMPT') != '1'
+            or event.get('repository', {}).get('full_name') != REPOSITORY
+            or not owner_user(event.get('sender') or {}, REPOSITORY.split('/')[0], OWNER_ID)
+            or env.get('GITHUB_ACTOR_ID') != str(OWNER_ID)
+            or kind not in ('maps', 'trading') or not isinstance(raw, str) or not 0 < len(raw) <= 300):
+        raise ValueError('Use an isolated replay dispatch from the verified repository owner')
+    ordinary_inputs = {'maps_issue', 'maps_reply_comment', 'maps_reconcile', 'owner_decision', 'issue_number'}
+    if (inputs.keys() - ordinary_inputs - {'replay_kind', 'replay_replies', 'delivery_resolution'}
+            or any(inputs.get(key) not in (None, '') for key in ordinary_inputs)
+            or inputs.get('delivery_resolution') not in (None, '', 'none')):
+        raise ValueError('Replay cannot be combined with other workflow options')
+    try:
+        pairs = json.loads(raw)
+    except ValueError:
+        raise ValueError('Replay replies must be a JSON array of issue and comment ID pairs') from None
+    if (type(pairs) is not list or not 1 <= len(pairs) <= (1 if kind == 'maps' else 5)
+            or any(type(pair) is not list or len(pair) != 2 or
+                   any(type(value) is not int or not 0 < value < 2**53 for value in pair) for pair in pairs)
+            or any(len({pair[index] for pair in pairs}) != len(pairs) for index in (0, 1))):
+        raise ValueError('Replay requires distinct positive, safe integer issue and comment IDs')
+    return kind, pairs
+
+
+def replay_maps(workflow, number, comment, evidence, publish, day):
+    from bass_maps_owner import (RAMS_HEAD, authenticated_reply, context, directions, question_current,
+                                 reply_scope, review)
+
+    workflow.assert_main()
+    if number == RAMS_HEAD[0]:
+        return 'use-restricted-maps-replay'
+    found = context(workflow, number)
+    if not found:
+        return 'ineligible-maps-reply'
+    issue, state, _, _, location, entry = found
+    reply = authenticated_reply(workflow, found)
+    if (issue.get('locked') or '<!-- bassbeermap-trading-review:' in issue['body']
+            or state['status'] != 'owner_question' or not reply or reply['id'] != comment
+            or not question_current(found, state['question'])
+            or (number == directions.ISSUE and (entry.get('reviewed_postal_address') or {}).get('policy') == directions.RULE)
+            or (state['question']['field'] == 'postal_directions' and
+                (location.get('directions_address') or {}).get('policy_verified'))
+            or not reply_scope(reply['body'], state['question'], location=location)):
+        return 'ineligible-maps-reply'
+    # Pass the original GitHub records into the same event checks as issue_comment.
+    return review(workflow, number, evidence, publish, day, event={'issue': issue, 'comment': reply})
+
+
 def main(env=os.environ):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('intake', 'consume', 'maps-notice', 'maps-replay', 'maps-reconcile'))
+    parser.add_argument('mode', choices=('intake', 'consume', 'maps-notice', 'maps-replay', 'maps-reconcile', 'replay'))
     args = parser.parse_args()
     if (env['GITHUB_REPOSITORY'] != REPOSITORY or env['GITHUB_REF'] != 'refs/heads/main'
             or env['GITHUB_REPOSITORY_OWNER_ID'] != str(OWNER_ID)):
         raise ValueError('The protected BassBeerMap main workflow is required')
     event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
     inputs = event.get('inputs') or {}
+    if args.mode == 'replay':
+        kind, pairs = replay_request(env, event)
+        api = BassGitHub(env['GH_TOKEN'])
+        head = git('rev-parse', 'HEAD')
+        if api.head() != head:
+            raise ValueError('Replay requires the current production main checkout')
+        if kind == 'trading':
+            return 0  # The JavaScript worker verifies and processes the target replies.
+        workflow = workflow_at(api, head)
+        (number, comment), = pairs
+        result = replay_maps(workflow, number, comment, Evidence(),
+                             lambda *values: production_publish(workflow, env, *values), today())
+        print(json.dumps({'maps_issue': number, 'result': result}))
+        return int(result not in ('closed', 'publisher_review', 'retained-awaiting-readback',
+                                  'awaiting-readback', 'awaiting-exact-release-assets', 'awaiting-rendered-readback'))
+    if inputs.get('replay_replies') or inputs.get('replay_kind') not in (None, '', 'none'):
+        raise ValueError('Replay inputs cannot run ordinary workflow modes')
     comment_id = inputs.get('maps_reply_comment') or ''
     reconciliation = inputs.get('maps_reconcile') or ''
     if args.mode in ('maps-notice', 'maps-replay', 'maps-reconcile'):

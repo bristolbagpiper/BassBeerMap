@@ -115,7 +115,8 @@ class MapsInboxTests(unittest.TestCase):
         key = receipt_key(self.issue, reply)
         self.work.record(self.number, 'staged', key, 'Candidate staged', 'a' * 40)
         result = self.render()
-        self.assertEqual(result['label'], 'Approved')
+        self.assertEqual(result['label'], 'Investigating')
+        self.assertIn('Publication is unconfirmed.', result['body'])
         self.use(result)
         self.journal(readback_failure={'field': 'postal_directions', 'owner': key, 'reason': 'release-assets',
                                        'attempts': 1, 'retry_on': '2026-12-10'})

@@ -6,6 +6,10 @@ const BOT = 'github-actions[bot]';
 const CASE_MARKER = /\n\n<!-- bassbeermap-trading-review:v1:([A-Za-z0-9_-]+) -->$/;
 const QUESTION = 'Is the trading notice still accurate, or should it be amended or withdrawn?';
 const EVIDENCE_SOURCE = 'Owner-reviewed evidence';
+const EDITORIAL = 'owner-editorial';
+const EDITORIAL_INSTRUCTIONS = 'Reply with exactly `keep` to keep the existing notice and set its next review 14 days after your reply (UTC), or exactly `withdraw` to remove only the notice. These editorial replies leave the venue and pin in place.';
+// Match the Python NOTICE_CLOSURE fullmatch used by the evidence checker.
+const NOTICE_CLOSURE = /^(?:The (?:pub|venue) is|(?:Google Maps|CAMRA) (?:lists|reports) the premises as) (?:temporarily closed|permanently closed)(?: \(since \p{Nd}{4}-\p{Nd}{2}-\p{Nd}{2}\))?\. Check before travelling\.$/iu;
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const canonical = value => JSON.stringify(value, (_, item) => {
@@ -41,22 +45,35 @@ function discussion(state) {
   ].join('\n\n');
 }
 
-function instructions(key) {
+function editorialNotice(notice) {
+  // Python's re.I also folds dotted and dotless I.
+  return typeof notice.text === 'string' && !NOTICE_CLOSURE.test(notice.text.replace(/[İı]/gu, 'i'));
+}
+
+function instructions(state) {
   return [
+    ...(editorialNotice(state.notice) ? [EDITORIAL_INSTRUCTIONS] : []),
     'Post one command below as a new comment from the repository owner account. Replace the date and URL with your values.',
-    ...syntax(key).map(command => `\`${command}\``),
+    ...syntax(state.key).map(command => `\`${command}\``),
     'For still-accurate and amend, give the next review date in UTC. For those choices and withdraw, add a second line `Evidence: <specific current finding>` explaining what the linked source establishes. For amend, add a third line `Notice: <replacement public wording>`. For cannot-verify, use the command on its own.',
-    'An accepted change goes through the protected release process. A plain-English reply or cannot-verify leaves the case open for manual evidence and follow-up.',
+    'An accepted change goes through the protected release process. Other plain-English replies and cannot-verify leave the case open for manual evidence and follow-up.',
   ].join('\n\n');
 }
 
 function render(state) {
   const { decision, delivery, verified, stale } = state;
-  const lines = [discussion(state), `### Owner response\n\n${instructions(state.key)}`];
+  const lines = [discussion(state), `### Owner response\n\n${instructions(state)}`];
   if (decision) {
-    const decisionLabel = decision.action === 'cannot-verify'
-      ? 'Awaiting evidence. The owner could not verify the notice.'
-      : `Owner decision recorded: ${decision.action}.`;
+    let decisionLabel;
+    if (decision.kind === EDITORIAL) {
+      decisionLabel = !editorialNotice(state.notice) ? 'Editorial reply held. A simple closure notice requires current evidence.'
+        : decision.expected
+        ? `Owner editorial decision: keep the existing notice. Its wording, attribution and source dates are retained. Next review ${decision.expected.review_by} UTC.`
+        : 'Owner editorial decision: withdraw the notice. Retain the venue and pin.';
+    } else {
+      decisionLabel = decision.action === 'cannot-verify' ? 'Awaiting evidence. The owner could not verify the notice.'
+        : `Owner decision recorded: ${decision.action}.`;
+    }
     const details = [decisionLabel, `Owner comment: ${decision.commentUrl}`];
     if (decision.evidence) {
       details.push(`Evidence: ${decision.evidence} — ${decision.url}`);
@@ -109,9 +126,51 @@ function emailFor(issue, state) {
   return {
     subject: `BassBeerMap: Trading notice review — ${state.venue.pub_name}`,
     body: [discussion(state), `Review and reply: ${issue.html_url}`,
-      'Post the owner command shown on the linked GitHub issue to confirm it is still accurate, request an amendment or withdrawal with evidence, or say you cannot verify it.'].join('\n\n'),
+      'See the reply options on the linked GitHub issue. Use a structured response with evidence for trading findings and amendments.'].join('\n\n'),
     messageId: `<bassbeermap-notice-${state.key}@bassbeermap.com>`,
   };
+}
+
+function editorialWord(body) {
+  if (typeof body !== 'string') return;
+  return /^[ \t\n\r\v\f]*(keep|withdraw)[ \t\n\r\v\f]*$/i.exec(body)?.[1].toLowerCase();
+}
+
+function editorialDecision(state, comment, issue) {
+  const word = editorialWord(comment.body);
+  if (!word || !editorialNotice(state.notice) || comment.body.length > 2000 ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(comment.created_at) ||
+      !Number.isFinite(Date.parse(comment.created_at)) || !Number.isFinite(Date.parse(issue.created_at)) ||
+      Date.parse(comment.created_at) < Date.parse(issue.created_at) ||
+      issue.body.split('<!-- bassbeermap-trading-review:').length !== 2 ||
+      /<!-- (?:bass-venue-review:|bass-maps-audit-case:|bassbeermap-notification-state:)/.test(issue.body)) return;
+  const day = utcDay(comment.created_at);
+  if (!validDay(comment.created_at.slice(0, 10)) ||
+      !validDay(state.notice.published_at) || !validDay(state.notice.review_by) ||
+      state.notice.published_at > state.notice.review_by || state.notice.review_by > day) return;
+  return word === 'keep'
+    ? { kind: EDITORIAL, action: 'still-accurate',
+      expected: { ...state.notice, review_by: utcDay(Date.parse(day) + 14 * 86400000) } }
+    : { kind: EDITORIAL, action: 'withdraw', expected: null };
+}
+
+function sameComment(left, right) {
+  return ['id', 'body', 'created_at', 'updated_at', 'html_url', 'node_id'].every(field => left[field] === right[field]);
+}
+
+function humanReplies(issue, comments, owner) {
+  return ownerComments(issue, comments, owner).filter(comment => !comment.performed_via_github_app);
+}
+
+function editorialBinding(issue, state, comment, comments) {
+  const key = digest(canonical([issue.number, comment.id, digest(comment.body)]));
+  const marker = new RegExp(`^<!-- bass-owner-decision:v1:ack:${key}(?::([a-f0-9]{40,64}|accepted|failed_pre_send|uncertain))? -->$`, 'gm');
+  const bindings = comments.filter(item => bot(item.user))
+    .flatMap(item => [...(item.body ?? '').matchAll(marker)].map(match => match[1]));
+  // Python's existing receipt hashes the notice using JSON with ASCII escapes.
+  const notice = canonical(state.notice).replace(/[\u007f-\uffff]/g,
+    char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+  return bindings.length === 0 || (bindings.length === 1 && bindings[0] === digest(notice));
 }
 
 function evidenceUrl(value) {
@@ -197,7 +256,9 @@ class ReviewRun {
         !ownerUser(comment?.user, owner) || !ownerUser(sender, owner)) return 'ignored';
     const actual = await this.github.get(issue.number);
     const state = readCase(actual);
-    if (this.ownerDecisionWorker && (!state || !comment.body?.startsWith(`${COMMAND} `))) return 'ignored';
+    if (this.ownerDecisionWorker &&
+        (!state || (!(editorialNotice(state.notice) && editorialWord(comment.body)) &&
+          !comment.body?.startsWith(`${COMMAND} `)))) return 'ignored';
     if (!state) return await venueReplies({ github: this.github, issue: actual, owner, today: this.today,
       bot, eventComment: comment }) ?? 'ignored';
     const issues = await this.github.issues();
@@ -210,19 +271,105 @@ class ReviewRun {
     return reply;
   }
 
+  async originalEditorial({ issue, state, owner, comments }, comment, fetched) {
+    if (!comment || comment.created_at !== comment.updated_at || comment.performed_via_github_app ||
+        comments.filter(item => item.id === comment.id).length !== 1 ||
+        !editorialBinding(issue, state, comment, comments)) return;
+    const decision = editorialDecision(state, comment, issue);
+    if (!decision) return;
+    const direct = fetched === undefined ? await this.github.getComment(comment.id) : fetched;
+    if (!direct || direct.performed_via_github_app || !ownerUser(direct.user, owner) || !sameComment(direct, comment) ||
+        !await this.github.unedited(direct)) return;
+    return { ...decision, id: comment.id, commentUrl: comment.html_url, submittedDay: utcDay(comment.created_at) };
+  }
+
+  canRecordEditorial(entry, decision) {
+    const { issue, state } = entry;
+    return issue.state === 'open' && !state.verified && this.isCurrent(state) &&
+      decision.submittedDay <= this.today && this.today < dueDay(decision.submittedDay) &&
+      decision.id > Math.max(state.decision?.id ?? 0, state.manual?.id ?? 0);
+  }
+
+  async recordEditorial(entry, decision) {
+    await this.github.assertMain(this.commit);
+    const { state } = entry;
+    state.decision = decision;
+    delete state.manual;
+    delete state.attempt;
+    delete state.progress;
+    entry.issue = await this.save(entry.issue, state);
+  }
+
+  async replayReplies({ targets, owner, publisher }) {
+    if (!publisher) throw new Error('Targeted trading replies require the protected publisher.');
+    await this.github.assertMain(this.commit);
+    const issues = await this.github.issues();
+    const entries = [];
+    for (const [number, id] of targets) {
+      const issue = await this.github.get(number);
+      const state = readCase(issue);
+      const matching = state && issues.filter(other => readCase(other)?.key === state.key);
+      if (!matching || matching.length !== 1 || matching[0].number !== number || issue.number !== number ||
+          entries.some(entry => entry.state.notice.venue_id === state.notice.venue_id)) {
+        throw new Error(`Trading case #${number} is missing or ambiguous.`);
+      }
+      const comments = await this.github.comments(number);
+      const replies = humanReplies(issue, comments, owner);
+      const latest = replies.at(-1);
+      const fetched = await this.github.getComment(id);
+      const entry = { issue, state, comments, replies, owner };
+      const decision = latest?.id === id && await this.originalEditorial(entry, latest, fetched);
+      const completed = issue.state === 'closed' && state.verified && issue.state_reason === 'completed';
+      const recorded = decision && same(state.decision, decision) && (issue.state === 'open' || completed);
+      if (!decision || (!recorded && !this.canRecordEditorial(entry, decision))) {
+        throw new Error(`Trading case #${number} has no eligible original editorial reply for that comment ID.`);
+      }
+      entries.push({ ...entry, decision });
+    }
+    for (const entry of entries) {
+      if (!same(entry.state.decision, entry.decision)) await this.recordEditorial(entry, entry.decision);
+    }
+    await this.followThrough(entries, publisher, owner);
+    const replies = [], pending = [];
+    for (const { issue, decision } of entries) {
+      const live = await this.github.get(issue.number);
+      const state = readCase(live);
+      if (live.state === 'closed' && live.state_reason === 'completed' && state?.verified && same(state.decision, decision)) {
+        replies.push({ issue: issue.number, action: decision.action, verified: state.verified.commit });
+      } else {
+        pending.push(issue.number);
+      }
+    }
+    return { replies, pending };
+  }
+
   async recoverReplies(entry, owner, eventComment) {
     const { state } = entry;
     if (!owner?.id || (entry.issue.state !== 'open' && !eventComment)) return 'ignored';
     const comments = await this.github.comments(entry.issue.number);
-    const replies = ownerComments(entry.issue, comments, owner).filter(comment => !this.ownerDecisionWorker ||
-      !(comment.performed_via_github_app || /^(?:\s*\**)(?:owner (?:decision|reply) (?:received|recorded)|(?:automation|publication|workflow|bot) (?:receipt|result))/im.test(comment.body)));
+    const human = humanReplies(entry.issue, comments, owner);
+    const replies = this.ownerDecisionWorker ? human : ownerComments(entry.issue, comments, owner);
     if (eventComment && !replies.some(c => c.id === eventComment.id && c.body === eventComment.body &&
       c.created_at === c.updated_at)) return 'ignored';
     entry.comments = comments;
     entry.replies = replies;
+    entry.owner = owner;
+    const latest = human.at(-1);
+    const editorial = editorialNotice(state.notice);
+    if (editorial && latest && editorialWord(latest.body)) {
+      if (eventComment && (!sameComment(latest, eventComment) || eventComment.performed_via_github_app)) return 'ignored';
+      const decision = await this.originalEditorial(entry, latest);
+      if (!decision) return 'ignored';
+      if (same(state.decision, decision)) return 'replay';
+      if (!this.canRecordEditorial(entry, decision)) return 'ignored';
+      await this.recordEditorial(entry, decision);
+      return decision.action;
+    }
     let result = 'ignored';
     for (const comment of replies) {
+      if (editorial && editorialWord(comment.body)) continue;
       if (this.ownerDecisionWorker && (comment !== replies.at(-1) || !comment.body.startsWith(`${COMMAND} `))) continue;
+      if (this.ownerDecisionWorker && eventComment && comment.id !== eventComment.id) continue;
       const id = comment.id;
       let reply = 'replay';
       let message;
@@ -290,11 +437,18 @@ class ReviewRun {
     entry.issue = await this.save(entry.issue, entry.state);
   }
 
-  decisionComment({ issue, state, replies = [] }) {
+  async decisionComment(entry) {
+    const { issue, state, replies = [] } = entry;
     const decision = state.decision;
-    const comment = replies.at(-1);
+    const comment = decision?.kind === EDITORIAL
+      ? humanReplies(issue, entry.comments ?? [], entry.owner).at(-1)
+      : replies.at(-1);
     if (!decision || !comment || comment.id !== decision.id || comment.html_url !== decision.commentUrl ||
         comment.created_at !== comment.updated_at) return;
+    if (decision.kind === EDITORIAL) {
+      const parsed = await this.originalEditorial(entry, comment);
+      return same(parsed, decision) ? comment : undefined;
+    }
     try {
       // Older stored amendments used the processing date. Recheck the original command against that record.
       const day = decision.submittedDay ?? (decision.action === 'amend' ? decision.expected?.published_at : utcDay(comment.created_at));
@@ -326,7 +480,7 @@ class ReviewRun {
   async reconcile(entry) {
     const { issue, state } = entry;
     if (issue.state !== 'open' || (!state.decision && !state.manual)) return;
-    const comment = this.decisionComment(entry);
+    const comment = await this.decisionComment(entry);
     const original = entry.replies?.find(item => item.id === state.decision?.id);
     const day = state.manual?.submittedDay ?? state.decision?.submittedDay ??
       (original ? utcDay(original.created_at) : state.notice.review_by);
@@ -344,8 +498,11 @@ class ReviewRun {
       if (await this.publicBundleMatches()) {
         await this.github.assertMain(this.commit);
         const live = await this.github.get(issue.number);
-        const replies = ownerComments(live, await this.github.comments(issue.number), entry.owner);
-        if (live.body !== issue.body || live.state !== 'open' || !this.decisionComment({ ...entry, issue: live, replies })) return;
+        const comments = await this.github.comments(issue.number);
+        const replies = humanReplies(live, comments, entry.owner);
+        if (live.body !== issue.body || live.state !== 'open' ||
+            !await this.decisionComment({ ...entry, issue: live, comments, replies })) return;
+        await this.github.assertMain(this.commit);
         state.verified = { day: this.today, commit: this.commit };
         delete state.progress;
         state.stale = false;
@@ -436,8 +593,9 @@ class ReviewRun {
         entry.state.attempt.candidate = candidate;
         await this.progress(entry, 'staged', 'Candidate staged. Protected validation and Pages readback are pending.', entry.state.progress.deadline);
       }
-      const guards = candidates.map(entry => ({ number: entry.issue.number, body: entry.issue.body,
-        comment: this.decisionComment(entry), reviewBy: entry.state.decision.expected?.review_by ?? null }));
+      const guards = await Promise.all(candidates.map(async entry => ({ number: entry.issue.number, body: entry.issue.body,
+        comment: await this.decisionComment(entry), reviewBy: entry.state.decision.expected?.review_by ?? null })));
+      if (guards.some(guard => !guard.comment)) throw new Error('An original owner decision could not be revalidated.');
       await publisher.promote(candidate, { guards, owner });
     } catch (error) {
       console.warn(error.message);

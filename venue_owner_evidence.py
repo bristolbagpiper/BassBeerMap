@@ -13,7 +13,7 @@ from coordinate_sources import parse_camra
 import directions_policy as directions
 from directory_release import active_evidence, distance_metres, point_valid
 from google_listings import norm
-from venue_owner_intent import POSTCODE, load_strict, postcode, words
+from venue_owner_intent import CLOSED, NOTICE_CLOSURE, POSTCODE, load_strict, postcode, words
 from venue_owner_transport import open_exact
 
 
@@ -238,10 +238,6 @@ class CamraPage(HTMLParser):
 
 
 DAY = r'(?:\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})|\d{1,2}(?:\s*(?:st|nd|rd|th))? [A-Za-z]{3,9} \d{4})'
-CLOSED = r'temporarily closed|permanently closed'
-NOTICE_CLOSURE = re.compile(
-    rf'(?:The (?:pub|venue) is|(?:Google Maps|CAMRA) (?:lists|reports) the premises as) ({CLOSED})'
-    r'(?: \(since \d{4}-\d{2}-\d{2}\))?\. Check before travelling\.', re.I)
 
 
 def source_date(value):

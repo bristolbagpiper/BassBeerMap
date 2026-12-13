@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from bass_maps_followthrough import accepted_cid, journal_comment, read_journal
 from bass_maps_owner import (MAX_CASES, RAMS_HEAD, RAMS_HEAD_CLARIFICATION, RAMS_HEAD_REPLY, authorize, context,
@@ -16,10 +16,10 @@ from bass_maps_owner import (MAX_CASES, RAMS_HEAD, RAMS_HEAD_CLARIFICATION, RAMS
 from bass_maps_cases import RECEIPT_VERSION, payloads, project
 from tests.test_bass_maps_cases import BREWERY, NOW, OWNER, STRANGER, MemoryIssues, build_projection, public_at, run
 from venue_owner_evidence import Evidence, EvidenceHold
-from directory_release import read_json, read_rows
+from directory_release import build_bundle, read_json, read_rows, write_json
 from hermes_bass_maps_cases import verify_receipt
 from venue_owner_candidate import EXTRAS, RELEASE_FILES, stage, stage_maps
-from venue_owner_intent import OWNER_ID, REPOSITORY, body_hash, digest, receipt_key
+from venue_owner_intent import OWNER_ID, REPOSITORY, body_hash, digest, receipt_key, receipts
 from venue_owner_maps import MapsHold, NamedPlace
 from venue_owner_workflow import Workflow, main, production_publish
 from venue_review_cases import BOT
@@ -504,15 +504,9 @@ class MapsOwnerTests(unittest.TestCase):
                 self.assertFalse(self.sent or self.published)
 
     def test_salop_house_number_question_and_exact_single_field_revalidation(self):
+        self.salop_baseline()
         self.case(BLACK_LION_OSWESTRY)
         location = self.work.bundle['locations'][self.case_venue]
-        title = 'Black Lion Barn Retreat (Best pub for Sports)'
-        cid = accepted_cid(location)
-
-        def observed(number):
-            return NamedPlace(cid, title, f'{number} Salop Rd, Oswestry SY11 2RJ', location['lat'], location['lng'])
-
-        self.evidence.primary = lambda *_: observed(61)
         self.assertEqual(self.review(mail=True), 'awaiting-original-owner-reply')
         question = self.state()['question']
         self.assertEqual(question['field'], 'postal_directions')
@@ -527,25 +521,98 @@ class MapsOwnerTests(unittest.TestCase):
         row = dict(self.work.registry['venues'][self.case_venue]['listing'], venue_id=self.case_venue)
         with tempfile.TemporaryDirectory() as temporary:
             draft = Path(temporary) / 'draft'
-            source = Path(temporary) / 'source'
-            for name in (*RELEASE_FILES, *EXTRAS, 'audit/closed-review-decisions.json'):
-                path = source / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                data = (self.work.root / name).read_bytes()
-                path.write_bytes(data if path.suffix == '.pdf' else data.replace(b'\r\n', b'\n'))
+            source = self.work.root
             effect = stage(source, draft, ('maps-audit', self.case_venue, None), None, row,
-                           question['proposal'], self.evidence, reply, OWNER['login'], date.today())
+                           question['proposal'], self.evidence, reply, OWNER['login'], DAY)
             self.assertEqual(set(effect), {'directions_address'})
             self.assertEqual(effect['directions_address']['street'], '61 Salop Rd')
             self.assertEqual(read_json(draft / 'directory-release.json')['locations'][self.case_venue],
                              dict(location, **effect))
-            self.evidence.primary = lambda *_: observed(63)
+            self.assertEqual({name for name in (*RELEASE_FILES, *EXTRAS)
+                              if (draft / name).read_bytes() != (source / name).read_bytes()},
+                             {'venue-registry.json', 'directory-release.json'})
+            self.evidence.primary = self.salop_panel(63)
             with self.assertRaisesRegex(EvidenceHold, 'named-maps-proposal-changed'):
                 stage(source, draft, ('maps-audit', self.case_venue, None), None, row,
-                      question['proposal'], self.evidence, reply, OWNER['login'], date.today())
+                      question['proposal'], self.evidence, reply, OWNER['login'], DAY)
         self.assertEqual(self.review(), 'superseded')
         self.assertEqual(self.state()['question']['proposal']['street'], '63 Salop Rd')
         self.assertFalse(self.published)
+
+    def salop_baseline(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        source = Path(temporary.name)
+        checkout = self.work.root
+        for name in (*RELEASE_FILES, *EXTRAS, 'audit/closed-review-decisions.json'):
+            if name in ('directory-release.json', 'venue-registry.json'):
+                continue
+            path = source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = (checkout / name).read_bytes()
+            path.write_bytes(data if path.suffix == '.pdf' else data.replace(b'\r\n', b'\n'))
+        # Restore the pin-derived directions and keep the earlier CAMRA evidence and review history.
+        registry = self.work.registry
+        registry['venues'][BLACK_LION_OSWESTRY].pop('reviewed_postal_address', None)
+        bundle = build_bundle(read_rows(source / 'pubs.csv'), read_json(source / 'directory-meta.json'),
+                              read_json(source / 'pub-coordinates.json')['coordinates'],
+                              read_json(source / 'coordinate-verification.json'),
+                              read_json(source / 'trading-notices.json'), registry)
+        write_json(source / 'venue-registry.json', registry)
+        write_json(source / 'directory-release.json', bundle)
+        self.public = public_at(source)
+        self.work.root, self.work.bundle = source, bundle
+        self.evidence.primary = self.salop_panel(61)
+
+    def salop_panel(self, number):
+        def observe(_row, location, *_):
+            return NamedPlace(accepted_cid(location), 'Black Lion Barn Retreat (Best pub for Sports)',
+                              f'{number} Salop Rd, Oswestry SY11 2RJ', location['lat'], location['lng'])
+        return observe
+
+    def test_salop_approved_directions_read_back_and_replay_without_another_question(self):
+        self.salop_baseline()
+        self.case(BLACK_LION_OSWESTRY, fields={'maps_name': 'primary_agrees', 'maps_link': 'exact_visitor_readback',
+                                              'maps_point': 'approved_saved_point'})
+        self.assertEqual(self.review(mail=True), 'awaiting-original-owner-reply')
+        reply = self.reply('Approve')
+        issue = self.api.issues[self.number]
+        event = {'issue': issue, 'comment': reply}
+        key = receipt_key(issue, reply)
+        candidate = 'c' * 40
+
+        def publish(target, owner_key, number, payload, tag, case, row, scope, original, evidence, effect):
+            self.assertEqual((owner_key, original), (key, reply))
+            self.assertEqual(authorize(self.work, payload, evidence)[2], scope)
+            self.assertEqual(set(effect), {'directions_address'})
+            _, self.work.bundle, self.work.registry = public_at(target)
+            self.api.commit = self.work.head = candidate
+            self.work.record(number, 'staged', key, 'Candidate staged', candidate)
+            self.work.effect_on_main = lambda sha, tag, decision: (sha, decision) == (candidate, key)
+            return 'promoted'
+
+        publisher = Mock(side_effect=publish)
+
+        def review_event():
+            return review(self.work, self.number, self.evidence, publisher, DAY, event=event, allow_mail=True)
+
+        with patch.object(self.work, 'directions_visitor', wraps=self.work.directions_visitor) as visit:
+            self.assertEqual(review_event(), 'promoted')
+            found = context(self.work, self.number)
+            self.assertEqual(found[4]['directions_address']['street'], '61 Salop Rd')
+            self.assertIn('CAMRA records 59 Salop Road while the published directions use 61 Salop Rd.',
+                          secondary_disagreements(*found[3:]))
+            self.assertEqual(review_event(), 'closed')
+            self.assertEqual(self.state()['fields']['postal_directions'], 'directions_readback')
+            self.assertIsNone(self.state()['question'])
+            self.assertEqual(receipts(self.api.comments).get(('public', key)), candidate)
+            writes = list(self.api.writes)
+            self.assertEqual(review_event(), 'ignored')
+            self.assertEqual(self.review(mail=True), 'ignored')
+            self.assertEqual(self.api.writes, writes)
+            publisher.assert_called_once()
+            visit.assert_called_once()
+        self.assertEqual(len(self.sent), 1)
 
     def test_two_checks_can_finish_an_ambiguous_building_without_confirming_it(self):
         self.complete_targeted_checks(BLACK_BULL)

@@ -294,9 +294,12 @@ def question_view(found, states, question, reply, revalidation):
                         return blocked(title, 'The publisher will check the published change again.',
                                        'The approved change reached its public verification retry limit.')
                     step = f"The publisher retries public verification {retry_day(failure)}."
+                elif not effect:
+                    return investigating(f'validate the staged {FIELDS[field]}',
+                                         'The publisher will check protected validation and publication.',
+                                         'A candidate was staged for the owner reply. Publication is unconfirmed.')
                 else:
-                    step = ('The publisher will verify the public change.' if effect
-                            else 'The publisher will validate and publish the approved change.')
+                    step = 'The publisher will verify the public change.'
                 return status_view('Approved', f'verify the approved {FIELDS[field]}', step,
                                    'The publisher has recorded a candidate for this reply.')
             if fresh:

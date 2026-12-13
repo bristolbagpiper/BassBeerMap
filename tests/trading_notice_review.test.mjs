@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -6,13 +7,13 @@ import { deflateSync } from 'node:zlib';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { runWorkflow } = await import(pathToFileURL(path.join(root, 'trading_notice_workflow.mjs')));
-const { readCase } = await import(pathToFileURL(path.join(root, 'trading_notice_review.mjs')));
+const { caseKey, readCase } = await import(pathToFileURL(path.join(root, 'trading_notice_review.mjs')));
 const OWNER = { id: 17, login: 'repo-owner', type: 'User' };
 const BOT = { id: 41898282, login: 'github-actions[bot]', type: 'Bot' };
 const COMMIT = 'a'.repeat(40);
 const DEC_03 = Date.parse('2026-12-03T12:00:00Z');
 
-function mockGitHub(issueFiveBody) {
+function mockGitHub(issueFiveBody, repository = 'acme/BassBeerMap') {
   const issues = new Map([[5, { number: 5, title: 'Existing owner review queue', body: issueFiveBody,
     state: 'open', user: BOT, html_url: 'https://github.test/issues/5', comments: [] }]]);
   const calls = [];
@@ -21,13 +22,27 @@ function mockGitHub(issueFiveBody) {
   let latestCommit = COMMIT;
   let publicBytes;
   let publicMatches = false;
+  const edited = new Set();
   const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+  const comments = () => [...issues.values()].flatMap(issue => issue.comments);
   const fetcher = async (url, options = {}) => {
     const href = String(url); calls.push({ url: href, method: options.method ?? 'GET' });
     if (href === 'https://bassbeermap.com/directory-release.json') {
       return new Response(publicMatches ? publicBytes : Buffer.from('old public bytes'), { status: 200 });
     }
-    const endpoint = new URL(href).pathname.replace('/repos/acme/BassBeerMap', '');
+    const endpoint = new URL(href).pathname.replace(`/repos/${repository}`, '');
+    if (endpoint === '/graphql') {
+      const { variables: { id } } = JSON.parse(options.body);
+      const comment = comments().find(comment => comment.node_id === id);
+      return json({ data: { node: comment && { id, url: comment.html_url, body: comment.body,
+        createdAt: comment.created_at, updatedAt: comment.updated_at,
+        lastEditedAt: edited.has(id) ? comment.updated_at : null } } });
+    }
+    const direct = /^\/issues\/comments\/(\d+)$/.exec(endpoint);
+    if (direct) {
+      const comment = comments().find(comment => comment.id === Number(direct[1]));
+      return comment ? json(comment) : json({}, 404);
+    }
     if (endpoint === '/commits/main') return json({ sha: latestCommit });
     if (endpoint === '/issues' && (!options.method || options.method === 'GET')) {
       return json([...issues.values()].map(({ comments, ...issue }) => issue));
@@ -55,7 +70,7 @@ function mockGitHub(issueFiveBody) {
     return json(issue);
   };
   return {
-    fetcher, issues, calls,
+    fetcher, issues, calls, edited,
     setLoseCreate() { loseFirstCreateResponse = true; },
     setLatestCommit(value) { latestCommit = value; },
     publish(bytes) { publicBytes = Buffer.from(bytes); publicMatches = true; },
@@ -399,4 +414,218 @@ test('an edited or deleted owner decision cannot be promoted by recovery', async
   await scan('2026-12-04');
   assert.equal(caseState(issue).manual.id, 601);
   assert.deepEqual(calls, []);
+});
+
+function editorialFixtures(count, { text = 'Café warning.', body } = {}) {
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  return Array.from({ length: count }, (_, index) => {
+    const number = index + 20;
+    const notice = { venue_id: `fixture-editorial-${index}`, review_by: '2026-12-03', published_at: '2026-11-19',
+      source: 'Fixture operator', source_url: 'https://fixture.example.org/notice', text };
+    const venue = { venue_id: notice.venue_id, pub_name: `Fixture venue ${index}`, place_name: 'Fixture place' };
+    const state = { notice, venue, key: caseKey(notice), delivery: 'accepted' };
+    const marker = Buffer.from(JSON.stringify(state)).toString('base64url');
+    const issue = { number, state: 'open', user: BOT, html_url: `https://github.com/${OWNER.login}/BassBeerMap/issues/${number}`,
+      created_at: '2026-12-03T00:00:00Z',
+      body: `Existing due case.\n\n<!-- bassbeermap-trading-review:v1:${marker} -->` };
+    const { comment } = ownerEvent(issue, 700 + index, body ?? ([' \tKeEp\r\n', 'keep', '\vWiThDrAw\f'][index] ?? 'keep'));
+    Object.assign(comment, { created_at: '2026-12-04T00:01:00Z', updated_at: '2026-12-04T00:01:00Z',
+      node_id: `IC_fixture_${index}`, performed_via_github_app: null });
+    const replyKey = hash(JSON.stringify([number, comment.id, hash(comment.body)]));
+    const binding = hash(JSON.stringify(notice, Object.keys(notice).sort()).replace(/[\u007f-\uffff]/g,
+      char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0')));
+    const ack = `Acknowledgement for checked review.\n\n<!-- bass-owner-decision:v1:ack:${replyKey}:${binding} -->`;
+    return { ...issue, comments: [comment, { user: BOT, body: ack }] };
+  });
+}
+
+export function editorialHarness({ fixtures = editorialFixtures(3), owner = OWNER, repository = `${owner.login}/BassBeerMap` } = {}) {
+  const gh = mockGitHub('Unrelated issue', repository);
+  const candidate = 'b'.repeat(40);
+  const rows = [], notices = [];
+  for (const issue of fixtures) {
+    gh.issues.set(issue.number, issue);
+    const state = readCase(issue);
+    if (state) {
+      notices.push(state.notice);
+      rows.push(state.venue);
+    }
+  }
+  const manifest = { schema_version: 1, notices, manual_hides: [] };
+  const bundle = { schema_version: 1, rows, locations: Object.fromEntries(rows.map(row => [row.venue_id, { lat: 51, lon: -2 }])),
+    trading_notices: Object.fromEntries(notices.map(notice => [notice.venue_id, notice])) };
+  const snapshots = new Map();
+  function save(sha, manifest, bundle) {
+    snapshots.set(sha, { manifestBytes: Buffer.from(JSON.stringify(manifest)), bundleBytes: Buffer.from(JSON.stringify(bundle)) });
+  }
+  save(COMMIT, manifest, bundle);
+  const calls = [];
+  const publisher = {
+    run: 'https://github.test/actions/runs/1', snapshot: sha => snapshots.get(sha),
+    async stage({ base, changes }) {
+      calls.push('stage');
+      assert.equal(base, gh.commit);
+      const after = structuredClone(bundle);
+      for (const { old, expected } of changes) {
+        assert.deepEqual(old, after.trading_notices[old.venue_id]);
+        if (expected === null) {
+          delete after.trading_notices[old.venue_id];
+        } else {
+          const issue = fixtures.find(issue => readCase(issue)?.notice.venue_id === old.venue_id);
+          const stamp = issue.comments.find(comment => comment.user.type === 'User').created_at;
+          const next = new Date(Date.parse(stamp.slice(0, 10)) + 14 * 86400000).toISOString().slice(0, 10);
+          assert.deepEqual(expected, { ...old, review_by: next });
+          after.trading_notices[old.venue_id] = expected;
+        }
+      }
+      save(candidate, { ...manifest, notices: Object.values(after.trading_notices) }, after);
+      return candidate;
+    },
+    async promote(sha, { guards }) {
+      calls.push('promote');
+      for (const guard of guards) {
+        const issue = gh.issues.get(guard.number);
+        assert.equal(guard.body, issue.body);
+        assert.deepEqual(guard.comment, issue.comments.find(comment => comment.user.type === 'User'));
+        assert.equal(readCase(issue).decision.kind, 'owner-editorial');
+      }
+      gh.setLatestCommit(sha);
+    },
+    async pages(sha) {
+      calls.push('pages');
+      assert.ok(fixtures.every(issue => issue.state === 'open'));
+      gh.publish(snapshots.get(sha).bundleBytes);
+    },
+  };
+  const targets = fixtures.map(issue => [issue.number, issue.comments[0].id]);
+  const run = ({ type = 'workflow_dispatch', pairs = targets, issue = fixtures[0], day = '2026-12-04',
+    sender = owner, env = {}, mutateEvent, publisher: selected = publisher } = {}) => {
+    const event = { repository: { owner, full_name: repository }, sender };
+    if (type === 'issue_comment') Object.assign(event, { action: 'created', issue, comment: { ...issue.comments[0] } });
+    mutateEvent?.(event);
+    return runWorkflow({
+      env: { GITHUB_REPOSITORY: repository, GH_TOKEN: 'mock', GITHUB_EVENT_NAME: type, GITHUB_REF: 'refs/heads/main',
+        BASS_OWNER_DECISION_WORKER: '1', GITHUB_REPOSITORY_OWNER: owner.login,
+        GITHUB_REPOSITORY_OWNER_ID: String(owner.id), GITHUB_ACTOR_ID: String(owner.id), GITHUB_ACTOR: owner.login,
+        GITHUB_TRIGGERING_ACTOR: owner.login,
+        ...(type === 'workflow_dispatch' && { BASS_TRADING_REPLY_TARGETS: JSON.stringify(pairs) }), ...env },
+      event, ...snapshots.get(gh.commit), commit: gh.commit, now: Date.parse(`${day}T12:00:00Z`), fetcher: gh.fetcher,
+      smtp: async () => { calls.push('mail'); throw new Error('No SMTP on these cases'); }, publisher: selected,
+    });
+  };
+  return { run, calls, gh, fixtures, targets, manifest, bundle, snapshots, save, candidate, publisher };
+}
+
+test('targeted editorial replay batches only the original replies and closes after exact public readback', async () => {
+  const harness = editorialHarness();
+  const { run, fixtures, calls, gh, candidate, bundle, snapshots } = harness;
+  const before = fixtures.map(issue => issue.comments.length);
+  const result = await run();
+  assert.deepEqual(calls, ['stage', 'promote', 'pages']);
+  assert.deepEqual(result.pending, []);
+  assert.deepEqual(result.replies.map(reply => reply.action), ['still-accurate', 'still-accurate', 'withdraw']);
+  const after = JSON.parse(snapshots.get(candidate).bundleBytes);
+  assert.deepEqual(after.rows, bundle.rows);
+  assert.deepEqual(after.locations, bundle.locations);
+  for (const [index, issue] of fixtures.entries()) {
+    const state = readCase(issue);
+    assert.equal(issue.state, 'closed');
+    assert.equal(state.verified.commit, candidate);
+    assert.equal(state.decision.commentUrl, issue.comments[0].html_url);
+    assert.equal(state.decision.evidence, undefined);
+    assert.equal(state.decision.url, undefined);
+    assert.match(issue.body, /Owner editorial decision/);
+    assert.equal(issue.comments.length, before[index], 'keeps the existing acknowledgement');
+  }
+  const writes = () => gh.calls.filter(call => call.method === 'PATCH' || call.method === 'POST' && !call.url.endsWith('/graphql'));
+  assert.ok(writes().every(call => fixtures.some(issue => call.url.endsWith(`/issues/${issue.number}`))));
+  const count = writes().length;
+  assert.deepEqual(await run({ day: '2026-12-05' }), result);
+  await run({ type: 'schedule', day: '2026-12-05' });
+  assert.equal(writes().length, count);
+  assert.deepEqual(calls, ['stage', 'promote', 'pages']);
+});
+
+test('ordinary issue comments and the native daily worker handle editorial replies', async () => {
+  for (const type of ['issue_comment', 'schedule']) {
+    const { run, fixtures, calls } = editorialHarness({ fixtures: editorialFixtures(1) });
+    await run({ type, day: '2026-12-06' });
+    assert.equal(readCase(fixtures[0]).decision.expected.review_by, '2026-12-18');
+    assert.equal(fixtures[0].state, 'closed');
+    assert.deepEqual(calls, ['stage', 'promote', 'pages']);
+  }
+});
+
+test('simple closure notices reject bare editorial replies in every entry point', async () => {
+  for (const [text, body] of [
+    ['The venue is temporarily closed. Check before travelling.', ' \tKeEp\r\n'],
+    ['CAMRA reports the premİses as permanently closed (sİnce ٢٠٢٦-١١-٢٠). ChecK before travellİng.', '\vWithDRAW\f'],
+  ]) {
+    const { run, fixtures: [issue], calls } = editorialHarness({ fixtures: editorialFixtures(1, { text, body }) });
+    assert.equal((await run({ type: 'issue_comment' })).reply, 'ignored');
+    await run({ type: 'schedule' });
+    await assert.rejects(run(), /no eligible original editorial reply/);
+    assert.equal(readCase(issue).decision, undefined);
+    assert.equal(issue.state, 'open');
+    assert.deepEqual(calls, []);
+
+    const { key } = readCase(issue);
+    issue.comments[0].body = `/review-trading-notice ${key} withdraw https://camra.org.uk/pubs/fixture-123456\nEvidence: A dated listing confirms the current closure review.`;
+    assert.equal((await run({ type: 'issue_comment', publisher: null })).reply, 'withdraw');
+    assert.equal(readCase(issue).decision.kind, undefined);
+    assert.match(issue.body, /Owner decision recorded: withdraw/);
+    assert.doesNotMatch(issue.body, /exactly `(?:keep|withdraw)`/);
+  }
+});
+
+test('main effect alone cannot close the editorial case and recovery does not renew it again', async () => {
+  const { run, fixtures, calls, publisher } = editorialHarness({ fixtures: editorialFixtures(1) });
+  assert.deepEqual((await run({ publisher: { ...publisher, pages: async () => {} } })).pending, [fixtures[0].number]);
+  assert.equal(fixtures[0].state, 'open');
+  assert.deepEqual(calls, ['stage', 'promote']);
+  assert.deepEqual((await run({ day: '2026-12-06' })).pending, []);
+  assert.deepEqual(calls, ['stage', 'promote', 'pages']);
+  assert.equal(readCase(fixtures[0]).decision.expected.review_by, '2026-12-18');
+});
+
+test('targeted replay rejects an ineligible original without mutating any case in its batch', async () => {
+  const invalidWords = { partial: 'keep open', multiLine: 'keep\nwithdraw',
+    unicodeSpace: '\u00a0keep', unicodeLineSeparator: 'keep\u2028', unicodeLetter: '\u212aeep',
+    asciiControl: '\x1ckeep', status: 'reopened', punctuation: 'withdraw.' };
+  const attacks = {
+    ...Object.fromEntries(Object.entries(invalidWords).map(([name, body]) => [name, ({ issue, reply }) => {
+      reply.body = body;
+      issue.comments.pop();
+    }])),
+    structured: ({ issue, reply }) => { reply.body = `/review-trading-notice ${readCase(issue).key} withdraw`; },
+    edited: ({ reply }) => { reply.updated_at = '2026-12-04T00:02:00Z'; },
+    sameSecondEdit: ({ reply, gh }) => gh.edited.add(reply.node_id),
+    wrongBinding: ({ issue }) => { issue.comments[1].body = issue.comments[1].body.replace(/:[0-9a-f]{64} -->$/, `:${'0'.repeat(64)} -->`); },
+    deleted: ({ issue }) => issue.comments.shift(),
+    app: ({ reply }) => { reply.performed_via_github_app = { id: 1 }; },
+    bot: ({ reply }) => { reply.user = BOT; },
+    superseded: ({ issue, reply }) => issue.comments.push({ ...reply, id: reply.id + 80, body: 'Wait',
+      html_url: `${issue.html_url}#issuecomment-${reply.id + 80}` }),
+    premature: ({ issue }) => { issue.created_at = '2026-12-05T00:00:00Z'; },
+    ownerIssue: ({ issue }) => { issue.user = OWNER; },
+    pr: ({ issue }) => { issue.pull_request = {}; },
+    duplicate: ({ issue, gh }) => gh.issues.set(90, { ...issue, number: 90 }),
+    ambiguous: ({ issue }) => { issue.body = '<!-- bass-venue-review:coordinate:fixture -->\n\n' + issue.body; },
+    wrongIssue: ({ targets }) => { targets[1][1] = targets[0][1] + 1_000; },
+    duplicateId: ({ targets }) => { targets[1][1] = targets[0][1]; },
+    stale: ({ harness }) => harness.save(COMMIT, { ...harness.manifest, notices: [] }, harness.bundle),
+    overdue: ({ options }) => { options.day = '2026-12-11'; },
+    untrusted: ({ options }) => { options.sender = { ...OWNER, id: 404 }; },
+    untrustedRerun: ({ options }) => { options.env = { GITHUB_TRIGGERING_ACTOR: 'another-user' }; },
+    mixedDispatch: ({ options }) => { options.mutateEvent = event => { event.inputs = { owner_decision: 'other' }; }; },
+  };
+  for (const [name, mutate] of Object.entries(attacks)) {
+    const harness = editorialHarness();
+    const { gh, fixtures, run, calls, targets } = harness;
+    const issue = fixtures[1], reply = issue.comments[0], options = {};
+    mutate({ harness, gh, issue, reply, options, targets });
+    await assert.rejects(run(options), undefined, name);
+    assert.deepEqual(calls, [], name);
+    assert.ok(!gh.calls.some(call => call.method === 'PATCH' || call.method === 'POST' && !call.url.endsWith('/graphql')), name);
+  }
 });

@@ -2,18 +2,22 @@
 
 import base64
 import re
-from datetime import date
+from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
 
 from bass_maps_case_evidence import literal, plain
 from owner_location_review import listing_snapshot
-from venue_owner_evidence import NOTICE_CLOSURE
-from venue_owner_intent import (REPOSITORY, TRADING, bot, identity, latest_owner, load_strict,
-                                original, owner_scope, receipt_key, receipts)
+from venue_owner_intent import (NOTICE_CLOSURE, REPOSITORY, TRADING, bot, editorial_binding, editorial_command,
+                                identity, latest_owner, load_strict, original, owner_scope, receipt_key, receipts)
 
 
 TITLE = 'Trading notice review: '
 COMMAND = '/review-trading-notice'
+EDITORIAL = 'owner-editorial'
+EDITORIAL_INSTRUCTIONS = (
+    'Reply with exactly `keep` to keep the existing notice and set its next review 14 days after your reply (UTC), '
+    'or exactly `withdraw` to remove only the notice. These editorial replies leave the venue and pin in place.'
+)
 ARCHIVE = '\n\n<details>\n<summary>Original review and technical history</summary>\n\n'
 DELIVERY = {
     'new': 'Pending',
@@ -99,7 +103,7 @@ def _options(state):
     return '\n\n'.join(lines)
 
 
-def _head(state, status):
+def _head(state, status, *, short=None):
     notice = state['notice']
     label, _, summary = NEXT[status]
     text = notice['text']
@@ -109,7 +113,15 @@ def _head(state, status):
         f"**Review due:** {notice['review_by']} (UTC)",
     ]
     if status == 'answer':
-        lines.append('**Reply:** Open “Reply options” below and copy one template. If unsure, choose **Cannot verify**.')
+        if short is None:
+            short = not NOTICE_CLOSURE.fullmatch(text)
+        if short:
+            lines.extend((
+                '**`keep`** keeps the notice as written and schedules the next review 14 days after your comment (UTC).',
+                '**`withdraw`** removes the notice only. The venue stays on the map.',
+            ))
+        else:
+            lines.append('**Reply:** Open “Reply options” below and copy one template. If unsure, choose **Cannot verify**.')
     return '\n\n'.join((*lines, _options(state)))
 
 
@@ -130,7 +142,8 @@ def _legacy_body(issue, visible, state):
     """Unwrap our presentation and accept only the native trading review format."""
     if ARCHIVE in visible:
         head, archived = visible.split(ARCHIVE, 1)
-        if not any(head == _head(state, status) and issue['title'] == _title(state, status) for status in NEXT):
+        if not any(issue['title'] == _title(state, status) and
+                   head in (_head(state, status, short=True), _head(state, status, short=False)) for status in NEXT):
             return None
         match = re.fullmatch(r'(`{3,})text\n(.*)\n\1\n\n</details>', archived, re.S)
         if not match or _archive(match[2]) != ARCHIVE + archived:
@@ -148,22 +161,40 @@ def _legacy_body(issue, visible, state):
     source = notice.get('source') or 'Source'
     if notice.get('source_url'):
         source += f" — {notice['source_url']}"
-    start = '\n\n'.join((
+    head = '\n\n'.join((
         f"{venue['pub_name']} | {venue['place_name']}",
         'Is the trading notice still accurate, or should it be amended or withdrawn?',
         f"Review by {notice['review_by']} (UTC).", f"Notice: {notice['text']}",
         f'Existing evidence: {source}', '### Owner response',
+    ))
+    commands = '\n\n'.join((
         'Post one command below as a new comment from the repository owner account. Replace the date and URL with your values.',
         *(f'`{command}`' for command in _commands(state['key'])),
     ))
-    if (visible.startswith(start + '\n\n') and '<!-- bass' not in visible
+    starts = (head + '\n\n' + commands + '\n\n',
+              head + '\n\n' + EDITORIAL_INSTRUCTIONS + '\n\n' + commands + '\n\n')
+    if (visible.startswith(starts) and '<!-- bass' not in visible
             and visible.endswith(f"\n\n### Reminder delivery\n\n{DELIVERY[state['delivery']]}")):
         return visible
     return None
 
 
+def _short_decision(decision):
+    if decision.keys() == {'kind', 'action', 'expected', 'id', 'commentUrl', 'submittedDay'}:
+        return {'still-accurate': 'keep', 'withdraw': 'withdraw'}.get(decision['action'])
+    return None
+
+
 def _effect(decision, old):
     action = decision['action']
+    if 'kind' in decision:
+        command = _short_decision(decision) if decision['kind'] == EDITORIAL else None
+        day = decision['submittedDay']
+        if not command or NOTICE_CLOSURE.fullmatch(old['text']) or not _day(day) or day < old['review_by']:
+            return False
+        expected = None if command == 'withdraw' else dict(
+            old, review_by=(date.fromisoformat(day) + timedelta(days=14)).isoformat())
+        return decision['expected'] == expected
     if action == 'cannot-verify':
         return 'expected' not in decision and 'evidence' not in decision and 'url' not in decision
     if action not in ('withdraw', 'still-accurate', 'amend'):
@@ -190,7 +221,7 @@ def _effect(decision, old):
     return expected == updated
 
 
-def _decision_reply(decision, state, reply):
+def _decision_reply(decision, state, reply, issue, comments):
     if not reply or reply['id'] != decision['id'] or reply['html_url'] != decision['commentUrl']:
         return False
     if reply['created_at'] != reply.get('updated_at'):
@@ -198,6 +229,11 @@ def _decision_reply(decision, state, reply):
     day = reply['created_at'][:10]
     if not _day(day) or decision.get('submittedDay', day) != day:
         return False
+    if decision.get('kind') == EDITORIAL:
+        return (original(reply) and editorial_command(reply['body'], state['notice']) == _short_decision(decision)
+                and sum(item.get('id') == reply['id'] for item in comments) == 1
+                and datetime.fromisoformat(reply['created_at']) >= datetime.fromisoformat(issue['created_at'])
+                and editorial_binding(issue, state['notice'], reply, comments))
     action = decision['action']
     lines = [f"{COMMAND} {state['key']} {action}"]
     if action != 'cannot-verify':
@@ -213,10 +249,8 @@ def _decision_reply(decision, state, reply):
     return reply['body'].replace('\r\n', '\n').removesuffix('\n') == '\n'.join(lines)
 
 
-def _structured_status(state, reply, matches_release, exact_effect):
+def _structured_status(state, reply, matches_release, exact_effect, reply_matches):
     decision = state.get('decision')
-    if decision and not _effect(decision, state['notice']):
-        return None
     if not matches_release and not exact_effect:
         return None
     manual = state.get('manual')
@@ -233,7 +267,7 @@ def _structured_status(state, reply, matches_release, exact_effect):
         return ('fresh' if reply['created_at'] != reply.get('updated_at') else 'reply') if reply else None
     if reply and reply['id'] > decision['id']:
         return 'fresh' if reply['created_at'] != reply.get('updated_at') else 'reply'
-    if not _decision_reply(decision, state, reply):
+    if not reply_matches:
         return 'failure'
     if decision['action'] == 'cannot-verify':
         return 'evidence'
@@ -253,6 +287,8 @@ def _ordinary_status(issue, comments, state, reply, matches_release, published_n
         if not matches_release:
             return None
         return 'reply' if reply['body'].startswith(COMMAND + ' ') else 'fresh'
+    if editorial_command(reply['body'], state['notice']):
+        return 'reply' if matches_release else None
     key = receipt_key(issue, reply)
     seen = receipts(comments)
     if ('public', key) in seen:
@@ -304,25 +340,27 @@ def _present(issue, comments, bundle, registry):
     archived = _legacy_body(issue, body[:marker.start()], state)
     if archived is None:
         return None
-    comments = [item for item in comments if type(item.get('id')) is int and item['id'] > 0
-                and item.get('html_url') == _comment_reference(issue, item['id'])]
-    reply = latest_owner(issue, comments)
     published_notice = bundle['trading_notices'].get(identifier)
     matches_release = published_notice == notice
     decision = state.get('decision')
     if 'decision' in state and (not isinstance(decision, dict) or type(decision['id']) is not int
                                 or not 0 < decision['id'] < 2**53
-                                or decision['commentUrl'] != _comment_reference(issue, decision['id'])):
+                                or decision['commentUrl'] != _comment_reference(issue, decision['id'])
+                                or not _effect(decision, notice)):
         return None
+    reply = latest_owner(issue, comments, editorial=bool(decision and decision.get('kind') == EDITORIAL))
     if decision or state.get('manual'):
         exact_effect = bool(decision and 'expected' in decision and decision['expected'] == published_notice)
-        status = _structured_status(state, reply, matches_release, exact_effect)
-        if not matches_release and (not decision or not _decision_reply(decision, state, reply)):
+        reply_matches = bool(decision and _decision_reply(decision, state, reply, issue, comments))
+        status = _structured_status(state, reply, matches_release, exact_effect, reply_matches)
+        if not matches_release and not reply_matches:
             return None
     else:
         if any(key in state for key in ('manual', 'progress', 'attempt', 'stale')):
             return None
-        status = _ordinary_status(issue, comments, state, reply, matches_release, published_notice)
+        bound_comments = [item for item in comments if type(item.get('id')) is int and item['id'] > 0
+                          and item.get('html_url') == _comment_reference(issue, item['id'])]
+        status = _ordinary_status(issue, bound_comments, state, reply, matches_release, published_notice)
     if status is None:
         return None
     new_body = _head(state, status) + _archive(archived) + marker[0]

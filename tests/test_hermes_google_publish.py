@@ -255,16 +255,15 @@ class HermesGooglePublishTests(unittest.TestCase):
     def test_git_repository_mode_reads_only_the_explicit_commit_objects(self):
         commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, check=True,
                                 capture_output=True, text=True).stdout.strip()
-        temporary, state_dir, _, _ = self.make_case()
-        self.addCleanup(temporary.cleanup)
-        # The contract under test is the exact `git show <commit>:<path>` data
-        # staging helper used by CLI repository mode; no checkout/branch writes.
         from hermes_google_publish import _stage_commit_data
-        staged = Path(temporary.name) / 'staged'
-        staged.mkdir()
-        _stage_commit_data(ROOT, commit, staged)
-        self.assertEqual(read_json(staged / 'directory-release.json'), self.bundle)
-        self.assertEqual(read_json(staged / 'venue-registry.json'), self.registry)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            staged = Path(temporary)
+            _stage_commit_data(ROOT, commit, staged)
+            for name in ('directory-release.json', 'venue-registry.json'):
+                with self.subTest(name=name):
+                    expected = subprocess.check_output(['git', 'cat-file', 'blob', f'{commit}:{name}'], cwd=ROOT)
+                    self.assertEqual(read_json(staged / name), json.loads(expected))
 
 
 if __name__ == '__main__':

@@ -212024,6 +212024,67 @@
         "postcode": "GU14 6LR",
         "pub_name": "Squirrel"
       },
+      "maps_point_approvals": [
+        {
+          "checked_at": "2026-12-14",
+          "comment_id": 7715576522,
+          "google_address": "125 Park Rd, Farnborough GU14 6LR, United Kingdom",
+          "google_link": {
+            "maps_url": "https://www.google.com/maps?cid=11903303823622052280"
+          },
+          "google_place_id": "",
+          "google_point": {
+            "lat": 51.2805407,
+            "lng": -0.7381497
+          },
+          "google_postcode": "GU14 6LR",
+          "google_title": "The Squirrel",
+          "previous_directions": {
+            "checked_at": "2026-12-03",
+            "postcode": "GU14 6LR",
+            "street": "125 Park Road"
+          },
+          "previous_google_listing": {
+            "maps_url": "https://www.google.com/maps?cid=11903303823622052280",
+            "place_name": "North Camp",
+            "postcode": "GU14 6LR",
+            "pub_name": "Squirrel"
+          },
+          "previous_pin": {
+            "additional_checks": {
+              "fsa": {
+                "name_matches": 0,
+                "postcode_matches": 0,
+                "records_returned": 0,
+                "status": "no_postcode_match"
+              }
+            },
+            "evidence": [
+              {
+                "checked_at": "2026-12-03",
+                "match": "primary_named_venue_full_postcode_and_address",
+                "reference_address": "125 Park Road",
+                "reference_coordinate": {
+                  "lat": 51.28045097,
+                  "lng": -0.738272667
+                },
+                "reference_locality": "North Camp",
+                "reference_name": "Squirrel, North Camp - Central Island Bar",
+                "reference_postcode": "GU14 6LR",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/151238"
+              }
+            ],
+            "lat": 51.28045097,
+            "lng": -0.738272667,
+            "source": "camra-primary"
+          },
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/102#issuecomment-7715576522",
+          "reviewed_by": "bristolbagpiper",
+          "source_url": "https://www.google.com/maps?cid=11903303823622052280",
+          "venue_key": "squirrel|north camp|gu14 6lr"
+        }
+      ],
       "verification_attempt": {
         "checked_at": "2026-12-03",
         "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
@@ -212049,33 +212110,28 @@
         "status": "confirmed"
       },
       "verified_pin": {
-        "additional_checks": {
-          "fsa": {
-            "name_matches": 0,
-            "postcode_matches": 0,
-            "records_returned": 0,
-            "status": "no_postcode_match"
-          }
-        },
         "evidence": [
           {
-            "checked_at": "2026-12-03",
-            "match": "primary_named_venue_full_postcode_and_address",
-            "reference_address": "125 Park Road",
+            "checked_at": "2026-12-14",
+            "match": "owner_approved_current_named_panel_and_exact_google_marker",
+            "provider_premises_id": "11903303823622052280",
+            "reference_address": "125 Park Rd, Farnborough GU14 6LR, United Kingdom",
             "reference_coordinate": {
-              "lat": 51.28045097,
-              "lng": -0.738272667
+              "lat": 51.2805407,
+              "lng": -0.7381497
             },
-            "reference_locality": "North Camp",
-            "reference_name": "Squirrel, North Camp - Central Island Bar",
+            "reference_name": "The Squirrel",
             "reference_postcode": "GU14 6LR",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/151238"
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/102#issuecomment-7715576522",
+            "reviewed_by": "bristolbagpiper",
+            "source": "google-maps-named-place",
+            "source_url": "https://www.google.com/maps?cid=11903303823622052280",
+            "url": "https://www.google.com/maps?cid=11903303823622052280"
           }
         ],
-        "lat": 51.28045097,
-        "lng": -0.738272667,
-        "source": "camra-primary"
+        "lat": 51.2805407,
+        "lng": -0.7381497,
+        "source": "owner-reviewed-google-maps"
       }
     },
     "v-ceae4c50-fc62-580c-b6de-a0769bf742b2": {

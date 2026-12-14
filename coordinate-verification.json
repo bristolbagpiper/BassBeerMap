@@ -65574,26 +65574,29 @@
       "venue_id": "v-ee75a1d9-0c48-5ce8-a455-da728c0f0c74"
     },
     "squirrel|north camp|gu14 6lr": {
-      "coordinate_source": "camra-primary",
+      "coordinate_source": "owner-reviewed-google-maps",
       "display_precision": "venue",
       "evidence": [
         {
-          "checked_at": "2026-12-03",
-          "match": "primary_named_venue_full_postcode_and_address",
-          "reference_address": "125 Park Road",
+          "checked_at": "2026-12-14",
+          "match": "owner_approved_current_named_panel_and_exact_google_marker",
+          "provider_premises_id": "11903303823622052280",
+          "reference_address": "125 Park Rd, Farnborough GU14 6LR, United Kingdom",
           "reference_coordinate": {
-            "lat": 51.28045097,
-            "lng": -0.738272667
+            "lat": 51.2805407,
+            "lng": -0.7381497
           },
-          "reference_locality": "North Camp",
-          "reference_name": "Squirrel, North Camp - Central Island Bar",
+          "reference_name": "The Squirrel",
           "reference_postcode": "GU14 6LR",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/151238"
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/102#issuecomment-7715576522",
+          "reviewed_by": "bristolbagpiper",
+          "source": "google-maps-named-place",
+          "source_url": "https://www.google.com/maps?cid=11903303823622052280",
+          "url": "https://www.google.com/maps?cid=11903303823622052280"
         }
       ],
-      "lat": 51.28045097,
-      "lng": -0.738272667,
+      "lat": 51.2805407,
+      "lng": -0.7381497,
       "place_name": "North Camp",
       "postcode": "GU14 6LR",
       "premises_precision": "reference",

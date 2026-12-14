@@ -3,6 +3,7 @@
 from collections import defaultdict
 from itertools import combinations
 import re
+from time import sleep
 
 from bass_maps_assessment import (PIN_REVIEW_METRES, address_from_panel, checked_panel, observation_time,
                                   published_details, visitor_approval)
@@ -10,8 +11,8 @@ from bass_maps_case_evidence import RELEASE_LINK, link, literal, plain
 from bass_maps_case_intake import Intake, issue_comment, issue_number
 from bass_maps_cases import HEX, VENUE, digest, signatures
 from bass_maps_followthrough import SETTLED, accepted_cid, field_decisions, initial_state, journal_states
-from bass_maps_owner import (CLOSED_REASSESSMENT, authenticated_reply, close, evidence_problem, mail, mail_slot,
-                             make_question, observed_cids, reassessment_context, update, verified_original)
+from bass_maps_owner import (CLOSED_REASSESSMENT, authenticated_reply, close, evidence_problem, mail, mail_current,
+                             mail_slot, make_question, observed_cids, reassessment_context, update, verified_original)
 from directory_release import active_evidence, distance_metres, point_valid
 from google_listings import norm
 from request_pages_release import LIVE_URL
@@ -27,6 +28,7 @@ DUPLICATE = re.compile(rf'^<!-- bass-pin-duplicate:v1:({VENUE}):({VENUE}) -->$',
 DUPLICATE_RECORD = re.compile(rf'^<!-- bass-pin-duplicate-record:v1:([1-9]\d*):({VENUE}):({VENUE}):({HEX}) -->$', re.M)
 DUPLICATE_LABEL = 'Investigating'
 RETRYABLE = {'technical', 'unavailable', 'unreached'}
+DELIVERY_RETRY = {'delivery-pending', 'delivery-readback-unconfirmed', 'failed-pre-send'}
 VISITOR_HOLD = 'The current rendered visitor link could not be verified against this panel.'
 
 
@@ -157,9 +159,9 @@ class PinCases(Intake):
                     and decision['action'] == 'published' and pin.get('link') != accepted_cid(self.bundle['locations'][venue])):
                 yield venue
 
-    def live_thread(self, number, key):
+    def live_thread(self, number, key, *, allow_locked=False):
         issue, comments, anchored, body = super().live_thread(number, key)
-        if (issue.get('locked') or issue.get('comments', len(comments)) != len(comments)
+        if ((issue.get('locked') and not allow_locked) or issue.get('comments', len(comments)) != len(comments)
                 or len({item['id'] for item in comments}) != len(comments)
                 or any(bot(item.get('user')) and item['created_at'] != item['updated_at']
                        and any(token in item['body'] for token in (
@@ -167,6 +169,53 @@ class PinCases(Intake):
                            '<!-- bass-pin-panel-lead:')) for item in comments)):
             raise ValueError('pin_case_thread_held')
         return issue, comments, anchored, body
+
+    def mail_readback(self, number, expected, venue, pin):
+        # Scope the read to the original issue even when the repository-wide
+        # case lookup did not return it. Only mail may reserve and send.
+        try:
+            issue, comments, anchored, _ = self.live_thread(number, (venue, 'named-listing'), allow_locked=True)
+            if issue['state'] != 'open' or issue.get('locked'):
+                return 'superseded'
+            states = journal_states(issue, comments, venue)
+            if not anchored or not states or states[-1]['revision'] < expected['revision']:
+                return 'delivery-readback-unconfirmed'
+            current = (issue, states[-1], comments, self.rows[venue], self.bundle['locations'][venue],
+                       self.registry['venues'][venue])
+            question = expected['question']
+            if not mail_current(self.workflow, current, question, expected_pin=pin):
+                return 'superseded'
+            return mail_slot(current, question)[0]
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, IndexError):
+            return 'delivery-readback-unconfirmed'
+
+    def mail_question(self, issue, state, venue, comparison):
+        number, question = issue['number'], state['question']
+        pin = (issue['id'], state['pin_review']['fingerprint'])
+        comparison['delivery_binding'] = digest([*pin, question['id']])
+        result = mail(self.workflow, number, question, expected_pin=pin)
+        if result == 'awaiting-public-readback':
+            return 'delivery-readback-unconfirmed'
+        if result != 'superseded':
+            return result
+        for delay in (0.25, 0.75):
+            sleep(delay)
+            self.check_main()
+            status = self.mail_readback(number, state, venue, pin)
+            if status == 'delivery-readback-unconfirmed':
+                continue
+            if status != 'available':
+                return status
+            if not self.workflow.public(refresh=True):
+                return 'delivery-readback-unconfirmed'
+            result = mail(self.workflow, number, question, expected_pin=pin)
+            if result == 'awaiting-public-readback':
+                return 'delivery-readback-unconfirmed'
+            if result != 'superseded':
+                return result
+        self.check_main()
+        status = self.mail_readback(number, state, venue, pin)
+        return 'delivery-pending' if status == 'available' else status
 
     def create(self, key, row, location, fingerprint, report):
         venue, kind = key
@@ -194,7 +243,7 @@ class PinCases(Intake):
             self.comment(issue['number'], f'{report}\n\n<!-- bass-pin-panel-lead:v1:{fingerprint} -->')
         return 'recorded-lead' if self.write else 'would-record-lead'
 
-    def named(self, venue, result, duplicate):
+    def named(self, venue, result, duplicate, *, delivery=None):
         key = (venue, 'named-listing')
         numbers = self.index.get(key, [])
         if key in self.conflicts or len(numbers) > 1:
@@ -218,6 +267,8 @@ class PinCases(Intake):
                               panel, problem, outcome, hold])
         report = self.report(result, hold)
         if not numbers:
+            if delivery:
+                return None, 'superseded'
             if not self.write:
                 return None, 'would-ask-' + field if field else 'would-open-investigation'
             number = self.create(key, row, location, fingerprint, report)
@@ -225,6 +276,8 @@ class PinCases(Intake):
             number, = numbers
         issue, comments, anchored, body = self.live_thread(number, key)
         if not anchored:
+            if delivery:
+                return number, 'delivery-readback-unconfirmed'
             if (issue['state'] != 'open' or not body or
                     not re.search(TRAILER, issue.get('body') or '') or comments):
                 return number, 'case-anchor-held'
@@ -253,6 +306,10 @@ class PinCases(Intake):
                 fingerprint = digest([fingerprint, hold])
                 report = self.report(result, hold)
 
+        if delivery and (closed or not question or not field or previous.get('google_revalidation')
+                         or pin.get('fingerprint') != fingerprint
+                         or digest([issue['id'], fingerprint, question['id']]) != delivery):
+            return number, 'superseded'
         if not material(result) and not pin and not re.search(TRAILER, issue['body']):
             return number, 'legacy-case-preserved'
         if question and (not pin or not (question.get('proposal') or {}).get('pin_review')):
@@ -277,11 +334,11 @@ class PinCases(Intake):
                     return number, 'would-restore-original-question'
                 if self.live_thread(number, key)[:2] != (issue, comments):
                     return number, 'superseded'
-                update(self.workflow, found, google_revalidation=None)
+                previous = update(self.workflow, found, google_revalidation=None)
             if question and authenticated_reply(self.workflow, found) is not None:
                 return number, 'reply-preserved'
             if question and field and self.write and self.allow_mail:
-                return number, mail(self.workflow, number, question)
+                return number, self.mail_question(issue, previous, venue, result)
             if question and field and not self.write and mail_slot(found, question)[2]:
                 return number, 'would-retry-mail'
             return number, 'unchanged'
@@ -308,7 +365,7 @@ class PinCases(Intake):
             if self.write:
                 self.reopen(issue, comments, key)
                 if question and field and self.allow_mail:
-                    return number, mail(self.workflow, number, question)
+                    return number, self.mail_question(issue, previous, venue, result)
             return number, 'reopened' if self.write else 'would-reopen'
         return number, self.assess(found, states, binding, fingerprint, result, field, kwargs, hold, archive)
 
@@ -385,7 +442,7 @@ class PinCases(Intake):
         if complete:
             return close(self.workflow, number, updated)
         if question and self.allow_mail:
-            return mail(self.workflow, number, question)
+            return self.mail_question(issue, updated, venue, result)
         return 'owner-question' if question else 'investigating'
 
     @staticmethod
@@ -394,8 +451,9 @@ class PinCases(Intake):
         marker = evidence.get('marker')
         detail = f'Checked at {result["at"]}. Outcome {result["status"]}.'
         if marker:
+            description = 'marker' if (result.get('panel') or {}).get('postcode') else 'unverified marker'
             detail += (f' {literal(evidence.get("name"))} at {literal(evidence.get("address"))}, '
-                       f'marker `{marker["lat"]}, {marker["lng"]}`, {result["metres"]:.2f} m from the saved pin.')
+                       f'{description} `{marker["lat"]}, {marker["lng"]}`, {result["metres"]:.2f} m from the saved pin.')
             if evidence.get('cid'):
                 detail += ' ' + link('Google Maps CID', f'https://www.google.com/maps?cid={evidence["cid"]}') + '.'
         return (f'### Named Maps panel review\n\n{detail}\n\n'
@@ -404,7 +462,10 @@ class PinCases(Intake):
 
     def duplicate(self, pair, evidence):
         marker = f'<!-- bass-pin-duplicate:v1:{pair[0]}:{pair[1]} -->'
-        title = 'Check possible duplicate Bass directory listings'
+        legacy_title = 'Check possible duplicate Bass directory listings'
+        pubs = ' and '.join(plain(self.rows[venue]['pub_name'], 55) for venue in pair)
+        towns = ' / '.join(dict.fromkeys(plain(self.rows[venue]['place_name'], 40) for venue in pair))
+        title = f'{pubs} ({towns}) — possible duplicate'
         names = [literal(self.rows[venue]['pub_name'], 75) for venue in pair]
         venues = '\n'.join(f'- {name}, {literal(self.rows[venue]["postcode"])} · `{venue}`'
                            for name, venue in zip(names, pair))
@@ -436,7 +497,7 @@ class PinCases(Intake):
                            (bot(comment.get('user')) and DUPLICATE_RECORD.search(comment['body'])
                             and comment['created_at'] != comment['updated_at']) for comment in comments)
                     or any(item[:3] != (str(issue['id']), *pair) for item in records)
-                    or not records and (issue['title'] != title or issue['body'] != body)):
+                    or not records and (issue['title'] not in (legacy_title, title) or issue['body'] != body)):
                 raise ValueError('duplicate_case_binding_changed')
             if (str(issue['id']), *pair, fingerprint) in records:
                 return number, 'duplicate-already-recorded'

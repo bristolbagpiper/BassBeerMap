@@ -13,6 +13,7 @@ from bass_maps_followthrough import JOURNAL, SETTLED, accepted_cid, actual_check
 from bass_maps_owner import (CLOSED_REASSESSMENT, ELIGIBLE, changes_field, closed_reassessment_token,
                              comment_order, question_current, question_introduction, question_scope, reply_scope)
 from bass_pin_review import AUDIT_END as PIN_REVIEW_END, TRAILER as PIN_REVIEW_TRAILER
+from directory_release import distance_metres, point_valid
 from venue_owner_intent import RECEIPT, bot, digest, google_cid, latest_owner, original, receipt_key, words
 from venue_owner_maps import MapsHold, NamedPlace, cid_url
 
@@ -157,8 +158,28 @@ def checked_listing(state, cid, expected):
     raise ValueError('Maps panel differs from the checked proposal')
 
 
+def pin_measurement(issue, state, *, revalidation=None):
+    """Render the recorded comparison without changing its decision scope."""
+    if not state.get('pin_review') or not re.search(PIN_REVIEW_TRAILER, issue.get('body', '')):
+        return None, False
+    primary = state.get('google_primary') or {}
+    saved = (primary.get('current') or {}).get('marker', {})
+    panels = primary.get('panels') or []
+    if len(panels) == 1 and not revalidation:
+        panel, = panels
+        marker, verified = panel.get('marker', {}), bool(panel.get('postcode'))
+    else:
+        problems = [revalidation.get('problem') or {}] if revalidation else primary.get('problems') or []
+        marker = next((point for problem in problems
+                       if point_valid(point := (problem.get('observation') or {}).get('marker', {}))), {})
+        verified = False
+    if not point_valid(saved) or not point_valid(marker):
+        return None, False
+    return f'{distance_metres(saved, marker):.2f}'.rstrip('0').rstrip('.'), verified
+
+
 def action_view(found, question, *, retry=False):
-    _, state, _, row, location, entry = found
+    issue, state, _, row, location, entry = found
     field, proposal = question['field'], question['proposal']
     action = proposal['action']
     current = current_setting(field, location, row)
@@ -192,6 +213,15 @@ def action_view(found, question, *, retry=False):
             proposed = link(literal(f"{point['lat']}, {point['lng']}"), url) if point else f'Marker for {name_link}'
             title = 'move the saved pin to the Maps marker?'
             reason = 'The checked marker differs from the saved pin.'
+        metres, verified = pin_measurement(issue, state)
+        if metres is not None and verified and proposal.get('pin_review'):
+            measured = f'The verified Maps marker for the named business is {metres} m from the saved pin.'
+            if field == 'maps_link':
+                title = f'use the named Maps link ({metres} m pin gap)?'
+                reason = f'{reason} {measured}'
+            else:
+                title = f'move the saved pin {metres} m to the Maps marker?'
+                reason = measured
     if any(not reply_scope(choice, question, location=location) for choice in choices):
         raise ValueError('invalid Maps reply option')
     choices = ' or '.join(f'`{choice}`' for choice in choices)
@@ -267,6 +297,11 @@ def question_view(found, states, question, reply, revalidation):
         return investigating(title, 'The publisher will review the question against the checked directions policy.',
                              'The current release already has policy-verified directions.')
     if revalidation:
+        metres, _ = pin_measurement(issue, state, revalidation=revalidation)
+        if metres is not None:
+            return blocked(f'recheck an unverified Maps marker ({metres} m)',
+                           'The publisher must recheck the Google evidence.',
+                           f'An unverified Maps marker is {metres} m from the saved pin.')
         return blocked(title, 'The publisher must recheck the Google evidence.',
                        'The latest revalidation could not confirm the proposed change.')
     fresh = question_current(found, question)
@@ -379,11 +414,28 @@ def view(found, states, evidence):
         raise ValueError('Maps question outside the active question status')
     if status == 'scheduled':
         return scheduled_view(state, evidence, location, entry)
-    reason = literal(primary['reasons'][-1], 320) if primary.get('reasons') else ''
+    recorded_reason = primary['reasons'][-1] if primary.get('reasons') else ''
+    reason = literal(recorded_reason, 320)
     if state.get('pin_review'):
+        title = 'checking the Maps marker'
+        metres = None
+        if re.search(PIN_REVIEW_TRAILER, issue.get('body', '')):
+            metres, verified = pin_measurement(issue, state)
+            if outcome == 'google_primary_ambiguous':
+                reason = ('Google Maps supplied only part of the business postcode.' if primary.get('panels') else
+                          'Google Maps did not confirm that the marker belongs to this pub.')
+            elif outcome == 'google_primary_technical':
+                reason = 'Google Maps did not return a usable business panel.'
+            elif recorded_reason == 'The panel does not yet support a pin decision.':
+                reason = 'The publisher still needs to review the remaining listing details.'
+            if metres is not None:
+                title = f'checking the {"verified" if verified else "unverified"} Maps marker ({metres} m)'
+                marker = 'The verified named Maps marker' if verified else 'An unverified Maps marker'
+                reason = f'{marker} is {metres} m from the saved pin. {reason}'.strip()
         if outcome == 'google_primary_technical':
-            return blocked('retry the Maps panel', 'The publisher will retry the anonymous panel check.', reason)
-        return investigating('checking the Maps marker', 'The publisher will review the evidence on this issue.',
+            return blocked(title if metres is not None else 'retry the Maps panel',
+                           'The publisher will retry the anonymous panel check.', reason)
+        return investigating(title, 'The publisher will review the evidence on this issue.',
                              reason or 'The current comparison needs further investigation.')
     if outcome == 'google_primary_conflict':
         return blocked('resolve conflicting Maps evidence', 'The publisher needs new evidence to reassess.',

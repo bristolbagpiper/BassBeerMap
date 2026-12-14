@@ -83,7 +83,7 @@ class Workflow:
         comments = list(self.api.pages(f'/{number}/comments'))
         current = receipts(comments)
         if (name, key) in current and (not extra or current[name, key] == extra):
-            return
+            return False
         marker = f"<!-- bass-owner-decision:v1:{name}:{key}{':' + extra if extra else ''} -->"
         values = {'body': f'{text}\n\n{marker}'}
         if name == 'staged' and (name, key) in current:
@@ -97,6 +97,7 @@ class Workflow:
         current = receipts(self.api.pages(f'/{number}/comments'))
         if current.get((name, key)) != extra:
             raise RuntimeError('GitHub did not confirm the exact on-ticket receipt')
+        return True
 
     def recover(self, context):
         issue, tag, reply, seen = context
@@ -378,9 +379,9 @@ def workflow_at(api, commit, *, recover_pages=False):
     expected = {path: _git_bytes(commit, path) for path in DIRECTORY_PATHS}
     result = None
 
-    def public():
+    def public(*, refresh=False):
         nonlocal result
-        if result is None:
+        if result is None or refresh:
             result = all(public_assets_match(expected).values())
         return result
 

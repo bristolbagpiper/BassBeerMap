@@ -6,15 +6,15 @@ from io import StringIO
 from pathlib import Path
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from bass_maps_assessment import visitor_approval
 from bass_maps_cases import payloads, project
-from bass_maps_followthrough import journal_comment, read_journal
+from bass_maps_followthrough import journal_comment, journal_states, read_journal
 from bass_maps_owner import context, review
 from bass_pin_review import compare, duplicate_leads
-from bass_pin_review_run import (IMPORT, MAIN, REVIEW, checkpoint, empty_progress, load_progress, request, run, select,
-                                 summarize)
+from bass_pin_review_run import (IMPORT, MAIN, REVIEW, checkpoint, empty_progress, load_progress, main, request, run,
+                                 select, summarize)
 from directory_release import distance_metres, read_json, validate_release
 from tests.test_bass_maps_cases import BOT, OWNER, ROOT, build_projection, public_at, run as legacy_intake
 from tests.test_bass_maps_owner import OwnerApi
@@ -22,7 +22,7 @@ from venue_inbox import make_plan, rehearse
 from venue_inbox_maps import present
 from venue_owner_candidate import EXTRAS, RELEASE_FILES
 from venue_owner_evidence import Evidence
-from venue_owner_intent import receipt_key
+from venue_owner_intent import receipt_key, receipts
 from venue_owner_maps import MapsHold, NamedPlace
 from venue_owner_workflow import Workflow
 from tempfile import TemporaryDirectory
@@ -87,7 +87,7 @@ class PinReviewTests(unittest.TestCase):
         self.work.head = identity['source_commit']
         self.api = self.work.api = CaseApi(self.work.head)
         self.work.bundle, self.work.registry, self.work.root = self.bundle, self.registry, ROOT
-        self.work.public = lambda: True
+        self.work.public = Mock(return_value=True)
         self.sent, self.readbacks = [], []
         self.work.send = lambda message: self.sent.append(message) or 'accepted'
         self.work.visitor = lambda *args: self.readbacks.append(args)
@@ -121,8 +121,9 @@ class PinReviewTests(unittest.TestCase):
                                             marker=dict(lat=location['lat'] + delta / 111195, lng=location['lng'])))
         raise MapsHold('google-primary-technical-browser-unavailable')
 
-    def perform(self, venues=(NEWHALL,), mode='pilot'):
-        return run(self.work, self.public[0], list(venues), mode=mode, evidence=self.evidence, allow_mail=True)
+    def perform(self, venues=(NEWHALL,), mode='pilot', *, deliveries=None):
+        return run(self.work, self.public[0], list(venues), mode=mode, evidence=self.evidence, allow_mail=True,
+                   deliveries=deliveries)
 
     def journal(self, number, venue=NEWHALL):
         return read_journal(self.api.issues[number], self.api.comments, venue)
@@ -141,6 +142,9 @@ class PinReviewTests(unittest.TestCase):
         changes, held, _ = make_plan([issue], inventory, self.bundle, self.registry, (present,))
         self.assertEqual((changes[0].label, held), ('Action required', []))
         self.assertIn('52.7839139', changes[0].fields['body'])
+        metres = f'{result["metres"]:.2f}'.rstrip('0').rstrip('.')
+        self.assertIn(f'move the saved pin {metres} m', changes[0].fields['title'])
+        self.assertIn(f'The verified Maps marker for the named business is {metres} m', changes[0].fields['body'])
         rehearse([issue], inventory, changes, held, self.bundle, self.registry, (present,), None, report=False)
         issue.update(changes[0].fields)
         self.api.writes.clear()
@@ -151,6 +155,114 @@ class PinReviewTests(unittest.TestCase):
         self.assertIn(issue['html_url'], self.sent[0]['body'])
         self.assertEqual(legacy_intake(self.api, self.legacy_payload, self.public)['cases'][0]['issue'], number)
         self.assertFalse(self.api.writes)
+
+    def test_missed_initial_mail_read_recovers_the_same_question_once(self):
+        def miss_once(workflow, number):
+            if lookup.call_count == 1:
+                return None
+            return context(workflow, number)
+
+        with (patch('bass_maps_owner.context', side_effect=miss_once) as lookup,
+              patch('bass_pin_review.sleep') as delay):
+            outcome = self.perform()[0][NEWHALL]
+        self.assertEqual(outcome['disposition'], 'accepted')
+        delay.assert_called_once_with(.25)
+        self.work.public.assert_any_call(refresh=True)
+        self.assertEqual(len(self.api.issues), 1)
+        self.assertEqual(len(journal_states(self.api.issues[outcome['issue']], self.api.comments, NEWHALL)), 1)
+        self.assertEqual([stage for stage, _ in receipts(self.api.comments)], ['reserved', 'mail'])
+        self.assertEqual(len(self.sent), 1)
+        self.api.writes.clear()
+        self.perform(mode='repeat')
+        self.assertEqual(self.perform()[0][NEWHALL]['disposition'], 'already-accepted')
+        self.assertFalse(self.api.writes)
+
+    def test_pilot_checkpoints_pending_delivery_and_recovers_on_daily(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            event, progress, summary, output = (root / name for name in ('event.json', 'progress.json', 'summary', 'output'))
+            event.write_text('{}', encoding='utf-8')
+            env = dict(GITHUB_EVENT_PATH=str(event), PIN_PROGRESS=str(progress), GITHUB_STEP_SUMMARY=str(summary),
+                       GITHUB_OUTPUT=str(output), GH_TOKEN='', PIN_OWNER_EMAIL='1')
+            with (patch.multiple('bass_pin_review_run', request=Mock(return_value=('pilot', NEWHALL, '', '')),
+                                 InboxGitHub=Mock(return_value=self.api), git=Mock(return_value=self.work.head),
+                                 workflow_at=Mock(return_value=self.work), Evidence=Mock(return_value=self.evidence)),
+                  patch('bass_maps_owner.context', return_value=None) as lookup,
+                  patch('bass_pin_review.sleep') as delay, redirect_stdout(StringIO()) as logged):
+                self.assertEqual(main(env), 1)
+            self.assertEqual(lookup.call_count, 3)
+            self.assertEqual(delay.call_count, 2)
+            self.assertIn('"outcome":"delivery-pending"', logged.getvalue())
+            self.assertIn('checkpoint=true', output.read_text(encoding='utf-8'))
+            saved = json.loads(progress.read_bytes())
+            attempts, due, binding = saved['retry'][NEWHALL]
+            self.assertEqual((attempts, len(binding), saved['priority']), (1, 64, []))
+            due_day = date.fromisoformat(due)
+            saved = load_progress(progress, saved['pdf'], self.ids, due_day)
+            ready, _ = select(self.bundle, saved, 'daily', '', due_day)
+            self.assertIn(NEWHALL, ready)
+            still_pending = {NEWHALL: dict(status='gap', disposition='delivery-pending', retry=True,
+                                          delivery_binding=binding)}
+            checkpoint(saved, self.bundle, [NEWHALL], [], still_pending, 'daily', due_day)
+            self.assertEqual(saved['retry'][NEWHALL][0], 2)
+            checkpoint(saved, self.bundle, [NEWHALL], [], still_pending, 'daily', due_day + timedelta(days=1))
+            self.assertNotIn(NEWHALL, saved['retry'])
+        self.assertFalse(self.sent or receipts(self.api.comments))
+        number, = self.api.issues
+        question = self.journal(number)['question']
+        self.api.writes.clear()
+        for mode in ('dry-run', 'repeat'):
+            self.perform(mode=mode)
+        self.assertFalse(self.api.writes or self.sent)
+        delivery = self.perform(mode='daily', deliveries={NEWHALL: binding})[0][NEWHALL]
+        self.assertEqual((delivery['issue'], delivery['disposition']), (number, 'accepted'))
+        self.assertEqual(self.journal(number)['question'], question)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_pending_delivery_stops_when_the_observed_marker_changes(self):
+        with patch('bass_maps_owner.context', return_value=None), patch('bass_pin_review.sleep'):
+            pending = self.perform()[0][NEWHALL]
+        self.assertEqual(pending['disposition'], 'delivery-pending')
+        question = self.journal(pending['issue'])['question']
+        self.panel = NamedPlace(PANEL.cid, PANEL.title, PANEL.address, PANEL.lat + .0001, PANEL.lng)
+        self.api.writes.clear()
+        changed = self.perform(mode='daily', deliveries={NEWHALL: pending['delivery_binding']})[0][NEWHALL]
+        self.assertEqual(changed['disposition'], 'superseded')
+        self.assertFalse(changed.get('retry') or self.api.writes or self.sent)
+        self.assertEqual(self.journal(pending['issue'])['question'], question)
+
+    def test_recovery_checks_owner_reply_and_unchanged_public_snapshot(self):
+        for change in ('reply', 'public'):
+            with self.subTest(change=change):
+                self.setUp()
+
+                def before_retry(_):
+                    if change == 'reply':
+                        self.api.add_comment(next(iter(self.api.issues)), 'keep existing', OWNER)
+                    else:
+                        self.work.public.return_value = False
+
+                with (patch('bass_maps_owner.context', return_value=None) as lookup,
+                      patch('bass_pin_review.sleep', side_effect=before_retry)):
+                    result = self.perform()[0][NEWHALL]
+                self.assertEqual(lookup.call_count, 1)
+                self.assertEqual(result['disposition'],
+                                 'superseded' if change == 'reply' else 'delivery-readback-unconfirmed')
+                self.assertFalse(self.sent or receipts(self.api.comments))
+
+    def test_missing_post_reservation_read_is_uncertain_and_never_resends(self):
+        def lose_reserved_read(workflow, number):
+            return None if any(stage == 'reserved' for stage, _ in receipts(self.api.comments)) else context(workflow, number)
+
+        with (patch('bass_maps_owner.context', side_effect=lose_reserved_read),
+              patch('bass_pin_review.sleep') as delay):
+            result = self.perform()[0][NEWHALL]
+        self.assertEqual(result['disposition'], 'uncertain')
+        delay.assert_not_called()
+        self.assertEqual([stage for stage, _ in receipts(self.api.comments)], ['reserved'])
+        self.api.writes.clear()
+        self.assertEqual(self.perform()[0][NEWHALL]['disposition'], 'uncertain')
+        self.assertFalse(self.api.writes or self.sent)
 
     def test_protected_original_reply_stages_exact_pin_and_preserves_directory(self):
         scratch = TemporaryDirectory()
@@ -252,6 +364,9 @@ class PinReviewTests(unittest.TestCase):
         duplicates = [item for item in pairs if tuple(item['venues']) == self.roebucks]
         self.assertEqual(len(duplicates), 1)
         self.assertIsNotNone(duplicates[0]['issue'])
+        title = self.api.issues[duplicates[0]['issue']]['title']
+        self.assertIn('Roebuck Inn', title)
+        self.assertIn('Forsbrook', title)
         for row in ('Bridge House', 'Mid Boldon Club (PMC)'):
             venue = next(i for i in selected if self.ids[i]['pub_name'] == row)
             self.assertEqual(results[venue]['status'], 'ambiguous')
@@ -260,6 +375,10 @@ class PinReviewTests(unittest.TestCase):
             shown = present(self.api.issues[issue], [c for c in self.api.comments if
                             c['html_url'].startswith(self.api.url(issue) + '#')], self.bundle, self.registry)
             self.assertEqual(shown['label'], 'Investigating')
+            metres = f'{results[venue]["metres"]:.2f}'.rstrip('0').rstrip('.')
+            self.assertIn(f'unverified Maps marker ({metres} m)', shown['title'])
+            self.assertIn(f'An unverified Maps marker is {metres} m from the saved pin.', shown['body'])
+            self.assertIn('Google Maps did not confirm that the marker belongs to this pub.', shown['body'])
         self.assertEqual([v for v in self.roebucks if v in results and results[v]['issue']], [])
         self.assertEqual(len(self.sent), 1)
         self.api.writes.clear()

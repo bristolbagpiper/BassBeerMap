@@ -389,25 +389,48 @@ def mail_slot(found, question):
     return 'failed-pre-send', key, None
 
 
-def mail(workflow, number, question):
+def mail_current(workflow, found, question, *, expected_pin=None):
+    if not found or found[1].get('question') != question or not question_current(found, question):
+        return False
+    issue, state, comments, *_ = found
+    if question['proposal'].get('pin_review'):
+        pin = state.get('pin_review') or {}
+        if (state['status'] != 'owner_question' or issue.get('locked') or state.get('google_revalidation')
+                or issue.get('comments', len(comments)) != len(comments)
+                or (expected_pin is not None and (issue['id'], pin.get('fingerprint')) != expected_pin)):
+            return False
+    return authenticated_reply(workflow, found) is None
+
+
+def mail(workflow, number, question, *, expected_pin=None):
     if (question.get('proposal') or {}).get('action') not in (
             'maps-directions', 'maps-link', 'maps-point', 'choose-maps-link'):
         return 'no-owner-decision-needed'
     found = context(workflow, number)
-    if (not found or found[1].get('question') != question
-            or authenticated_reply(workflow, found) is not None
-            or not question_current(found, question)
-            or question['proposal'].get('pin_review') and found[1].get('google_revalidation')):
+    pin_review = question['proposal'].get('pin_review')
+    if not mail_current(workflow, found, question, expected_pin=expected_pin):
         return 'superseded'
     if not workflow.public():
         return 'awaiting-public-readback'
     status, key, delivery = mail_slot(found, question)
     if not delivery:
         return status
-    workflow.record(number, 'reserved', delivery, 'One owner question email reserved.')
+    if pin_review:
+        workflow.assert_main()
+    reserved = workflow.record(number, 'reserved', delivery, 'One owner question email reserved.')
+    if pin_review and not reserved:
+        return 'uncertain'
     current = context(workflow, number)
-    if (not current or current[1].get('question') != question or authenticated_reply(workflow, current) is not None
-            or not question_current(current, question)):
+    if pin_review:
+        # From the moment a reservation may exist, a failed readback must
+        # never put this delivery back into the unsent retry path.
+        if not mail_current(workflow, current, question, expected_pin=expected_pin):
+            return 'uncertain'
+        stages = receipts(current[2])
+        if ('reserved', delivery) not in stages or ('mail', delivery) in stages:
+            return 'uncertain'
+    elif (not current or current[1].get('question') != question or authenticated_reply(workflow, current) is not None
+          or not question_current(current, question)):
         return 'superseded'
     workflow.assert_main()
     try:

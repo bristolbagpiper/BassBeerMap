@@ -10,7 +10,7 @@ from pathlib import Path
 from time import monotonic
 
 from bass_maps_cases import HEX, REPO, SHA, VENUE, matches
-from bass_pin_review import RETRYABLE, VISITOR_HOLD, PinCases, compare, duplicate_leads, proposal_for
+from bass_pin_review import DELIVERY_RETRY, RETRYABLE, VISITOR_HOLD, PinCases, compare, duplicate_leads, proposal_for
 from hermes_google_audit import validate_inputs
 from promote_checked_commit import git
 from venue_inbox import InboxGitHub
@@ -83,8 +83,9 @@ def load_progress(path, pdf, venues, day):
             or state['daily'] and date.fromisoformat(state['daily']) > day):
         raise ValueError('invalid_pin_coverage_state')
     for venue, entry in state['retry'].items():
-        if (not matches(venue, VENUE) or not isinstance(entry, list) or len(entry) != 2
+        if (not matches(venue, VENUE) or not isinstance(entry, list) or len(entry) not in (2, 3)
                 or type(entry[0]) is not int or not 1 <= entry[0] < MAX_TRIES
+                or len(entry) == 3 and not matches(entry[2], HEX)
                 or not day - timedelta(days=90) <= date.fromisoformat(entry[1]) <= day + timedelta(days=2)):
             raise ValueError('invalid_pin_coverage_retry')
     state['retry'] = {venue: entry for venue, entry in state['retry'].items() if venue in venues}
@@ -120,7 +121,7 @@ def select(bundle, progress, mode, venue, day):
 
 
 def checkpoint(state, bundle, selected, rotated, results, mode, day):
-    if mode not in {'import', 'retrospective', 'daily'}:
+    if mode not in {'import', 'retrospective', 'daily', 'pilot'}:
         return
     recorded = set(state['priority'])
     for venue in selected:
@@ -128,12 +129,18 @@ def checkpoint(state, bundle, selected, rotated, results, mode, day):
         status = result['status']
         if status == 'unreached':
             continue
-        if bundle['locations'][venue].get('new_or_returning'):
+        previous = state['retry'].get(venue, [0, ''])
+        previous_binding = previous[2] if len(previous) == 3 else None
+        delivery = result.get('delivery_binding') if result.get('retry') else None
+        if mode == 'pilot' and not (previous_binding or delivery):
+            continue
+        if mode != 'pilot' and bundle['locations'][venue].get('new_or_returning'):
             recorded.add(venue)
         if status in RETRYABLE or result.get('retry'):
-            attempts = state['retry'].get(venue, [0])[0] + 1
+            attempts = (0 if delivery and delivery != previous_binding else previous[0]) + 1
             if attempts < MAX_TRIES:
-                state['retry'][venue] = [attempts, (day + timedelta(days=1)).isoformat()]
+                binding = delivery or previous_binding
+                state['retry'][venue] = [attempts, (day + timedelta(days=1)).isoformat(), *([binding] if binding else [])]
                 continue
         state['retry'].pop(venue, None)
     state['priority'] = sorted(recorded)
@@ -165,7 +172,7 @@ def scan(workflow, selected, evidence, *, clock=monotonic):
         return dict(zip(selected, workers.map(observe, selected)))
 
 
-def run(workflow, identity, selected, *, mode, evidence, allow_mail=False):
+def run(workflow, identity, selected, *, mode, evidence, allow_mail=False, deliveries=None):
     if not selected:
         return {}, []
     if not workflow.public():
@@ -192,13 +199,14 @@ def run(workflow, identity, selected, *, mode, evidence, allow_mail=False):
         if result['status'] == 'unreached':
             continue
         try:
-            number, disposition = cases.named(venue, result, venue in duplicate_ids)
+            number, disposition = cases.named(venue, result, venue in duplicate_ids,
+                                               delivery=(deliveries or {}).get(venue))
         except (OSError, ValueError, RuntimeError) as error:
             number, disposition = None, 'case-write-held'
             result['retry'] = True
             result['failure'] = type(error).__name__
         result.update(issue=number, disposition=disposition)
-        if disposition == 'failed-pre-send':
+        if disposition in DELIVERY_RETRY:
             result['retry'] = True
     workflow.assert_main()
     return results, duplicate_reports
@@ -206,7 +214,8 @@ def run(workflow, identity, selected, *, mode, evidence, allow_mail=False):
 
 REPORT_OUTCOMES = {
     'accepted', 'already-accepted', 'awaiting-public-readback', 'awaiting-readback', 'case-anchor-held',
-    'case-identity-held', 'case-write-held', 'closed', 'closed-preserved', 'duplicate-already-recorded',
+    'case-identity-held', 'case-write-held', 'closed', 'closed-preserved', 'delivery-pending',
+    'delivery-readback-unconfirmed', 'duplicate-already-recorded',
     'duplicate-case-identity-held', 'duplicate-investigating', 'duplicate-investigation', 'duplicate-write-held',
     'failed-pre-send', 'held-question', 'investigating', 'legacy-case-preserved', 'legacy-question-preserved',
     'no-case', 'no-owner-decision-needed', 'owner-history-preserved', 'owner-question', 'readback-preserved',
@@ -270,7 +279,7 @@ def summarize(path, identity, pdf, mode, results, pairs):
         reason = REPORT_REASONS.get(report_token(raw_reason, REPORT_REASONS))
         proposal = result.get('proposal')
         proposed = None
-        if proposal and fields['outcome'] in {'accepted', 'already-accepted', 'awaiting-public-readback', 'failed-pre-send',
+        if proposal and fields['outcome'] in {'accepted', 'already-accepted', 'awaiting-public-readback', *DELIVERY_RETRY,
                                               'owner-question', 'uncertain', 'would-retry-mail',
                                               'would-ask-maps_link', 'would-ask-maps_point'}:
             proposed = report_token(proposal[0], {'maps_point', 'maps_link'})
@@ -314,13 +323,15 @@ def main(env=os.environ):
     day = datetime.now(timezone.utc).date()
     progress_path = Path(env['PIN_PROGRESS'])
     venues = workflow.bundle['locations']
-    use_progress = mode in {'daily', 'import', 'retrospective'}
+    use_progress = mode in {'daily', 'import', 'retrospective', 'pilot'}
     progress = load_progress(progress_path, pdf, venues, day) if use_progress else empty_progress(pdf)
     selected, rotated = select(workflow.bundle, progress, mode, venue, day)
+    deliveries = {venue: retry[2] for venue, retry in progress['retry'].items() if len(retry) == 3}
     results, pairs = run(workflow, identity, selected, mode=mode, evidence=Evidence(),
-                         allow_mail=mode not in DRY_MODES and env.get('PIN_OWNER_EMAIL') == '1')
+                         allow_mail=mode not in DRY_MODES and env.get('PIN_OWNER_EMAIL') == '1', deliveries=deliveries)
     summarize(Path(env['GITHUB_STEP_SUMMARY']), identity, pdf, mode, results, pairs)
-    if use_progress and selected:
+    if use_progress and selected and (mode != 'pilot' or venue in deliveries
+                                      or results[venue].get('retry') and results[venue].get('delivery_binding')):
         checkpoint(progress, workflow.bundle, list(results), rotated, results, mode, day)
         progress_path.write_text(json.dumps(progress, sort_keys=True), encoding='utf-8')
         with Path(env['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:

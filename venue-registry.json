@@ -206207,6 +206207,67 @@
         "postcode": "LA14 2DQ",
         "pub_name": "White Lion"
       },
+      "maps_point_approvals": [
+        {
+          "checked_at": "2026-12-14",
+          "comment_id": 7715589131,
+          "google_address": "46 Mount Pleasant, Barrow-in-Furness LA14 2DQ, United Kingdom",
+          "google_link": {
+            "maps_url": "https://www.google.com/maps?cid=5275139899668851007"
+          },
+          "google_place_id": "",
+          "google_point": {
+            "lat": 54.1112323,
+            "lng": -3.222808
+          },
+          "google_postcode": "LA14 2DQ",
+          "google_title": "White Lion",
+          "previous_directions": {
+            "checked_at": "2026-12-03",
+            "postcode": "LA14 2DQ",
+            "street": "46 Mount Pleasant"
+          },
+          "previous_google_listing": {
+            "maps_url": "https://www.google.com/maps?cid=5275139899668851007",
+            "place_name": "Barrow-in-Furness",
+            "postcode": "LA14 2DQ",
+            "pub_name": "White Lion"
+          },
+          "previous_pin": {
+            "additional_checks": {
+              "fsa": {
+                "name_matches": 0,
+                "postcode_matches": 0,
+                "records_returned": 0,
+                "status": "no_postcode_match"
+              }
+            },
+            "evidence": [
+              {
+                "checked_at": "2026-12-03",
+                "match": "primary_named_venue_full_postcode_and_address",
+                "reference_address": "46 Mount Pleasant",
+                "reference_coordinate": {
+                  "lat": 54.1114,
+                  "lng": -3.22285
+                },
+                "reference_locality": "Barrow-in-Furness",
+                "reference_name": "White Lion, Barrow-in-Furness - Ship Memorabilia",
+                "reference_postcode": "LA14 2DQ",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/187527"
+              }
+            ],
+            "lat": 54.1114,
+            "lng": -3.22285,
+            "source": "camra-primary"
+          },
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/101#issuecomment-7715589131",
+          "reviewed_by": "bristolbagpiper",
+          "source_url": "https://www.google.com/maps?cid=5275139899668851007",
+          "venue_key": "white lion|barrow-in-furness|la14 2dq"
+        }
+      ],
       "verification_attempt": {
         "checked_at": "2026-12-03",
         "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
@@ -206232,33 +206293,28 @@
         "status": "confirmed"
       },
       "verified_pin": {
-        "additional_checks": {
-          "fsa": {
-            "name_matches": 0,
-            "postcode_matches": 0,
-            "records_returned": 0,
-            "status": "no_postcode_match"
-          }
-        },
         "evidence": [
           {
-            "checked_at": "2026-12-03",
-            "match": "primary_named_venue_full_postcode_and_address",
-            "reference_address": "46 Mount Pleasant",
+            "checked_at": "2026-12-14",
+            "match": "owner_approved_current_named_panel_and_exact_google_marker",
+            "provider_premises_id": "5275139899668851007",
+            "reference_address": "46 Mount Pleasant, Barrow-in-Furness LA14 2DQ, United Kingdom",
             "reference_coordinate": {
-              "lat": 54.1114,
-              "lng": -3.22285
+              "lat": 54.1112323,
+              "lng": -3.222808
             },
-            "reference_locality": "Barrow-in-Furness",
-            "reference_name": "White Lion, Barrow-in-Furness - Ship Memorabilia",
+            "reference_name": "White Lion",
             "reference_postcode": "LA14 2DQ",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/187527"
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/101#issuecomment-7715589131",
+            "reviewed_by": "bristolbagpiper",
+            "source": "google-maps-named-place",
+            "source_url": "https://www.google.com/maps?cid=5275139899668851007",
+            "url": "https://www.google.com/maps?cid=5275139899668851007"
           }
         ],
-        "lat": 54.1114,
-        "lng": -3.22285,
-        "source": "camra-primary"
+        "lat": 54.1112323,
+        "lng": -3.222808,
+        "source": "owner-reviewed-google-maps"
       }
     },
     "v-c95b7113-75f0-55ea-8270-b86498db90e7": {

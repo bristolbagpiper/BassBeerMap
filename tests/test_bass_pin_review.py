@@ -1,0 +1,349 @@
+"""Offline production-entry rehearsal using the checked-in December release."""
+
+from datetime import date, timedelta
+from pathlib import Path
+import json
+import unittest
+from unittest.mock import patch
+
+from bass_maps_assessment import visitor_approval
+from bass_maps_cases import payloads, project
+from bass_maps_followthrough import journal_comment, read_journal
+from bass_maps_owner import context, review
+from bass_pin_review import compare, duplicate_leads
+from bass_pin_review_run import (IMPORT, MAIN, REVIEW, checkpoint, empty_progress, load_progress, request, run, select)
+from directory_release import distance_metres, read_json, validate_release
+from tests.test_bass_maps_cases import BOT, OWNER, ROOT, build_projection, public_at, run as legacy_intake
+from tests.test_bass_maps_owner import OwnerApi
+from venue_inbox import make_plan, rehearse
+from venue_inbox_maps import present
+from venue_owner_candidate import EXTRAS, RELEASE_FILES
+from venue_owner_evidence import Evidence
+from venue_owner_intent import receipt_key
+from venue_owner_maps import MapsHold, NamedPlace
+from venue_owner_workflow import Workflow
+from tempfile import TemporaryDirectory
+
+
+NEWHALL = 'v-b16a1c6c-a684-5d5d-b81e-87a2a0464f7a'
+PANEL = NamedPlace('11382366438743407460', 'Newhall Social Club',
+                   '97 High St, Newhall, Swadlincote DE11 0HT', 52.7839139, -1.5707151)
+DAY = date(2026, 12, 14)
+
+
+class CaseApi(OwnerApi):
+    def __init__(self, head):
+        super().__init__(head)
+        self.labels = {}
+
+    def label(self, name):
+        return self.labels.get(name)
+
+    def configure_label(self, name, prior):
+        self.writes.append(('LABEL', name))
+        self.labels[name] = 'fbca04'
+
+    def request(self, method, endpoint, payload=None):
+        issue = super().request(method, endpoint, payload)
+        if method == 'POST' and not endpoint and payload.get('labels'):
+            labels = [{'name': name, 'color': self.labels[name]} for name in payload['labels']]
+            self.issues[issue['number']]['labels'] = issue['labels'] = labels
+        return issue
+
+    def seed(self, *args, **kwargs):
+        issue = super().seed(*args, **kwargs)
+        issue['labels'] = []
+        issue['comments'] = 0
+        return issue
+
+    def add_comment(self, number, *args, **kwargs):
+        item = super().add_comment(number, *args, **kwargs)
+        item['created_at'] = item['updated_at'] = f'2026-12-14T12:{item["id"] // 60:02d}:{item["id"] % 60:02d}Z'
+        item['performed_via_github_app'] = None
+        self.issues[number]['comments'] += 1
+        return item
+
+
+class PinReviewTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.public = public_at()
+        cls.ids = {row['venue_id']: row for row in cls.public[1]['rows']}
+        cls.roebucks = tuple(sorted(v for v, row in cls.ids.items()
+                                   if row['postcode'] == 'ST11 9BX' and row['pub_name'] in ('Roebuck', 'Roebuck Inn')))
+        cls.legacy_payload = cls.legacy_packet(NEWHALL)
+
+    @classmethod
+    def legacy_packet(cls, venue):
+        current, observations, status = build_projection(cls.public, ids=[(venue, 'ambiguous')])
+        return next(payloads(current, status, project(current, observations, status, cls.public)))
+
+    def setUp(self):
+        identity, self.bundle, self.registry = self.public
+        self.work = Workflow.__new__(Workflow)
+        self.work.head = identity['source_commit']
+        self.api = self.work.api = CaseApi(self.work.head)
+        self.work.bundle, self.work.registry, self.work.root = self.bundle, self.registry, ROOT
+        self.work.public = lambda: True
+        self.sent, self.readbacks = [], []
+        self.work.send = lambda message: self.sent.append(message) or 'accepted'
+        self.work.visitor = lambda *args: self.readbacks.append(args)
+        self.work.effect_on_main = lambda *_: False
+        self.panel = PANEL
+        self.evidence = Evidence(primary=self.observe, opener=self.forbidden)
+
+    def forbidden(self, *_args, **_kwargs):
+        self.fail('Unexpected provider or publication request')
+
+    def observe(self, row, location, entry, registry, cid):
+        if row['venue_id'] == NEWHALL:
+            if self.panel is None:
+                raise MapsHold('google-primary-technical-browser-unavailable')
+            return self.panel
+        if row['venue_id'] in self.roebucks:
+            place = NamedPlace('5115837639858896659', 'Roebuck Inn',
+                               '21 Cheadle Rd, Forsbrook ST11 9BX', 52.970962, -2.053606)
+            if row['pub_name'] == 'Roebuck Inn':
+                return place
+            raise MapsHold('google-primary-ambiguous-identity-already-bound-to-another-venue',
+                           observation=dict(kind='business', name=place.title, address=place.address,
+                                            cid=place.cid, marker=place.point))
+        if row['pub_name'] in ('Mid Boldon Club (PMC)', 'Bridge House'):
+            # The brief supplies approximate distances and ambiguous titles.
+            # These diagnostic points exercise the policy without claiming a live marker.
+            title = 'Bridge House Hotel' if row['pub_name'] == 'Bridge House' else 'Mid Boldon Social Club'
+            delta = 25 if row['pub_name'] == 'Bridge House' else 87
+            raise MapsHold('google-primary-ambiguous-venue-name-or-premises-unmatched',
+                           observation=dict(kind='business', name=title, address=row['postcode'],
+                                            marker=dict(lat=location['lat'] + delta / 111195, lng=location['lng'])))
+        raise MapsHold('google-primary-technical-browser-unavailable')
+
+    def perform(self, venues=(NEWHALL,), mode='pilot'):
+        return run(self.work, self.public[0], list(venues), mode=mode, evidence=self.evidence, allow_mail=True)
+
+    def journal(self, number, venue=NEWHALL):
+        return read_journal(self.api.issues[number], self.api.comments, venue)
+
+    def test_current_panel_to_original_issue_inbox_and_email_without_repeat(self):
+        before, _ = self.perform(mode='dry-run')
+        self.assertEqual(before[NEWHALL]['disposition'], 'would-ask-maps_point')
+        self.assertFalse(self.api.writes or self.sent)
+        results, _ = self.perform()
+        result = results[NEWHALL]
+        self.assertAlmostEqual(result['metres'], 66.5, delta=0.2)
+        self.assertEqual((result['status'], result['disposition']), ('gap', 'accepted'))
+        number = result['issue']
+        issue = self.api.issues[number]
+        inventory = {str(number): self.api.comments}
+        changes, held, _ = make_plan([issue], inventory, self.bundle, self.registry, (present,))
+        self.assertEqual((changes[0].label, held), ('Action required', []))
+        self.assertIn('52.7839139', changes[0].fields['body'])
+        rehearse([issue], inventory, changes, held, self.bundle, self.registry, (present,), None, report=False)
+        issue.update(changes[0].fields)
+        self.api.writes.clear()
+        for mode in ('repeat', 'pilot'):
+            self.assertEqual(self.perform(mode=mode)[0][NEWHALL]['issue'], number)
+        self.assertFalse(self.api.writes)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn(issue['html_url'], self.sent[0]['body'])
+        self.assertEqual(legacy_intake(self.api, self.legacy_payload, self.public)['cases'][0]['issue'], number)
+        self.assertFalse(self.api.writes)
+
+    def test_protected_original_reply_stages_exact_pin_and_preserves_directory(self):
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.work.root = root = Path(scratch.name)
+        for path in (*RELEASE_FILES, *EXTRAS, 'audit/closed-review-decisions.json'):
+            target = root / path
+            target.parent.mkdir(exist_ok=True)
+            data = (ROOT / path).read_bytes()
+            target.write_bytes(data if path.endswith('.pdf') else data.replace(b'\r\n', b'\n'))
+        number = self.perform()[0][NEWHALL]['issue']
+        reply = self.api.add_comment(number, 'approve', OWNER)
+        old = self.bundle['locations'][NEWHALL]
+        recorded = []
+
+        def publish(target, _key, _number, _payload, _tag, _case, _row, scope, original, _evidence, effect):
+            self.assertEqual(original, reply)
+            self.assertTrue(scope['pin_review'])
+            self.assertEqual({axis: effect[axis] for axis in ('lat', 'lng')}, PANEL.point)
+            new = read_json(target / 'directory-release.json')
+            self.assertEqual(new['rows'], self.bundle['rows'])
+            self.assertEqual(new['metadata'], self.bundle['metadata'])
+            self.assertEqual(new['locations'][NEWHALL], dict(old, **PANEL.point, checked_at=DAY.isoformat()))
+            self.assertEqual(validate_release(target, root), [])
+            self.assertEqual((target / 'latest-bass-directory.pdf').read_bytes(),
+                             (ROOT / 'latest-bass-directory.pdf').read_bytes())
+            recorded.append((new, read_json(target / 'venue-registry.json')))
+            return 'staged-fixture'
+
+        self.api.hidden_edits = (reply['id'],)
+        self.assertEqual(review(self.work, number, self.evidence, self.forbidden, DAY), 'edited-reply-held')
+        self.api.hidden_edits = ()
+        self.panel = NamedPlace(PANEL.cid, PANEL.title, PANEL.address, PANEL.lat + .0001, PANEL.lng)
+        self.assertEqual(review(self.work, number, self.evidence, self.forbidden, DAY - timedelta(days=1)),
+                         'evidence-retry-due')
+        self.panel = PANEL
+        result = review(self.work, number, self.evidence, publish, DAY)
+        self.assertEqual(result, 'staged-fixture')
+        self.assertEqual(len(recorded), 1)
+        self.work.bundle, self.work.registry = recorded[0]
+        self.work.effect_on_main = lambda *_: True
+        self.work.record(number, 'staged', receipt_key(self.api.issues[number], reply), 'Fixture stage', 'e' * 40)
+        self.assertEqual(review(self.work, number, self.evidence, self.forbidden, DAY), 'closed')
+        self.assertEqual(self.readbacks[-1][1]['lat'], PANEL.lat)
+        self.assertEqual(self.readbacks[-1][2]['google_point'], PANEL.point)
+        self.api.writes.clear()
+        self.assertEqual(review(self.work, number, self.evidence, self.forbidden, DAY), 'ignored')
+        self.assertFalse(self.api.writes)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_closed_owner_choice_and_open_legacy_thread_reuse(self):
+        legacy = legacy_intake(self.api, self.legacy_payload, self.public)['cases'][0]
+        number = legacy['issue']
+        self.assertEqual(self.perform()[0][NEWHALL]['issue'], number)
+        self.assertIsNone(legacy_intake(self.api, self.legacy_payload, self.public)['cases'][0].get('recheck'))
+        self.api.add_comment(number, 'keep existing', OWNER)
+        self.assertEqual(review(self.work, number, self.evidence, self.forbidden, DAY), 'publisher_review')
+        state = self.journal(number)
+        self.assertEqual(state['last_owner_disposition']['action'], 'retained')
+        settled = dict(state, status='complete', fields={key: 'owner_retained' for key in state['fields']},
+                       revision=state['revision'] + 1)
+        self.api.add_comment(number, journal_comment(settled), BOT)
+        self.api.issues[number].update(state='closed', state_reason='completed', closed_by=BOT)
+        self.api.writes.clear()
+        self.assertEqual(self.perform()[0][NEWHALL]['disposition'], 'unchanged')
+        self.assertFalse(self.api.writes)
+        self.assertEqual(len(self.sent), 1)
+        self.panel = NamedPlace(PANEL.cid, PANEL.title, PANEL.address, PANEL.lat + .00008, PANEL.lng)
+        result = self.perform()[0][NEWHALL]
+        self.assertEqual(result['issue'], number)
+        self.assertEqual(self.api.issues[number]['state'], 'open')
+        self.assertEqual(len(self.sent), 2)
+
+    def test_link_readback_prioritizes_pin_on_the_same_issue(self):
+        location = {key: value for key, value in self.bundle['locations'][NEWHALL].items() if key != 'google_listing'}
+        self.work.bundle = dict(self.bundle, locations=dict(self.bundle['locations'], **{NEWHALL: location}))
+        number = self.perform()[0][NEWHALL]['issue']
+        self.assertEqual(self.journal(number)['question']['field'], 'maps_link')
+        reply = self.api.add_comment(number, 'approve', OWNER)
+        self.work.bundle = self.bundle
+        approval = dict(visitor_approval(PANEL), review_url=reply['html_url'])
+        entry = dict(self.registry['venues'][NEWHALL], maps_link_approvals=[approval])
+        self.work.registry = dict(self.registry, venues=dict(self.registry['venues'], **{NEWHALL: entry}))
+        self.work.effect_on_main = lambda *_: True
+        self.work.record(number, 'staged', receipt_key(self.api.issues[number], reply), 'Fixture link stage', 'e' * 40)
+        self.assertEqual(review(self.work, number, self.evidence, self.forbidden, DAY), 'publisher_review')
+        other = next(venue for venue in self.ids if venue != NEWHALL)
+        results, _ = self.perform([other], mode='daily')
+        self.assertEqual(results[NEWHALL]['issue'], number)
+        self.assertEqual(self.journal(number)['question']['field'], 'maps_point')
+        self.assertEqual(len(self.api.issues), 1)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_ambiguous_duplicate_and_unavailable_results_have_no_owner_question(self):
+        selected, _ = select(self.bundle, empty_progress('f' * 64), 'retrospective', '', DAY)
+        self.assertEqual(len(selected), 34)
+        results, pairs = self.perform(selected, mode='retrospective')
+        self.assertEqual(set(results), set(selected))
+        duplicates = [item for item in pairs if tuple(item['venues']) == self.roebucks]
+        self.assertEqual(len(duplicates), 1)
+        self.assertIsNotNone(duplicates[0]['issue'])
+        for row in ('Bridge House', 'Mid Boldon Club (PMC)'):
+            venue = next(i for i in selected if self.ids[i]['pub_name'] == row)
+            self.assertEqual(results[venue]['status'], 'ambiguous')
+            issue = results[venue]['issue']
+            self.assertIsNone(context(self.work, issue)[1]['question'])
+            shown = present(self.api.issues[issue], [c for c in self.api.comments if
+                            c['html_url'].startswith(self.api.url(issue) + '#')], self.bundle, self.registry)
+            self.assertEqual(shown['label'], 'Investigating')
+        self.assertEqual([v for v in self.roebucks if v in results and results[v]['issue']], [])
+        self.assertEqual(len(self.sent), 1)
+        self.api.writes.clear()
+        self.perform(selected, mode='retrospective')
+        self.assertFalse(self.api.writes)
+
+    def test_duplicate_detection_requires_business_evidence_beyond_colocation(self):
+        locations = self.bundle['locations']
+        a, b = self.roebucks
+        rows = [dict(self.ids[a], pub_name='Bakery'), dict(self.ids[b], pub_name='Chemist')]
+        points = {key: dict(locations[key], google_listing={}) for key in (a, b)}
+        registry = {'venues': {key: dict(self.registry['venues'][key], google_listing={}, verified_pin={})
+                               for key in (a, b)}}
+        self.assertEqual(duplicate_leads(dict(rows=rows, locations=points), registry, {}), {})
+        self.assertIn((a, b), duplicate_leads(self.bundle, self.registry, {}))
+
+    def test_exact_boundary_and_missing_panel_after_question(self):
+        row, location, entry = self.ids[NEWHALL], self.bundle['locations'][NEWHALL], self.registry['venues'][NEWHALL]
+        for delta, wanted in ((3.7, 'within'), (10, 'within'), (10.0001, 'gap'), (18.8, 'gap')):
+            with patch('bass_pin_review.distance_metres', return_value=delta):
+                self.assertEqual(compare(self.evidence, row, location, entry, self.registry)['status'], wanted)
+        self.assertGreater(distance_metres(location, PANEL.point), 10)
+        number = self.perform()[0][NEWHALL]['issue']
+        self.panel = None
+        result = self.perform()[0][NEWHALL]
+        self.assertEqual((result['status'], result['issue']), ('technical', number))
+        self.assertTrue(self.journal(number)['google_revalidation'])
+        self.assertEqual(len(self.sent), 1)
+        self.panel = PANEL
+        self.perform()
+        self.assertIsNone(self.journal(number)['google_revalidation'])
+        self.assertEqual(self.journal(number)['question']['field'], 'maps_point')
+        self.assertEqual(len(self.sent), 1)
+
+    def test_lost_create_receipt_recovers_anchor(self):
+        self.api.drop = True
+        self.assertEqual(self.perform()[0][NEWHALL]['disposition'], 'case-write-held')
+        self.assertEqual(len(self.api.issues), 1)
+        result = self.perform()[0][NEWHALL]
+        self.assertEqual(result['disposition'], 'accepted')
+        self.assertEqual(len(self.api.issues), 1)
+
+    def test_catalogue_coverage_and_bounded_retry(self):
+        pdf = 'f' * 64
+        state = empty_progress(pdf)
+        priority, _ = select(self.bundle, state, 'import', '', DAY)
+        statuses = {venue: {'status': 'within'} for venue in priority}
+        statuses[NEWHALL] = {'status': 'unreached'}
+        checkpoint(state, self.bundle, priority, [], statuses, 'import', DAY)
+        self.assertEqual(select(self.bundle, state, 'import', '', DAY)[0], [NEWHALL])
+        seen = set(priority) - {NEWHALL}
+        attempts = 0
+        for offset in range(80):
+            day = DAY + timedelta(days=offset)
+            selected, rotated = select(self.bundle, state, 'daily', '', day)
+            attempts += NEWHALL in selected
+            results = {venue: {'status': 'technical' if venue == NEWHALL else 'within'} for venue in selected}
+            seen.update(results)
+            checkpoint(state, self.bundle, selected, rotated, results, 'daily', day)
+            self.assertEqual(select(self.bundle, state, 'daily', '', day), ([], []))
+            if len(seen) == len(self.ids):
+                break
+        self.assertEqual(seen, set(self.ids))
+        self.assertEqual(attempts, 3)
+        self.assertNotIn(NEWHALL, state['retry'])
+        with TemporaryDirectory() as temp:
+            progress = Path(temp) / 'progress.json'
+            progress.write_text(json.dumps(state), encoding='utf-8')
+            restored = load_progress(progress, pdf, self.ids, day)
+            self.assertEqual(restored, state)
+            self.assertEqual(len(select(self.bundle, load_progress(progress, 'e' * 64, self.ids, day),
+                                        'import', '', day)[0]), 34)
+
+    def test_trusted_owner_selectors_and_pdf_caller(self):
+        repository = dict(full_name='bristolbagpiper/BassBeerMap', default_branch='main', owner=OWNER)
+        event = dict(repository=repository, sender=OWNER, ref='main', inputs=dict(mode='pilot', venue=NEWHALL))
+        env = dict(GITHUB_ACTIONS='true', GITHUB_REPOSITORY=repository['full_name'], GITHUB_REF=MAIN,
+                   GITHUB_ACTOR_ID=str(OWNER['id']), GITHUB_RUN_ATTEMPT='1', GITHUB_EVENT_NAME='workflow_dispatch',
+                   GITHUB_WORKFLOW_REF=f'{repository["full_name"]}/{REVIEW}@{MAIN}')
+        self.assertEqual(request(env, event), ('pilot', NEWHALL, '', ''))
+        for changed in (dict(GITHUB_ACTOR_ID='123'), dict(GITHUB_REF='refs/heads/test'),
+                        dict(GITHUB_RUN_ATTEMPT='2'), dict(PIN_IMPORT_PDF='f' * 64)):
+            with self.assertRaises(ValueError):
+                request(dict(env, **changed), event)
+        imported = dict(env, GITHUB_EVENT_NAME='schedule', PIN_AUTOMATION_ENABLED='1', PIN_IMPORT_PDF='f' * 64,
+                        PIN_IMPORT_RELEASE='e' * 64,
+                        GITHUB_WORKFLOW_REF=f'{repository["full_name"]}/{IMPORT}@{MAIN}')
+        self.assertEqual(request(imported, dict(repository=repository)), ('import', '', 'f' * 64, 'e' * 64))
+        with self.assertRaises(ValueError):
+            request(dict(imported, PIN_IMPORT_PDF=''), dict(repository=repository))

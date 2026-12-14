@@ -1,0 +1,128 @@
+name: Maps pin review
+run-name: Maps pin review · ${{ inputs.mode || 'daily' }}
+
+on:
+  schedule:
+    - cron: '31 8 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Review one venue, the PDF highlights, or inspect without writes
+        type: choice
+        options: [dry-run, pilot, retrospective, repeat]
+        default: dry-run
+      venue:
+        description: Current permanent venue ID for a pilot or optional read-only selection
+        type: string
+  workflow_call:
+    inputs:
+      import_pdf:
+        description: PDF SHA-256 from the successful import and Pages readback
+        type: string
+        required: true
+      import_release:
+        description: SHA-256 of the directory bundle verified by Pages readback
+        type: string
+        required: true
+    secrets:
+      SMTP_HOST:
+        required: false
+      SMTP_PORT:
+        required: false
+      SMTP_USERNAME:
+        required: false
+      SMTP_PASSWORD:
+        required: false
+      ALERT_TO:
+        required: false
+      ALERT_FROM:
+        required: false
+
+permissions: {}
+
+jobs:
+  preview:
+    if: >-
+      github.repository == 'bristolbagpiper/BassBeerMap' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && github.actor_id == '85064083' &&
+      github.event.sender.id == 85064083 && github.run_attempt == '1' &&
+      (inputs.mode == 'dry-run' || inputs.mode == 'repeat')
+    permissions:
+      contents: read
+      issues: read
+    concurrency:
+      group: directory-data
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pypdf==6.21.4 selenium==4.48.0
+      - name: Compare current public Maps panels without changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIN_PROGRESS: ${{ runner.temp }}/bass-pin-coverage.json
+        run: python -B bass_pin_review_run.py
+
+  review:
+    if: >-
+      github.repository == 'bristolbagpiper/BassBeerMap' && github.ref == 'refs/heads/main' &&
+      ((vars.BASS_PIN_REVIEW_ENABLED == '1' && (inputs.import_pdf || github.event_name == 'schedule')) ||
+       (github.event_name == 'workflow_dispatch' && github.actor_id == '85064083' &&
+        github.event.sender.id == 85064083 && github.run_attempt == '1' &&
+        (inputs.mode == 'pilot' || inputs.mode == 'retrospective')))
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      # The caller already holds directory-data through its complete workflow.
+      group: ${{ inputs.import_pdf && format('pin-review-import-{0}', github.run_id) || 'directory-data' }}
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pypdf==6.21.4 selenium==4.48.0
+      - name: Restore catalogue coverage
+        if: inputs.mode != 'pilot'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/bass-pin-coverage.json
+          key: bass-pin-coverage-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: bass-pin-coverage-v1-
+      - name: Compare panels and record scoped reviews
+        id: review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIN_IMPORT_PDF: ${{ inputs.import_pdf }}
+          PIN_IMPORT_RELEASE: ${{ inputs.import_release }}
+          PIN_AUTOMATION_ENABLED: ${{ vars.BASS_PIN_REVIEW_ENABLED }}
+          PIN_PROGRESS: ${{ runner.temp }}/bass-pin-coverage.json
+          PIN_OWNER_EMAIL: '1'
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          ALERT_FROM: ${{ secrets.ALERT_FROM }}
+        run: python -B bass_pin_review_run.py
+      - name: Save completed coverage and retries
+        if: always() && !cancelled() && steps.review.outputs.checkpoint == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/bass-pin-coverage.json
+          key: bass-pin-coverage-v1-${{ github.run_id }}-${{ github.run_attempt }}

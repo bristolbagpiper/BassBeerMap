@@ -12,6 +12,7 @@ from bass_maps_cases import HEX, MAX_RECHECKS, REPO, SHA, UUID, parse_utc, signa
 from bass_maps_followthrough import JOURNAL, SETTLED, accepted_cid, actual_check, journal_states
 from bass_maps_owner import (CLOSED_REASSESSMENT, ELIGIBLE, changes_field, closed_reassessment_token,
                              comment_order, question_current, question_introduction, question_scope, reply_scope)
+from bass_pin_review import AUDIT_END as PIN_REVIEW_END, TRAILER as PIN_REVIEW_TRAILER
 from venue_owner_intent import RECEIPT, bot, digest, google_cid, latest_owner, original, receipt_key, words
 from venue_owner_maps import MapsHold, NamedPlace, cid_url
 
@@ -20,7 +21,7 @@ HISTORY = '\n\n<details>\n<summary>Earlier audit evidence</summary>\n\n'
 ENVELOPE = '<!-- bass-maps-inbox:v1:'
 CLOSING = '\n\n</details>\n\n' + ENVELOPE
 TRAILER = re.compile(
-    rf'\n\n<!-- bass-maps-audit-browser:{UUID} release:{HEX} -->'
+    rf'\n\n(?:<!-- bass-maps-audit-browser:{UUID} release:{HEX} -->|{PIN_REVIEW_TRAILER})'
     rf'\n\n{EVIDENCE.pattern[1:-1]}(?:\n{PRESENTATION.pattern[1:-1]})?\n{MARKER.pattern[1:-1]}\Z'
 )
 MARKDOWN_LINK = re.compile(r'(?<!!)\[[^\[\]<>\r\n]+\]\(<([^<>\s]+)>\)')
@@ -61,7 +62,8 @@ def unpack(issue):
         if match[1] != title_token(original_title) or digest(binding) != match[2]:
             raise ValueError('Maps presentation changed')
         title, history = original_title, evidence
-    if (not title or len(title) > 256 or not history.endswith('\n\n' + AUDIT_END)
+    audit_end = PIN_REVIEW_END if re.search(PIN_REVIEW_TRAILER, suffix) else AUDIT_END
+    if (not title or len(title) > 256 or not history.endswith('\n\n' + audit_end)
             or not safe_markdown(history)):
         raise ValueError('unsafe Maps audit history')
     return title, history, suffix
@@ -184,7 +186,8 @@ def action_view(found, question, *, retry=False):
             title = 'use the named Maps link?'
             reason = ('Opens the checked business directly instead of a search.' if current == 'Google Maps search'
                       else 'Opens the checked business at a different Maps link.')
-            alternative = ', or give the correct link'
+            if not proposal.get('pin_review'):
+                alternative = ', or give the correct link'
         else:
             proposed = link(literal(f"{point['lat']}, {point['lng']}"), url) if point else f'Marker for {name_link}'
             title = 'move the saved pin to the Maps marker?'
@@ -377,6 +380,11 @@ def view(found, states, evidence):
     if status == 'scheduled':
         return scheduled_view(state, evidence, location, entry)
     reason = literal(primary['reasons'][-1], 320) if primary.get('reasons') else ''
+    if state.get('pin_review'):
+        if outcome == 'google_primary_technical':
+            return blocked('retry the Maps panel', 'The publisher will retry the anonymous panel check.', reason)
+        return investigating('checking the Maps marker', 'The publisher will review the evidence on this issue.',
+                             reason or 'The current comparison needs further investigation.')
     if outcome == 'google_primary_conflict':
         return blocked('resolve conflicting Maps evidence', 'The publisher needs new evidence to reassess.',
                        reason or 'The recorded evidence conflicts with the published visitor details.')

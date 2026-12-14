@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from bass_maps_assessment import (address_from_panel, address_street, checked_panel, different_directions,
+from bass_maps_assessment import (PIN_REVIEW_METRES, address_from_panel, address_street, checked_panel, different_directions,
                                   observation_time, published_details, published_postcode, same_street, visitor_approval)
 from bass_maps_case_evidence import link, linked_sources, literal, plain, references, source
 from bass_maps_case_intake import EVIDENCE, RECORD, case_identity, issue_comment, issue_number
@@ -235,6 +235,8 @@ def scoped_reply(body, question):
         return None
     scope = dict(action='maps-link' if field == 'maps_link' else 'maps-point', cid=cid)
     proposal = question['proposal']
+    if proposal.get('pin_review') is True:
+        return dict(proposal) if cid == proposal['cid'] else None
     named = (proposal.get('choices', {}).get(cid) or
              (proposal.get('named_place') if proposal.get('cid') == cid else None))
     return dict(scope, named_place=named) if named else scope
@@ -278,7 +280,7 @@ def assess_address(workflow, found, evidence):
         return None, error
 
 
-def make_question(found, field, *, address=None, checked=None, point=None):
+def make_question(found, field, *, address=None, checked=None, point=None, pin_review=False):
     issue, state, _, row, location, entry = found
     current_cid = accepted_cid(location)
     listing = location.get('google_listing') or {}
@@ -335,7 +337,8 @@ def make_question(found, field, *, address=None, checked=None, point=None):
         alternative = 'give the correct full Google Maps link or listing CID'
         label = 'Maps visitor link'
     else:
-        if not current_cid or not point or point['google_link'] != listing or distance_metres(location, point['google_point']) <= 50:
+        limit = PIN_REVIEW_METRES if pin_review else 50
+        if not current_cid or not point or point['google_link'] != listing or distance_metres(location, point['google_point']) <= limit:
             return None
         keep = 'Keep the published pin'
         proposal = dict(action='maps-point', cid=current_cid, named_place=digest(point))
@@ -350,7 +353,10 @@ def make_question(found, field, *, address=None, checked=None, point=None):
     source_links = linked_sources(sources)
     if source_links:
         text += f' Sources: {source_links}.'
-    prompt = ('Which Maps listing should the directory link to? Reply with one Maps CID or **keep existing**.'
+    if pin_review:
+        proposal['pin_review'] = True
+    prompt = ('Reply **approve** or **keep existing** on this issue.' if pin_review else
+              'Which Maps listing should the directory link to? Reply with one Maps CID or **keep existing**.'
               if proposal['action'] == 'choose-maps-link' else
               f'**Should I follow this recommendation for the {label.lower()}?** '
               f'Reply **approve**, **keep existing**, or {alternative}.')
@@ -360,20 +366,12 @@ def make_question(found, field, *, address=None, checked=None, point=None):
                 street=street, current_cid=current_cid, text=text)
 
 
-def mail(workflow, number, question):
-    if (question.get('proposal') or {}).get('action') not in (
-            'maps-directions', 'maps-link', 'maps-point', 'choose-maps-link'):
-        return 'no-owner-decision-needed'
-    found = context(workflow, number)
-    if (not found or found[1].get('question') != question
-            or authenticated_reply(workflow, found) is not None
-            or not question_current(found, question)):
-        return 'superseded'
-    if not workflow.public():
-        return 'awaiting-public-readback'
-    # A single email per original issue field, including superseded proposals. Recovery retries
-    # only a confirmed pre-send failure, never an ambiguous reservation.
+def mail_slot(found, question):
+    # Preserve historical reservations. Exact pin review decisions have their
+    # own evidence binding, including when the proposal materially changes.
     key = digest([found[0]['id'], question['field']])
+    if question['proposal'].get('pin_review'):
+        key = digest([key, question['proposal'], question['scope']])
     if any(state.get('reconciled_field') == question['field']
            for state in journal_states(found[0], found[2], found[1]['venue'])):
         # Delivery of the retired retention notice used the legacy slot.
@@ -383,13 +381,29 @@ def mail(workflow, number, question):
         delivery = digest([key, ordinal])
         outcome = stages.get(('mail', delivery))
         if outcome in ('accepted', 'uncertain'):
-            return 'already-accepted' if outcome == 'accepted' else 'uncertain'
+            return ('already-accepted' if outcome == 'accepted' else 'uncertain'), key, None
         if ('reserved', delivery) in stages and not outcome:
-            return 'uncertain'
+            return 'uncertain', key, None
         if not outcome:
-            break
-    else:
-        return 'failed-pre-send'
+            return 'available', key, delivery
+    return 'failed-pre-send', key, None
+
+
+def mail(workflow, number, question):
+    if (question.get('proposal') or {}).get('action') not in (
+            'maps-directions', 'maps-link', 'maps-point', 'choose-maps-link'):
+        return 'no-owner-decision-needed'
+    found = context(workflow, number)
+    if (not found or found[1].get('question') != question
+            or authenticated_reply(workflow, found) is not None
+            or not question_current(found, question)
+            or question['proposal'].get('pin_review') and found[1].get('google_revalidation')):
+        return 'superseded'
+    if not workflow.public():
+        return 'awaiting-public-readback'
+    status, key, delivery = mail_slot(found, question)
+    if not delivery:
+        return status
     workflow.record(number, 'reserved', delivery, 'One owner question email reserved.')
     current = context(workflow, number)
     if (not current or current[1].get('question') != question or authenticated_reply(workflow, current) is not None
@@ -628,6 +642,8 @@ def authorize(workflow, payload, evidence=None):
     reply = authenticated_reply(workflow, found)
     if (not question or not reply or payload['evidence'] != question['id']
             or not question_current(found, question)
+            or ((question.get('proposal') or {}).get('pin_review')
+                and (issue.get('locked') or state.get('google_revalidation')))
             or reply['id'] != payload['comment'] or body_hash(reply['body']) != payload['hash']):
         return None
     scope = reply_scope(reply['body'], question, location=location)
@@ -635,6 +651,11 @@ def authorize(workflow, payload, evidence=None):
         return None
     if scope['action'] == 'maps-directions' and (location.get('directions_address') or {}).get('policy_verified'):
         return None
+    if scope.get('pin_review'):
+        from bass_pin_review import open_duplicate_case
+
+        if open_duplicate_case(workflow.api, row['venue_id']):
+            return None
     if not changes_field(scope, location):
         return None
     if relies_on_postal_proposal(reply['body'], question, location, scope):
@@ -895,6 +916,8 @@ def handle_reply(workflow, found, reply, evidence, publish, today):
                  'maps_point': 'saved pin'}[question['field']]
         prompt = ('Please reply with one of the listed Maps CIDs or keep the current setting.'
                   if (question.get('proposal') or {}).get('action') == 'choose-maps-link' else
+                  'Please reply approve or keep existing on this issue.'
+                  if (question.get('proposal') or {}).get('pin_review') else
                   'Please approve the recommendation above, keep the current setting, or give one correction for that field.')
         workflow.record(number, 'ack', key, f'Which change do you want for the {label}? {prompt}', question['id'])
         return 'unrecognised-reply'
@@ -1016,6 +1039,8 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
                     if not workflow.public():
                         return 'awaiting-readback'
                     return replace_postal_question(workflow, found, address)
+            elif proposal.get('pin_review') and state.get('google_revalidation'):
+                return 'pin-review-awaiting-fresh-check'
             elif allow_mail:
                 if hold := revalidate_visitor_question(workflow, found, evidence, proposal):
                     return hold
@@ -1024,6 +1049,8 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
                 if notice_only:
                     return f'notice-{result}'
             return 'awaiting-original-owner-reply'
+    if state.get('pin_review'):
+        return 'pin-review-awaiting-fresh-check'
     outcome = (state.get('google_primary') or {}).get('outcome')
     if (scheduled and state['status'] == 'publisher_review'
             and (outcome == 'google_primary_conflict'

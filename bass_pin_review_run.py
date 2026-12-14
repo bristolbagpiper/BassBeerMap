@@ -1,0 +1,260 @@
+"""Production entry point and bounded coverage for the exact-panel pin review."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
+from itertools import islice
+import json
+import os
+from pathlib import Path
+from time import monotonic
+
+from bass_maps_cases import HEX, REPO, VENUE, matches
+from bass_pin_review import RETRYABLE, VISITOR_HOLD, PinCases, compare, duplicate_leads, proposal_for
+from hermes_google_audit import validate_inputs
+from promote_checked_commit import git
+from venue_inbox import InboxGitHub
+from venue_owner_evidence import Evidence
+from venue_owner_intent import OWNER_ID
+from venue_owner_workflow import workflow_at
+from venue_review_cases import owner_user
+
+
+REVIEW = '.github/workflows/bass-pin-review.yml'
+IMPORT = '.github/workflows/update-csv-from-pdf.yml'
+MAIN = 'refs/heads/main'
+DRY_MODES = {'dry-run', 'repeat'}
+DAILY_SLOTS = 16
+RETRY_SLOTS = 4
+PRIORITY_SLOTS = 60
+SCAN_SECONDS = 12 * 60
+WORKERS = 3
+MAX_TRIES = 3
+
+
+def request(env, event):
+    repository = event.get('repository') or {}
+    if (env.get('GITHUB_ACTIONS') != 'true' or env.get('GITHUB_REPOSITORY') != REPO
+            or env.get('GITHUB_REF') != MAIN or repository.get('full_name') != REPO
+            or repository.get('default_branch') != 'main'
+            or not owner_user(repository.get('owner') or {}, REPO.split('/')[0], OWNER_ID)):
+        raise ValueError('untrusted_pin_review_context')
+    workflow = env.get('GITHUB_WORKFLOW_REF')
+    trigger = env.get('GITHUB_EVENT_NAME')
+    pdf = env.get('PIN_IMPORT_PDF', '')
+    release = env.get('PIN_IMPORT_RELEASE', '')
+    enabled = env.get('PIN_AUTOMATION_ENABLED') == '1'
+    if workflow == f'{REPO}/{IMPORT}@{MAIN}':
+        if enabled and trigger in ('schedule', 'push', 'workflow_dispatch') and matches(pdf, HEX) and matches(release, HEX):
+            return 'import', '', pdf, release
+    elif workflow == f'{REPO}/{REVIEW}@{MAIN}' and not (pdf or release):
+        if enabled and trigger == 'schedule':
+            return 'daily', '', '', ''
+        if (trigger == 'workflow_dispatch' and event.get('ref') in ('main', MAIN)
+                and env.get('GITHUB_ACTOR_ID') == str(OWNER_ID)
+                and env.get('GITHUB_RUN_ATTEMPT') == '1'
+                and owner_user(event.get('sender') or {}, REPO.split('/')[0], OWNER_ID)):
+            inputs = event.get('inputs') or {}
+            mode, venue = inputs.get('mode'), inputs.get('venue', '')
+            if set(inputs) <= {'mode', 'venue'} and (
+                    mode == 'pilot' and matches(venue, VENUE)
+                    or mode == 'retrospective' and venue == ''
+                    or mode in DRY_MODES and (venue == '' or matches(venue, VENUE))):
+                return mode, venue, '', ''
+    raise ValueError('untrusted_or_invalid_pin_review_selection')
+
+
+def empty_progress(pdf):
+    return dict(pdf=pdf, cursor='', priority=[], retry={}, daily='')
+
+
+def load_progress(path, pdf, venues, day):
+    """Accept scheduling hints only. Case authority always comes from live GitHub and Pages."""
+    if not path.is_file():
+        return empty_progress(pdf)
+    if path.stat().st_size > 200_000:
+        raise ValueError('pin_coverage_state_too_large')
+    state = json.loads(path.read_bytes())
+    if (not isinstance(state, dict) or state.keys() != empty_progress(pdf).keys()
+            or not matches(state['pdf'], HEX) or state['cursor'] and not matches(state['cursor'], VENUE)
+            or not isinstance(state['priority'], list)
+            or len(state['priority']) > 5000 or not all(matches(venue, VENUE) for venue in state['priority'])
+            or not isinstance(state['retry'], dict) or len(state['retry']) > 5000
+            or state['daily'] and date.fromisoformat(state['daily']) > day):
+        raise ValueError('invalid_pin_coverage_state')
+    for venue, entry in state['retry'].items():
+        if (not matches(venue, VENUE) or not isinstance(entry, list) or len(entry) != 2
+                or type(entry[0]) is not int or not 1 <= entry[0] < MAX_TRIES
+                or not day - timedelta(days=90) <= date.fromisoformat(entry[1]) <= day + timedelta(days=2)):
+            raise ValueError('invalid_pin_coverage_retry')
+    state['retry'] = {venue: entry for venue, entry in state['retry'].items() if venue in venues}
+    if state['pdf'] != pdf:
+        state.update(pdf=pdf, priority=[])
+    return state
+
+
+def select(bundle, progress, mode, venue, day):
+    ids = sorted(row['venue_id'] for row in bundle['rows'])
+    if venue:
+        if venue not in ids:
+            raise ValueError('venue_not_in_current_release')
+        return [venue], []
+    highlighted = [identifier for identifier in ids if bundle['locations'][identifier].get('new_or_returning') is True]
+    if mode in DRY_MODES | {'retrospective'}:
+        return highlighted, []
+    priority = [identifier for identifier in highlighted if identifier not in progress['priority']]
+    if mode == 'import':
+        return priority, []
+    if progress['daily'] == day.isoformat():
+        return [], []
+    # A missed day leaves the cursor in place. Insertions and removals use
+    # lexical order and are also reached after the cursor wraps.
+    due = sorted((entry[1], identifier) for identifier, entry in progress['retry'].items()
+                 if entry[1] <= day.isoformat() and identifier not in priority)
+    first = priority[:PRIORITY_SLOTS] + [identifier for _, identifier in due[:RETRY_SLOTS]]
+    rotation = [i for i in ids if i > progress['cursor']] + [i for i in ids if i <= progress['cursor']]
+    # The current edition already has an independent pass for every highlight.
+    skip = set(first) | set(highlighted)
+    rotated = [identifier for identifier in rotation if identifier not in skip][:DAILY_SLOTS]
+    return first + rotated, rotated
+
+
+def checkpoint(state, bundle, selected, rotated, results, mode, day):
+    if mode not in {'import', 'retrospective', 'daily'}:
+        return
+    recorded = set(state['priority'])
+    for venue in selected:
+        result = results[venue]
+        status = result['status']
+        if status == 'unreached':
+            continue
+        if bundle['locations'][venue].get('new_or_returning'):
+            recorded.add(venue)
+        if status in RETRYABLE or result.get('retry'):
+            attempts = state['retry'].get(venue, [0])[0] + 1
+            if attempts < MAX_TRIES:
+                state['retry'][venue] = [attempts, (day + timedelta(days=1)).isoformat()]
+                continue
+        state['retry'].pop(venue, None)
+    state['priority'] = sorted(recorded)
+    for venue in rotated:
+        if results[venue]['status'] == 'unreached':
+            break
+        state['cursor'] = venue
+    if mode == 'daily':
+        state['daily'] = day.isoformat()
+
+
+def scan(workflow, selected, evidence, *, clock=monotonic):
+    deadline = clock() + SCAN_SECONDS
+    rows = {row['venue_id']: row for row in workflow.bundle['rows']}
+    locations, registry = workflow.bundle['locations'], workflow.registry
+
+    def observe(venue):
+        if clock() >= deadline:
+            return {'status': 'unreached', 'metres': None}
+        row, location, entry = rows[venue], locations[venue], registry['venues'][venue]
+        result = compare(evidence, row, location, entry, registry)
+        if result['status'] == 'gap':
+            result['proposal'] = proposal_for(workflow, row, location, result['panel'])
+            if result['proposal'][2] == VISITOR_HOLD:
+                result['retry'] = True
+        return result
+
+    with ThreadPoolExecutor(max_workers=WORKERS) as workers:
+        return dict(zip(selected, workers.map(observe, selected)))
+
+
+def run(workflow, identity, selected, *, mode, evidence, allow_mail=False):
+    if not selected:
+        return {}, []
+    if not workflow.public():
+        raise ValueError('current_main_is_not_verified_on_pages')
+    cases = PinCases(workflow, identity, write=mode not in DRY_MODES, allow_mail=allow_mail)
+    if mode == 'daily':
+        additional = list(islice((venue for venue in cases.link_followups() if venue not in selected), RETRY_SLOTS))
+        selected = additional + selected
+    results = scan(workflow, selected, evidence)
+    workflow.assert_main()
+    duplicate_ids, duplicate_reports = set(), []
+    for pair, evidence_items in sorted(duplicate_leads(workflow.bundle, workflow.registry, results).items()):
+        if set(pair).isdisjoint(selected):
+            continue
+        duplicate_ids.update(pair)
+        try:
+            number, disposition = cases.duplicate(pair, evidence_items)
+        except (OSError, ValueError, RuntimeError):
+            number, disposition = None, 'duplicate-write-held'
+            for venue in set(pair).intersection(selected):
+                results[venue]['retry'] = True
+        duplicate_reports.append(dict(venues=pair, issue=number, disposition=disposition))
+    for venue, result in results.items():
+        if result['status'] == 'unreached':
+            continue
+        try:
+            number, disposition = cases.named(venue, result, venue in duplicate_ids)
+        except (OSError, ValueError, RuntimeError) as error:
+            number, disposition = None, 'case-write-held'
+            result['retry'] = True
+            result['failure'] = type(error).__name__
+        result.update(issue=number, disposition=disposition)
+        if disposition == 'failed-pre-send':
+            result['retry'] = True
+    workflow.assert_main()
+    return results, duplicate_reports
+
+
+def summarize(path, identity, pdf, mode, results, pairs):
+    lines = [f'## Maps pin review · {mode}', '',
+             f'Current release `{identity["release_id"]}` at `{identity["source_commit"]}`.',
+             f'PDF SHA-256 `{pdf}`. Selected {len(results)}.', '',
+             '| Venue ID | Panel comparison | Distance (m) | Case outcome | Issue | Detail |',
+             '| --- | --- | ---: | --- | --- | --- |']
+    for venue, result in results.items():
+        delta = result['metres']
+        detail = result.get('failure') or (result.get('problem') or {}).get('reason', '')
+        lines.append(f'| `{venue}` | {result["status"]} | {f"{delta:.2f}" if delta is not None else ""} | '
+                     f'{result.get("disposition", "")} | {result.get("issue") or ""} | {detail} |')
+    if pairs:
+        lines.extend(['', 'Possible duplicate pairs', ''])
+        lines.extend(f'- `{pair["venues"][0]}` and `{pair["venues"][1]}` · '
+                     f'{pair["disposition"]} {pair["issue"] or ""}' for pair in pairs)
+    with path.open('a', encoding='utf-8') as stream:
+        stream.write('\n'.join(lines) + '\n')
+
+
+def main(env=os.environ):
+    event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_bytes())
+    mode, venue, expected_pdf, expected_release = request(env, event)
+    api = InboxGitHub(env['GH_TOKEN'])
+    head = git('rev-parse', 'HEAD')
+    workflow = workflow_at(api, head)
+    workflow.assert_main()
+    validate_inputs(workflow.bundle, workflow.registry)
+    pdf = sha256((workflow.root / 'latest-bass-directory.pdf').read_bytes()).hexdigest()
+    if expected_pdf and expected_pdf != pdf:
+        raise ValueError('import_pdf_no_longer_current')
+    if expected_release and sha256((workflow.root / 'directory-release.json').read_bytes()).hexdigest() != expected_release:
+        raise ValueError('import_release_no_longer_current')
+    identity = dict(source_commit=head, release_id=workflow.bundle['release_id'])
+    day = datetime.now(timezone.utc).date()
+    progress_path = Path(env['PIN_PROGRESS'])
+    venues = workflow.bundle['locations']
+    use_progress = mode in {'daily', 'import', 'retrospective'}
+    progress = load_progress(progress_path, pdf, venues, day) if use_progress else empty_progress(pdf)
+    selected, rotated = select(workflow.bundle, progress, mode, venue, day)
+    results, pairs = run(workflow, identity, selected, mode=mode, evidence=Evidence(),
+                         allow_mail=mode not in DRY_MODES and env.get('PIN_OWNER_EMAIL') == '1')
+    summarize(Path(env['GITHUB_STEP_SUMMARY']), identity, pdf, mode, results, pairs)
+    if use_progress and selected:
+        checkpoint(progress, workflow.bundle, list(results), rotated, results, mode, day)
+        progress_path.write_text(json.dumps(progress, sort_keys=True), encoding='utf-8')
+        with Path(env['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
+            output.write('checkpoint=true\n')
+    incomplete = any(result['status'] in RETRYABLE or result.get('retry') for result in results.values())
+    planned = [item.get('disposition', '') for item in [*results.values(), *pairs]]
+    return int(incomplete or mode == 'repeat' and any(item.startswith('would-') for item in planned))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

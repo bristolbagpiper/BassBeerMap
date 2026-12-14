@@ -558,7 +558,7 @@ def main():
     elif phase == 'compare':
         store = GitHubIssueStateStore(run.env['GITHUB_REPOSITORY'], run.env['GH_TOKEN'])
         run.compare(args.source, store)
-        workflow_output(run.env, eligible='true', unchanged=str(run.data['unchanged']).lower(),
+        workflow_output(run.env, eligible='true', unchanged=str(run.data['unchanged']).lower(), sha256=run.data['sha256'],
                         baseline_commit=run.data['baseline_commit'], recovered_commit=run.data.get('verify_commit', ''),
                         already_recorded=str(bool(run.data.get('already_recorded'))).lower())
         print(f"Source PDF SHA-256: {run.data['sha256']}; unchanged={run.data['unchanged']}.")
@@ -614,7 +614,7 @@ def main():
                 workflow_output(run.env, homepage_health=health)
             raise SystemExit(safe_reason(error)) from None
         health = 'failed' if result['homepage']['problems'] else 'passed'
-        workflow_output(run.env, homepage_health=health)
+        workflow_output(run.env, homepage_health=health, directory_sha256=result['asset_sha256']['directory-release.json'])
         print(json.dumps(result, sort_keys=True))
         warn_health(result)
     else:

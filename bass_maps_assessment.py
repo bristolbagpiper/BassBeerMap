@@ -10,6 +10,7 @@ from venue_owner_maps import PLACE_ID, MapsHold, cid_url, listing_cid
 
 
 OUTWARD = re.compile(r'\b[A-Z]{1,2}\d[A-Z\d]?(?=\s*(?:,\s*(?:UK|United Kingdom))?$)', re.I)
+PIN_REVIEW_METRES = 10
 STREET_TYPE = re.compile(r'\b(?:alley|avenue|bank|brae|broadway|close|court|crescent|drive|gate|green|grove|'
                          r'heol|hill|lane|mews|parade|passage|place|quay|road|row|square|street|stryd|terrace|'
                          r'track|walk|way|wharf|wynd|yard)\b')

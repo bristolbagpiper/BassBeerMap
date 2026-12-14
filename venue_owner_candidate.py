@@ -3,7 +3,7 @@ import hashlib
 import shutil
 from pathlib import Path
 
-from bass_maps_assessment import checked_panel, visitor_approval
+from bass_maps_assessment import PIN_REVIEW_METRES, checked_panel, visitor_approval
 from convert_pdf_to_csv import PdfReader, parse_pdf_rows
 from directory_release import (FIELDS, RELEASE_FILES, distance_metres, read_json, read_rows, reconcile,
                                validate_pdf_listings, validate_release, venue_key, write_json, write_release)
@@ -218,6 +218,12 @@ def stage_maps(target, root, row, scope, evidence, reply, owner, today, registry
     action = scope['action']
     if action not in ('maps-directions', 'maps-link', 'maps-point') or not reply or not owner:
         raise EvidenceHold('unsupported-maps-audit-publication')
+    if scope.get('pin_review'):
+        from bass_pin_review import duplicate_leads
+
+        bundle = read_json(root / 'directory-release.json')
+        if any(identifier in pair for pair in duplicate_leads(bundle, registry, {})):
+            raise EvidenceHold('pin-review-has-an-unresolved-duplicate-lead')
     if action != 'maps-directions' and not google_cid(scope.get('cid')):
         raise EvidenceHold('maps-audit-publication-requires-an-exact-cid')
     review = dict(checked_at=today.isoformat(), reviewed_by=owner, review_url=reply['html_url'])
@@ -265,6 +271,15 @@ def stage_maps(target, root, row, scope, evidence, reply, owner, today, registry
             if public_link != expected['google_listing'] or not publishable_maps_point(target, row, google.point):
                 raise EvidenceHold('maps-point-must-match-the-current-link-and-respect-existing-override')
             previous_pin = entry.get('verified_pin') or {}
+            if scope.get('pin_review'):
+                if (scope.get('named_place') != digest(visitor_approval(google))
+                        or distance_metres(previous, google.point) <= PIN_REVIEW_METRES
+                        or panel['postcode'] != row['postcode'] or previous.get('premises_precision') in ('building', 'site')
+                        or 'visitor_hint' in previous):
+                    raise EvidenceHold('named-marker-no-longer-supports-a-pin-only-change')
+                approval.update(venue_key=venue_key(row), comment_id=reply['id'],
+                                previous_directions=previous.get('directions_address'))
+                expected.update(checked_at=review['checked_at'], premises_precision='reference')
             entry.setdefault('maps_point_approvals', []).append(dict(approval, previous_pin=previous_pin))
             entry['verified_pin'] = dict(google.point, source='owner-reviewed-google-maps', evidence=[
                 dict(review, source='google-maps-named-place', url=google.link, provider_premises_id=google.cid,

@@ -631,6 +631,28 @@ def reviewed_directions_address(row, entry):
     return result
 
 
+def named_marker_approval(row, entry):
+    """Identify the exact current pin receipt from the protected pin-only reviewer."""
+    approval = (entry.get('maps_point_approvals') or [{}])[-1]
+    pin = entry.get('verified_pin') or {}
+    url = approval.get('review_url', '')
+    comment = approval.get('comment_id')
+    source = approval.get('source_url', '')
+    if (approval.get('venue_key') == venue_key(row) and approval.get('reviewed_by') == 'bristolbagpiper'
+            and type(comment) is int and comment > 0
+            and re.fullmatch(r'https://github\.com/bristolbagpiper/BassBeerMap/issues/[1-9]\d*#issuecomment-' + str(comment), url)
+            and approval.get('google_point') == {axis: pin.get(axis) for axis in ('lat', 'lng')}
+            and approval.get('google_postcode') == row['postcode']
+            and re.fullmatch(r'https://www\.google\.com/maps\?cid=[1-9]\d{0,19}', source)
+            and approval.get('google_link') == {'maps_url': source}
+            and pin.get('source') == 'owner-reviewed-google-maps'
+            and any(item.get('review_url') == url and item.get('url') == source
+                    and item.get('reference_coordinate') == approval['google_point']
+                    for item in active_evidence(pin)) and 'previous_directions' in approval):
+        return approval
+    return None
+
+
 def build_bundle(rows, metadata, postcodes, ledger, notices=None, registry=None):
     from google_listings import public_link, same_premises
     locations = {}
@@ -678,6 +700,8 @@ def build_bundle(rows, metadata, postcodes, ledger, notices=None, registry=None)
                 locations[row['venue_id']]['visitor_hint'] = record['visitor_hint']
             locations[row['venue_id']]['checked_at'] = max(e['checked_at'] for e in active_evidence(record))
             address = directions_address(record)
+            if registry and (approval := named_marker_approval(row, entry)):
+                address = approval['previous_directions']
             if address:
                 locations[row['venue_id']]['directions_address'] = address
         if registry and (address := reviewed_directions_address(row, entry)):
@@ -829,6 +853,7 @@ def validate_release(root, previous_root=None, allow_review_downgrades=False, al
     errors.extend(validate_coordinate_files(root))
     if previous_root:
         old = bootstrap_registry(previous_root)
+        previous_locations = read_json(Path(previous_root) / 'directory-release.json', {}).get('locations', {})
         previously_published = {row.get('venue_id') for row in previous_rows}
         for row in rows:
             identifier = row['venue_id']
@@ -850,7 +875,12 @@ def validate_release(root, previous_root=None, allow_review_downgrades=False, al
                                 and bool(latest.get('reviewed_by') and latest.get('comment_id'))
                                 and str(latest.get('review_url', '')).startswith('https://github.com/')
                                 and any(e.get('url') == latest.get('source_url') for e in active_evidence(new_pin)))
-                    if not explicit and not (premises_review_valid(row, new_pin) and review.get('precision') in ('building', 'site')
+                    named = named_marker_approval(row, registry['venues'][identifier])
+                    previous_location = previous_locations.get(identifier)
+                    exact_named = (named and previous_location and named.get('previous_pin') == old_pin
+                                   and named['google_link'] == previous_location.get('google_listing')
+                                   and named['previous_directions'] == previous_location.get('directions_address'))
+                    if not explicit and not exact_named and not (premises_review_valid(row, new_pin) and review.get('precision') in ('building', 'site')
                             and review.get('previous_point') == previous and len({url.split('/')[2] for url in review['sources']}) >= 2):
                         errors.append(f'{identifier}: previously verified pin moved more than 50 metres or changed a premises-reviewed point; review required')
     return errors

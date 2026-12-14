@@ -1,0 +1,461 @@
+"""Exact named-panel comparisons and issue-only review on trusted Actions."""
+
+from collections import defaultdict
+from itertools import combinations
+import re
+
+from bass_maps_assessment import (PIN_REVIEW_METRES, address_from_panel, checked_panel, observation_time,
+                                  published_details, visitor_approval)
+from bass_maps_case_evidence import RELEASE_LINK, link, literal, plain
+from bass_maps_case_intake import Intake, issue_comment, issue_number
+from bass_maps_cases import HEX, VENUE, digest, signatures
+from bass_maps_followthrough import SETTLED, accepted_cid, field_decisions, initial_state, journal_states
+from bass_maps_owner import (CLOSED_REASSESSMENT, authenticated_reply, close, evidence_problem, mail, mail_slot,
+                             make_question, observed_cids, reassessment_context, update, verified_original)
+from directory_release import active_evidence, distance_metres, point_valid
+from google_listings import norm
+from request_pages_release import LIVE_URL
+from venue_owner_evidence import EvidenceHold
+from venue_owner_intent import bot, latest_owner, receipt_key, words
+from venue_owner_maps import MapsHold, listing_cid, publishable_maps_point
+
+
+TRAILER = f'<!-- bass-pin-panel-review:v1:({HEX}) -->'
+AUDIT_END = 'The publisher will record the next step on this issue after checking the evidence.'
+LEAD = re.compile(rf'^<!-- bass-pin-panel-lead:v1:({HEX}) -->$', re.M)
+DUPLICATE = re.compile(rf'^<!-- bass-pin-duplicate:v1:({VENUE}):({VENUE}) -->$', re.M)
+DUPLICATE_RECORD = re.compile(rf'^<!-- bass-pin-duplicate-record:v1:([1-9]\d*):({VENUE}):({VENUE}):({HEX}) -->$', re.M)
+DUPLICATE_LABEL = 'Investigating'
+RETRYABLE = {'technical', 'unavailable', 'unreached'}
+VISITOR_HOLD = 'The current rendered visitor link could not be verified against this panel.'
+
+
+def compare(evidence, row, location, entry, registry):
+    """Return a comparison or a diagnostic. A diagnostic cannot authorize a question."""
+    try:
+        place, panel = checked_panel(evidence, row, location, entry, registry)
+    except (EvidenceHold, MapsHold) as error:
+        problem = evidence_problem(None, error)
+        observation = problem.get('observation', {})
+        marker = observation.get('marker', {})
+        delta = distance_metres(location, marker) if point_valid(marker) else None
+        return dict(status=problem['kind'], problem=problem, metres=delta, at=observation_time())
+    delta = distance_metres(location, place.point)
+    if accepted_cid(location) != place.cid and norm(place.title) != norm(row['pub_name']):
+        problem = dict(cid=place.cid, kind='ambiguous', reason='discovered-panel-uses-a-variant-name',
+                       observation=dict(kind='business', name=panel['name'], address=panel['address'],
+                                        cid=place.cid, marker=place.point))
+        return dict(status='ambiguous', problem=problem, metres=delta, at=observation_time())
+    return dict(status=('partial' if not panel['postcode'] else
+                        'gap' if delta > PIN_REVIEW_METRES else 'within'),
+                panel=panel, metres=delta, at=observation_time())
+
+
+def duplicate_name(name):
+    return re.sub(r' (?:public house|inn|pub)$', '', words(name).removesuffix(' pmc')).removeprefix('the ')
+
+
+def duplicate_leads(bundle, registry, results):
+    """Exact shared CID, or a shared venue point/address plus corroborating identity."""
+    points, cids, pairs = defaultdict(list), defaultdict(set), defaultdict(set)
+    for row in bundle['rows']:
+        venue = row['venue_id']
+        location = bundle['locations'][venue]
+        entry = registry['venues'][venue]
+        stored = entry.get('google_listing') or {}
+        public = accepted_cid(location)
+        if all(stored.get(key) == row[key] for key in ('pub_name', 'place_name', 'postcode')):
+            if cid := listing_cid(stored.get('maps_url')):
+                cids[cid].add(venue)
+        if public:
+            cids[public].add(venue)
+        outcome = results.get(venue, {})
+        observation = (outcome.get('problem') or {}).get('observation', {})
+        panel = outcome.get('panel') or {}
+        # Only a bound panel or a panel rejected specifically for another binding
+        # is strong enough for a CID lead.
+        if cid := panel.get('cid') or (observation.get('cid') if
+                                     (outcome.get('problem') or {}).get('reason') ==
+                                     'google-primary-ambiguous-identity-already-bound-to-another-venue' else None):
+            cids[cid].add(venue)
+        address = location.get('directions_address') or {}
+        street = re.sub(r'\b(rd|st)\b', lambda match: {'rd': 'road', 'st': 'street'}[match[0]],
+                        words(address.get('street') or ''))
+        if location.get('precision') == 'venue' and street and address.get('postcode'):
+            sources = {item['url'] for item in active_evidence(entry.get('verified_pin') or {})
+                       if item.get('url') and item.get('source') in ('camra', 'fsa', 'operator')}
+            key = (location['lat'], location['lng'], street, address['postcode'])
+            points[key].append((venue, duplicate_name(row['pub_name']), sources))
+    for group in points.values():
+        for left, right in combinations(group, 2):
+            if left[1] == right[1] or left[2] & right[2]:
+                pairs[tuple(sorted((left[0], right[0])))].add('Same saved venue point and street, with matching business evidence.')
+    for cid, venues in cids.items():
+        for pair in combinations(sorted(venues), 2):
+            pairs[pair].add(f'The directory or a bound Google business panel associates CID {cid} with both IDs.')
+    return pairs
+
+
+def material(result):
+    return result['metres'] is not None and result['metres'] > PIN_REVIEW_METRES
+
+
+def open_duplicate_case(api, venue):
+    return any(issue_number(issue) and bot(issue.get('user')) and issue['state'] == 'open'
+               and any(venue in pair for pair in DUPLICATE.findall(issue.get('body') or ''))
+               for issue in api.pages(query='state=open&'))
+
+
+def proposal_for(workflow, row, location, panel):
+    # Only one field can be authorised on the original issue at a time.
+    from venue_owner_maps import NamedPlace
+
+    point = panel['marker']
+    place = NamedPlace(panel['cid'], panel['name'], panel['address'], point['lat'], point['lng'], panel['place_id'])
+    address = address_from_panel(panel)
+    listing = location.get('google_listing') or {}
+    if panel['postcode'] != row['postcode'] or not panel['street']:
+        return None, {}, 'The publisher needs a full business street address at the directory postcode.'
+    if (not publishable_maps_point(workflow.root, row, point)
+            or location.get('premises_precision') in ('building', 'site') or 'visitor_hint' in location):
+        return None, {}, 'The move needs a premises or override review before a pin-only correction can be offered.'
+    if not listing:
+        return 'maps_link', dict(address=address, checked={place.cid: place}), None
+    approval = visitor_approval(place)
+    if approval['google_link'] != listing:
+        return None, {}, 'The panel and public Maps link need a common verified CID.'
+    try:
+        workflow.visitor(row, location, approval, LIVE_URL + '/')
+    except MapsHold:
+        return None, {}, VISITOR_HOLD
+    return 'maps_point', dict(address=address, point=approval), None
+
+
+class PinCases(Intake):
+    def __init__(self, workflow, identity, *, write, allow_mail):
+        super().__init__(workflow.api, {'source': workflow.head, 'release': identity['release_id'], 'cases': []},
+                         (identity, workflow.bundle, workflow.registry))
+        self.workflow, self.write, self.allow_mail = workflow, write, allow_mail
+        self.check_main()
+        self.census()
+
+    def link_followups(self):
+        for (venue, kind), numbers in sorted(self.index.items()):
+            if kind != 'named-listing' or len(numbers) != 1 or venue not in self.rows or (venue, kind) in self.conflicts:
+                continue
+            issue = self.issues[numbers[0]]
+            if issue['state'] != 'open':
+                continue
+            try:
+                states = journal_states(issue, self.comments.get(issue['number'], []), venue)
+            except (ValueError, KeyError, TypeError):
+                continue
+            state = states[-1] if states else {}
+            pin = state.get('pin_review') or {}
+            decision = state.get('last_owner_disposition') or {}
+            if (pin and state['status'] == 'publisher_review' and decision.get('field') == 'maps_link'
+                    and decision['action'] == 'published' and pin.get('link') != accepted_cid(self.bundle['locations'][venue])):
+                yield venue
+
+    def live_thread(self, number, key):
+        issue, comments, anchored, body = super().live_thread(number, key)
+        if (issue.get('locked') or issue.get('comments', len(comments)) != len(comments)
+                or len({item['id'] for item in comments}) != len(comments)
+                or any(bot(item.get('user')) and item['created_at'] != item['updated_at']
+                       and any(token in item['body'] for token in (
+                           '<!-- bass-maps-audit-evidence:', '<!-- bass-maps-audit-record:', '<!-- bass-maps-followup:',
+                           '<!-- bass-pin-panel-lead:')) for item in comments)):
+            raise ValueError('pin_case_thread_held')
+        return issue, comments, anchored, body
+
+    def create(self, key, row, location, fingerprint, report):
+        venue, kind = key
+        title = f'{plain(row["pub_name"], 120)} — check the Maps marker'
+        evidence = f'<!-- bass-maps-audit-evidence:v1:{venue}:{kind}:{fingerprint} -->'
+        release = self.payload['release']
+        body = (f'**Published listing.** {literal(row["pub_name"])}, {literal(row["place_name"])}, '
+                f'{literal(row["postcode"])}. Pin `{location["lat"]}, {location["lng"]}`. '
+                f'{link("Directory release", RELEASE_LINK)}\n\n{report}\n\n{AUDIT_END}\n\n'
+                f'<!-- bass-pin-panel-review:v1:{release} -->\n\n{evidence}\n'
+                f'<!-- bass-maps-audit-case:{venue}:{kind} -->')
+        self.check_main()
+        issue = self.api.request('POST', '', {'title': title, 'body': body})
+        number = issue_number(issue)
+        if not number or not bot(issue.get('user')) or issue.get('title') != title or issue.get('body') != body:
+            raise ValueError('pin_issue_creation_receipt_mismatch')
+        self.index[key] = [number]
+        self.issues[number] = issue
+        return number
+
+    def lead(self, issue, comments, fingerprint, report):
+        if any(bot(comment.get('user')) and fingerprint in LEAD.findall(comment['body']) for comment in comments):
+            return 'unchanged'
+        if self.write:
+            self.comment(issue['number'], f'{report}\n\n<!-- bass-pin-panel-lead:v1:{fingerprint} -->')
+        return 'recorded-lead' if self.write else 'would-record-lead'
+
+    def named(self, venue, result, duplicate):
+        key = (venue, 'named-listing')
+        numbers = self.index.get(key, [])
+        if key in self.conflicts or len(numbers) > 1:
+            return None, 'case-identity-held'
+        row = self.rows[venue]
+        location, entry = self.bundle['locations'][venue], self.registry['venues'][venue]
+        binding = signatures(row, location)['binding_signature']
+        if not material(result) and not numbers:
+            return None, 'no-case'
+        if duplicate and not numbers:
+            return None, 'duplicate-investigation'
+        panel = result.get('panel')
+        problem = result.get('problem')
+        outcome = result['status']
+        field, kwargs, hold = None, {}, None
+        if duplicate:
+            hold = 'Resolve the linked duplicate investigation before assessing a change for this listing.'
+        elif outcome == 'gap':
+            field, kwargs, hold = result['proposal']
+        fingerprint = digest([binding, location.get('google_listing'), location.get('directions_address'),
+                              panel, problem, outcome, hold])
+        report = self.report(result, hold)
+        if not numbers:
+            if not self.write:
+                return None, 'would-ask-' + field if field else 'would-open-investigation'
+            number = self.create(key, row, location, fingerprint, report)
+        else:
+            number, = numbers
+        issue, comments, anchored, body = self.live_thread(number, key)
+        if not anchored:
+            if (issue['state'] != 'open' or not body or
+                    not re.search(TRAILER, issue.get('body') or '') or comments):
+                return number, 'case-anchor-held'
+            if not self.write:
+                return number, 'would-recover-anchor'
+            evidence, = body
+            self.evidence_comment(issue, key, 'Exact panel review case opened.\n\n'
+                                  f'<!-- bass-maps-audit-evidence:v1:{venue}:{key[1]}:{evidence} -->')
+            issue, comments, anchored, body = self.live_thread(number, key)
+        states = journal_states(issue, comments, venue)
+        previous = states[-1] if states else None
+        pin = (previous or {}).get('pin_review') or {}
+        owner = latest_owner(issue, comments)
+        question = (previous or {}).get('question')
+        found = (issue, previous, comments, row, location, entry)
+        closed = issue['state'] == 'closed'
+        if field and previous:
+            if observed_cids(previous) - {panel['cid']}:
+                hold = 'The publisher needs to resolve the other named Maps candidates on this issue.'
+            if (previous['binding'] == binding and previous['fields']['maps_point'] == 'retained_reviewed_point'
+                    and any(item[1] == panel['cid'] and item[3:5] == [panel['marker']['lat'], panel['marker']['lng']]
+                            for item in previous['material'] if len(item) >= 5)):
+                hold = 'The existing review retained this pin against the same Google marker.'
+            if hold:
+                field, kwargs = None, {}
+                fingerprint = digest([fingerprint, hold])
+                report = self.report(result, hold)
+
+        if not material(result) and not pin and not re.search(TRAILER, issue['body']):
+            return number, 'legacy-case-preserved'
+        if question and (not pin or not (question.get('proposal') or {}).get('pin_review')):
+            return number, self.lead(issue, comments, fingerprint, report) if material(result) else 'legacy-question-preserved'
+        if not closed and question and outcome != 'within' and not field:
+            problem = result.get('problem') or {'kind': 'ambiguous', 'reason': hold or 'incomplete-panel'}
+            prior_hold = previous.get('google_revalidation') or {}
+            if prior_hold.get('fingerprint') == fingerprint:
+                return number, 'unchanged-held-question'
+            if self.write:
+                if self.live_thread(number, key)[:2] != (issue, comments):
+                    return number, 'superseded'
+                update(self.workflow, found, google_revalidation={'at': result['at'], 'problem': problem,
+                                                                 'fingerprint': fingerprint})
+            return number, 'held-question' if self.write else 'would-hold-question'
+        if previous and previous['status'] == 'retained_readback':
+            return number, self.lead(issue, comments, fingerprint, report) if material(result) else 'readback-preserved'
+        changed = pin.get('fingerprint') != fingerprint
+        if not changed and not (closed and previous.get('reopen')):
+            if question and field and previous.get('google_revalidation'):
+                if not self.write:
+                    return number, 'would-restore-original-question'
+                if self.live_thread(number, key)[:2] != (issue, comments):
+                    return number, 'superseded'
+                update(self.workflow, found, google_revalidation=None)
+            if question and authenticated_reply(self.workflow, found) is not None:
+                return number, 'reply-preserved'
+            if question and field and self.write and self.allow_mail:
+                return number, mail(self.workflow, number, question)
+            if question and field and not self.write and mail_slot(found, question)[2]:
+                return number, 'would-retry-mail'
+            return number, 'unchanged'
+        if question and authenticated_reply(self.workflow, found) is not None:
+            return number, self.lead(issue, comments, fingerprint, report) if changed else 'reply-preserved'
+
+        settled = (previous or {}).get('last_owner_disposition') or {}
+        old_owner = owner and settled.get('owner') == receipt_key(issue, owner)
+        may_reopen = (bot(issue.get('closed_by')) and issue.get('state_reason') == 'completed' and previous
+                      and (previous.get('reopen') or previous['status'] == 'complete')
+                      and (not owner or old_owner and verified_original(self.workflow, issue, owner)))
+        if closed and (not may_reopen or not material(result)):
+            return number, self.lead(issue, comments, fingerprint, report) if material(result) else 'closed-preserved'
+        if owner and not old_owner:
+            return number, self.lead(issue, comments, fingerprint, report) if material(result) else 'owner-history-preserved'
+        archive = (previous or {}).get('google_reassessment')
+        if closed and number in CLOSED_REASSESSMENT and not archive:
+            if not reassessment_context(self.workflow, number):
+                return number, self.lead(issue, comments, fingerprint, report)
+            archive = dict(original=CLOSED_REASSESSMENT[number], release=digest([row, location, entry]),
+                           closed_at=issue['closed_at'])
+
+        if not changed:
+            if self.write:
+                self.reopen(issue, comments, key)
+                if question and field and self.allow_mail:
+                    return number, mail(self.workflow, number, question)
+            return number, 'reopened' if self.write else 'would-reopen'
+        return number, self.assess(found, states, binding, fingerprint, result, field, kwargs, hold, archive)
+
+    def reopen(self, issue, comments, key):
+        if self.live_thread(issue['number'], key)[:2] != (issue, comments):
+            raise ValueError('pin_case_changed_before_reopen')
+        self.check_main()
+        response = self.api.request('PATCH', f'/{issue["number"]}', {'state': 'open'})
+        if issue_number(response) != issue['number'] or response['id'] != issue['id'] or response['state'] != 'open':
+            raise ValueError('pin_case_reopen_receipt_mismatch')
+
+    def assess(self, found, states, binding, fingerprint, result, field, kwargs, hold, archive):
+        issue, previous, comments, row, location, entry = found
+        venue, number = row['venue_id'], issue['number']
+        key = (venue, 'named-listing')
+        facts = [venue, binding, None, 0, []]
+        state = previous or dict(initial_state(issue, facts, row, location, entry, None), revision=0)
+        fields, basis, _, postcodes = field_decisions(facts, row, location, entry)
+        if previous and previous['binding'] == binding:
+            fields.update(previous['fields'])
+        else:
+            fields.update(postal_directions='source_preserved', maps_name='evidence_retained',
+                          maps_link='evidence_retained')
+        generation = digest(['pin-review', binding, fingerprint])
+        prospective = dict(state, generation=generation, binding=binding)
+        question = make_question((issue, prospective, comments, row, location, entry), field,
+                                 **kwargs, pin_review=True) if field else None
+        questions = [item.get('question') or {} for item in states if item['binding'] == binding]
+        if question and any(item.get('proposal') == question['proposal'] or
+                            (item.get('field') == field and item.get('proposal') ==
+                             {k: v for k, v in question['proposal'].items() if k != 'pin_review'})
+                            for item in questions):
+            question = None
+            hold = 'The same proposal already has a place in the issue history. The publisher can review that history.'
+        status = result['status']
+        if status == 'within':
+            fields['maps_point'] = 'primary_agrees'
+            if state.get('pin_review') and fields['maps_link'] == 'checked_destination_change':
+                fields['maps_link'] = 'evidence_retained'
+        else:
+            fields['maps_point'] = 'checked_marker_disagreement' if material(result) else 'check_marker'
+        if field == 'maps_link' and question:
+            fields['maps_link'] = 'checked_destination_change'
+        reasons = [hold or (f'The exact named marker is {result["metres"]:.2f} m from the saved pin.'
+                            if status == 'gap' else 'The panel does not yet support a pin decision.')]
+        complete = status == 'within' and all(value in SETTLED for value in fields.values())
+        if complete:
+            reasons = ['The identity-bound Google marker is within 10 metres of the published pin.']
+        assessment = 'owner_question' if question else 'complete' if complete else 'publisher_review'
+        report = dict(at=result['at'], current=published_details(row, location),
+                      panels=[result['panel']] if result.get('panel') else [],
+                      problems=[result['problem']] if result.get('problem') else [],
+                      outcome=('owner_question' if question else 'complete' if complete else
+                               'google_primary_technical' if status in RETRYABLE else
+                               'google_primary_ambiguous' if status in ('ambiguous', 'partial') else 'google_primary_conflict'),
+                      reasons=reasons, supplementary=[], supplementary_urls=[])
+        if not self.write:
+            return 'would-ask-' + field if question else 'would-close' if complete else 'would-record-investigation'
+        if self.live_thread(number, key)[:2] != (issue, comments):
+            return 'superseded'
+        changes = dict(pin_review={'fingerprint': fingerprint, 'link': accepted_cid(location)}, generation=generation, basis=basis,
+                       binding=binding, status=assessment, question=question, fields=fields, postcodes=postcodes,
+                       google_primary=report, google_material_hold=material(result), google_revalidation=None,
+                       due=None, reopen=issue['state'] == 'closed', evidence_failure=None, evidence_retention=None)
+        if archive:
+            changes['google_reassessment'] = archive
+        updated = update(self.workflow, (issue, state, comments, row, location, entry), **changes)
+        if issue['state'] == 'closed':
+            current, refreshed, _, _ = self.live_thread(number, key)
+            if (current['id'] != issue['id'] or current['state'] != 'closed'
+                    or refreshed[:-1] != comments or journal_states(current, refreshed, venue)[-1] != updated):
+                return 'superseded'
+            self.reopen(current, refreshed, key)
+        if complete:
+            return close(self.workflow, number, updated)
+        if question and self.allow_mail:
+            return mail(self.workflow, number, question)
+        return 'owner-question' if question else 'investigating'
+
+    @staticmethod
+    def report(result, hold):
+        evidence = result.get('panel') or (result.get('problem') or {}).get('observation', {})
+        marker = evidence.get('marker')
+        detail = f'Checked at {result["at"]}. Outcome {result["status"]}.'
+        if marker:
+            detail += (f' {literal(evidence.get("name"))} at {literal(evidence.get("address"))}, '
+                       f'marker `{marker["lat"]}, {marker["lng"]}`, {result["metres"]:.2f} m from the saved pin.')
+            if evidence.get('cid'):
+                detail += ' ' + link('Google Maps CID', f'https://www.google.com/maps?cid={evidence["cid"]}') + '.'
+        return (f'### Named Maps panel review\n\n{detail}\n\n'
+                f'{hold or "The publisher will review the evidence and post any supported decision on this issue."} '
+                'No reply is needed until a decision is posted.')
+
+    def duplicate(self, pair, evidence):
+        marker = f'<!-- bass-pin-duplicate:v1:{pair[0]}:{pair[1]} -->'
+        title = 'Check possible duplicate Bass directory listings'
+        names = [literal(self.rows[venue]['pub_name'], 75) for venue in pair]
+        venues = '\n'.join(f'- {name}, {literal(self.rows[venue]["postcode"])} · `{venue}`'
+                           for name, venue in zip(names, pair))
+        finding = '\n'.join(f'- {item}' for item in sorted(evidence))
+        body = ('**Next actor: directory publisher.** Compare the two PDF listings and their premises evidence. '
+                'No owner reply is requested. Keep both listings and their current links pending review.\n\n'
+                f'{venues}\n\n{finding}\n\n{marker}')
+
+        def anchors(comments):
+            return {tag for comment in comments if bot(comment.get('user'))
+                    for tag in DUPLICATE_RECORD.findall(comment['body'])}
+
+        matches = [issue for issue in self.issues.values() if bot(issue.get('user'))
+                   and (pair in DUPLICATE.findall(issue.get('body') or '') or
+                        any(item[1:3] == pair for item in anchors(self.comments.get(issue['number'], []))))]
+        if len(matches) > 1:
+            return None, 'duplicate-case-identity-held'
+        fingerprint = digest([pair, finding])
+        if matches:
+            prior, = matches
+            number = prior['number']
+            issue = self.api.request('GET', f'/{number}')
+            comments = list(self.api.pages(f'/{number}/comments'))
+            records = anchors(comments)
+            if (issue_number(issue) != number or not bot(issue.get('user')) or issue.get('locked')
+                    or issue['id'] != prior['id'] or DUPLICATE.findall(issue['body']) != [pair]
+                    or issue.get('comments', len(comments)) != len(comments)
+                    or any(issue_comment(comment) != number or
+                           (bot(comment.get('user')) and DUPLICATE_RECORD.search(comment['body'])
+                            and comment['created_at'] != comment['updated_at']) for comment in comments)
+                    or any(item[:3] != (str(issue['id']), *pair) for item in records)
+                    or not records and (issue['title'] != title or issue['body'] != body)):
+                raise ValueError('duplicate_case_binding_changed')
+            if (str(issue['id']), *pair, fingerprint) in records:
+                return number, 'duplicate-already-recorded'
+            if not self.write:
+                return number, 'would-record-duplicate-evidence'
+        else:
+            if not self.write:
+                return None, 'would-open-duplicate'
+            self.check_main()
+            if self.api.label(DUPLICATE_LABEL) is None:
+                self.api.configure_label(DUPLICATE_LABEL, None)
+            self.check_main()
+            issue = self.api.request('POST', '', dict(title=title, body=body, labels=[DUPLICATE_LABEL]))
+            number = issue_number(issue)
+            if not number or not bot(issue.get('user')) or issue.get('body') != body or issue.get('title') != title:
+                raise ValueError('duplicate_creation_receipt_mismatch')
+            if DUPLICATE_LABEL not in {label.get('name') for label in issue.get('labels', [])}:
+                raise ValueError('duplicate_inbox_label_not_confirmed')
+            self.issues[number] = issue
+        self.comment(number, f'### Duplicate evidence recorded\n\n{finding}\n\n'
+                     f'<!-- bass-pin-duplicate-record:v1:{issue["id"]}:{pair[0]}:{pair[1]}:{fingerprint} -->')
+        return number, 'duplicate-investigating'

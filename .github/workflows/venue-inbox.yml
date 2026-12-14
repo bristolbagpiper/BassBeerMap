@@ -2,7 +2,7 @@ name: Venue issue inbox
 
 on:
   workflow_run:
-    workflows: ['Bass Maps audit cases', 'Trading notice review', 'Apply reviewed location', 'Update CSV From PDF']
+    workflows: ['Bass Maps audit cases', 'Trading notice review', 'Apply reviewed location', 'Update CSV From PDF', 'Maps pin review']
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -56,7 +56,11 @@ jobs:
         github.event.workflow_run.head_repository.id == github.event.repository.id &&
         contains(fromJSON('["success","failure","timed_out"]'), github.event.workflow_run.conclusion) &&
         (github.event.workflow_run.event != 'issue_comment' || github.event.workflow_run.actor.id == 85064083) &&
-        (github.event.workflow_run.name != 'Bass Maps audit cases' || github.event.workflow_run.actor.id == 366681427)))
+        (github.event.workflow_run.name != 'Bass Maps audit cases' || github.event.workflow_run.actor.id == 366681427) &&
+        (github.event.workflow_run.name != 'Maps pin review' ||
+         github.event.workflow_run.event == 'schedule' ||
+         (github.event.workflow_run.actor.id == 85064083 &&
+          contains(fromJSON('["Maps pin review · pilot","Maps pin review · retrospective"]'), github.event.workflow_run.display_title)))))
     permissions:
       contents: read
       issues: write

@@ -244,7 +244,8 @@ def read_journal(issue, comments, venue):
 
 def receipt_followup(state):
     return {key: value for key, value in state.items()
-            if key not in ('google_primary', 'google_reassessment', 'google_revalidation', 'google_material_hold')}
+            if key not in ('google_primary', 'google_reassessment', 'google_revalidation', 'google_material_hold',
+                           'pin_review')}
 
 
 def journal_comment(state):

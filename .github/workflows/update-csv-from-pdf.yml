@@ -31,6 +31,12 @@ jobs:
     if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 65
+    outputs:
+      pin_review_pdf: >-
+        ${{ steps.pages_release.outcome == 'success' &&
+            (steps.source_fingerprint.outputs.unchanged == 'false' || steps.source_fingerprint.outputs.recovered_commit != '') &&
+            steps.source_fingerprint.outputs.sha256 || '' }}
+      pin_review_release: ${{ steps.pages_release.outputs.directory_sha256 }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -344,3 +350,21 @@ jobs:
           PROMOTION_OUTCOME: ${{ steps.publication.outcome }}
           PAGES_OUTCOME: ${{ steps.pages_release.outcome }}
         run: python pdf_upload_outcome.py notify
+
+  pin-review:
+    needs: update-csv
+    if: ${{ !cancelled() && vars.BASS_PIN_REVIEW_ENABLED == '1' && needs.update-csv.outputs.pin_review_pdf != '' }}
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/bass-pin-review.yml
+    with:
+      import_pdf: ${{ needs.update-csv.outputs.pin_review_pdf }}
+      import_release: ${{ needs.update-csv.outputs.pin_review_release }}
+    secrets:
+      SMTP_HOST: ${{ secrets.SMTP_HOST }}
+      SMTP_PORT: ${{ secrets.SMTP_PORT }}
+      SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+      SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+      ALERT_TO: ${{ secrets.ALERT_TO }}
+      ALERT_FROM: ${{ secrets.ALERT_FROM }}

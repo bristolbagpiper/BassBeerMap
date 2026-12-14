@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from time import monotonic
 
-from bass_maps_cases import HEX, REPO, VENUE, matches
+from bass_maps_cases import HEX, REPO, SHA, VENUE, matches
 from bass_pin_review import RETRYABLE, VISITOR_HOLD, PinCases, compare, duplicate_leads, proposal_for
 from hermes_google_audit import validate_inputs
 from promote_checked_commit import git
@@ -39,7 +39,7 @@ def request(env, event):
             or repository.get('default_branch') != 'main'
             or not owner_user(repository.get('owner') or {}, REPO.split('/')[0], OWNER_ID)):
         raise ValueError('untrusted_pin_review_context')
-    workflow = env.get('GITHUB_WORKFLOW_REF')
+    workflow = env.get('PIN_TRIGGER_WORKFLOW_REF')
     trigger = env.get('GITHUB_EVENT_NAME')
     pdf = env.get('PIN_IMPORT_PDF', '')
     release = env.get('PIN_IMPORT_RELEASE', '')
@@ -204,21 +204,95 @@ def run(workflow, identity, selected, *, mode, evidence, allow_mail=False):
     return results, duplicate_reports
 
 
+REPORT_OUTCOMES = {
+    'accepted', 'already-accepted', 'awaiting-public-readback', 'awaiting-readback', 'case-anchor-held',
+    'case-identity-held', 'case-write-held', 'closed', 'closed-preserved', 'duplicate-already-recorded',
+    'duplicate-case-identity-held', 'duplicate-investigating', 'duplicate-investigation', 'duplicate-write-held',
+    'failed-pre-send', 'held-question', 'investigating', 'legacy-case-preserved', 'legacy-question-preserved',
+    'no-case', 'no-owner-decision-needed', 'owner-history-preserved', 'owner-question', 'readback-preserved',
+    'recorded-lead', 'reopened', 'reply-preserved', 'superseded', 'uncertain', 'unchanged', 'unchanged-held-question',
+    'would-ask-maps_link', 'would-ask-maps_point', 'would-close', 'would-hold-question', 'would-open-duplicate',
+    'would-open-investigation', 'would-record-duplicate-evidence', 'would-record-investigation', 'would-record-lead',
+    'would-recover-anchor', 'would-reopen', 'would-restore-original-question', 'would-retry-mail',
+}
+REPORT_REASONS = {
+    'discovered-panel-uses-a-variant-name': 'variant-name',
+    'google-primary-ambiguous-building-panel': 'building-panel',
+    'google-primary-ambiguous-direct-cid-reopen-mismatch': 'cid-reopen-mismatch',
+    'google-primary-ambiguous-identity-already-bound-to-another-venue': 'cid-already-bound',
+    'google-primary-ambiguous-multiple-or-truncated-search-results': 'multiple-search-results',
+    'google-primary-ambiguous-venue-name-or-premises-unmatched': 'identity-unmatched',
+    'google-primary-technical-browser-unavailable': 'browser-unavailable',
+    'google-primary-technical-chromedriver-unavailable': 'chromedriver-unavailable',
+    'google-primary-technical-provider-blocked': 'provider-blocked',
+    'google-primary-technical-selenium-unavailable': 'selenium-unavailable',
+}
+
+
+def report_token(value, allowed):
+    return value if type(value) is str and value in allowed else None
+
+
+def report_venue(venue):
+    return venue if matches(venue, VENUE) else 'unknown'
+
+
+def report_fields(result):
+    outcome = result.get('disposition')
+    issue = result.get('issue')
+    return dict(outcome=report_token(outcome, REPORT_OUTCOMES),
+                issue=issue if type(issue) is int and 0 < issue < 10**20 else None)
+
+
 def summarize(path, identity, pdf, mode, results, pairs):
+    mode = report_token(mode, DRY_MODES | {'daily', 'import', 'pilot', 'retrospective'}) or 'unknown'
+    selected = len(results)
+    release = identity.get('release_id')
+    source = identity.get('source_commit')
     lines = [f'## Maps pin review · {mode}', '',
-             f'Current release `{identity["release_id"]}` at `{identity["source_commit"]}`.',
-             f'PDF SHA-256 `{pdf}`. Selected {len(results)}.', '',
+             f'Current release `{release if matches(release, HEX) else "unknown"}` '
+             f'at `{source if matches(source, SHA) else "unknown"}`.',
+             f'PDF SHA-256 `{pdf if matches(pdf, HEX) else "unknown"}`. Selected {selected}.', '',
              '| Venue ID | Panel comparison | Distance (m) | Case outcome | Issue | Detail |',
              '| --- | --- | ---: | --- | --- | --- |']
-    for venue, result in results.items():
-        delta = result['metres']
-        detail = result.get('failure') or (result.get('problem') or {}).get('reason', '')
-        lines.append(f'| `{venue}` | {result["status"]} | {f"{delta:.2f}" if delta is not None else ""} | '
-                     f'{result.get("disposition", "")} | {result.get("issue") or ""} | {detail} |')
+
+    def log(record, **fields):
+        print('PIN_REVIEW ' + json.dumps(dict(record=record, mode=mode, selected=selected, **fields),
+                                         sort_keys=True, separators=(',', ':'), allow_nan=False))
+
+    log('selection')
+    for venue, result in sorted(results.items(), key=lambda item: report_venue(item[0])):
+        status = report_token(result.get('status'), RETRYABLE | {'partial', 'gap', 'within', 'ambiguous'}) or 'unknown'
+        delta = result.get('metres')
+        delta = delta if type(delta) in (int, float) and 0 <= delta <= 21_000_000 else None
+        fields = report_fields(result)
+        raw_reason = (result.get('problem') or {}).get('reason')
+        reason = REPORT_REASONS.get(report_token(raw_reason, REPORT_REASONS))
+        proposal = result.get('proposal')
+        proposed = None
+        if proposal and fields['outcome'] in {'accepted', 'already-accepted', 'awaiting-public-readback', 'failed-pre-send',
+                                              'owner-question', 'uncertain', 'would-retry-mail',
+                                              'would-ask-maps_link', 'would-ask-maps_point'}:
+            proposed = report_token(proposal[0], {'maps_point', 'maps_link'})
+        if result.get('failure'):
+            reason = 'case-write-failed'
+        elif proposal and proposal[2]:
+            reason = 'visitor-link-unverified' if proposal[2] == VISITOR_HOLD else 'proposal-held'
+        elif reason is None:
+            reason = {'ambiguous': 'identity-unconfirmed', 'partial': 'partial-address', 'technical': 'panel-check-failed',
+                      'unavailable': 'panel-unavailable', 'unreached': 'scan-budget'}.get(status)
+        venue = report_venue(venue)
+        log('venue', venue=venue, status=status, metres=delta, proposed_field=proposed, reason=reason, **fields)
+        lines.append(f'| `{venue}` | {status} | {f"{delta:.2f}" if delta is not None else ""} | '
+                     f'{fields["outcome"] or ""} | {fields["issue"] or ""} | {proposed or reason or ""} |')
     if pairs:
         lines.extend(['', 'Possible duplicate pairs', ''])
-        lines.extend(f'- `{pair["venues"][0]}` and `{pair["venues"][1]}` · '
-                     f'{pair["disposition"]} {pair["issue"] or ""}' for pair in pairs)
+        for pair in sorted(pairs, key=lambda item: sorted(map(report_venue, item['venues']))):
+            left, right = sorted(map(report_venue, pair['venues']))
+            fields = report_fields(pair)
+            log('pair', venues=[left, right], status='duplicate', metres=None, proposed_field=None,
+                reason='possible-duplicate', **fields)
+            lines.append(f'- `{left}` and `{right}` · {fields["outcome"] or ""} {fields["issue"] or ""}')
     with path.open('a', encoding='utf-8') as stream:
         stream.write('\n'.join(lines) + '\n')
 

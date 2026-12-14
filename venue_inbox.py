@@ -401,7 +401,7 @@ def workflow_mode(env, event):
                 and (run.get('head_repository') or {}).get('id') == repository['id']
                 and (source != 'issue_comment' or actor == OWNER_ID)
                 and (path != '.github/workflows/bass-pin-review.yml' or
-                     (source == 'schedule' or actor == OWNER_ID and run.get('display_title') in (
+                     (source == 'schedule' or source == 'workflow_dispatch' and actor == OWNER_ID and run.get('display_title') in (
                          'Maps pin review · pilot', 'Maps pin review · retrospective')))
                 and (path != '.github/workflows/bass-maps-audit-cases.yml' or actor == APP_ACTOR)):
             return 'apply', None, ''

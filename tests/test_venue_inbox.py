@@ -292,6 +292,49 @@ class TestVenueInbox(unittest.TestCase):
         for forbidden in ('issue_comment:', 'issues:', 'schedule:', 'secrets.', 'actions: write', 'contents: write'):
             self.assertNotIn(forbidden, workflow.replace('issues: write', '').replace('issues: read', ''))
 
+    def test_pin_workflow_run_uses_producer_path_with_dynamic_run_names(self):
+        env = dict(GITHUB_ACTIONS='true', GITHUB_REPOSITORY=inbox.REPOSITORY, GITHUB_REF=inbox.BRANCH,
+                   GITHUB_EVENT_NAME='workflow_run')
+        repo = dict(id=12, full_name=inbox.REPOSITORY, default_branch='main')
+        pin_path = '.github/workflows/bass-pin-review.yml'
+        dry = dict(path=pin_path, name='Maps pin review · dry-run', display_title='Maps pin review · dry-run',
+                   event='workflow_dispatch', head_branch='main', head_repository=repo, conclusion='success',
+                   actor={'id': inbox.OWNER_ID})
+
+        def decision(run):
+            return inbox.workflow_mode(env, dict(action='completed', repository=repo, workflow_run=run))
+
+        for mode in ('pilot', 'retrospective'):
+            title = f'Maps pin review · {mode}'
+            self.assertEqual(decision(dict(dry, name=title, display_title=title)), ('apply', None, ''))
+        daily = dict(dry, name='Maps pin review · daily', display_title='Maps pin review · daily', event='schedule')
+        self.assertEqual(decision(daily), ('apply', None, ''))
+        self.assertEqual(decision(dict(daily, path='.github/workflows/update-csv-from-pdf.yml',
+                                       name='Update CSV From PDF')), ('apply', None, ''))
+        pilot = dict(dry, name='Maps pin review · pilot', display_title='Maps pin review · pilot')
+        for run in (dry, dict(dry, name='Maps pin review · repeat', display_title='Maps pin review · repeat'),
+                    dict(dry, name=pilot['name']), dict(pilot, actor={'id': 14}), dict(pilot, head_branch='try'),
+                    dict(pilot, head_repository={'id': 14}), dict(pilot, event='push'),
+                    dict(pilot, conclusion='cancelled'), dict(pilot, path=pin_path + '@refs/heads/try'),
+                    dict(pilot, path='.github/workflows/impostor.yml')):
+            with self.subTest(run=run), self.assertRaises(inbox.InboxError):
+                decision(run)
+
+        workflow = (Path(inbox.__file__).parent / '.github/workflows/venue-inbox.yml').read_text(encoding='utf-8')
+        gate = ' '.join(workflow.partition('  reconcile:\n')[2].partition('    permissions:')[0].split())
+        path_lists = [set(json.loads(values)) for values in re.findall(
+            r"contains\(fromJSON\('(\[[^']+\])'\), github\.event\.workflow_run\.path\)", gate)]
+        other_paths = inbox.WORKFLOWS.keys() - {pin_path}
+        self.assertEqual(path_lists, [other_paths | {path + '@' + inbox.BRANCH for path in other_paths},
+                                      {pin_path, pin_path + '@' + inbox.BRANCH}])
+        self.assertIn("github.event.workflow_run.event == 'schedule' || "
+                      "(github.event.workflow_run.event == 'workflow_dispatch' && "
+                      "github.event.workflow_run.actor.id == 85064083 && "
+                      'contains(fromJSON(\'["Maps pin review · pilot","Maps pin review · retrospective"]\'), '
+                      'github.event.workflow_run.display_title)', gate)
+        self.assertNotIn("github.event.workflow_run.name != 'Maps pin review'", gate)
+        self.assertEqual(gate.count('('), gate.count(')'))
+
 
 if __name__ == '__main__':
     unittest.main()

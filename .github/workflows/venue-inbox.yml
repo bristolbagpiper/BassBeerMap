@@ -57,10 +57,19 @@ jobs:
         contains(fromJSON('["success","failure","timed_out"]'), github.event.workflow_run.conclusion) &&
         (github.event.workflow_run.event != 'issue_comment' || github.event.workflow_run.actor.id == 85064083) &&
         (github.event.workflow_run.name != 'Bass Maps audit cases' || github.event.workflow_run.actor.id == 366681427) &&
-        (github.event.workflow_run.name != 'Maps pin review' ||
-         github.event.workflow_run.event == 'schedule' ||
-         (github.event.workflow_run.actor.id == 85064083 &&
-          contains(fromJSON('["Maps pin review · pilot","Maps pin review · retrospective"]'), github.event.workflow_run.display_title)))))
+        (contains(fromJSON('[".github/workflows/bass-maps-audit-cases.yml",
+                            ".github/workflows/bass-maps-audit-cases.yml@refs/heads/main",
+                            ".github/workflows/trading-notice-review.yml",
+                            ".github/workflows/trading-notice-review.yml@refs/heads/main",
+                            ".github/workflows/approve-location.yml",
+                            ".github/workflows/approve-location.yml@refs/heads/main",
+                            ".github/workflows/update-csv-from-pdf.yml",
+                            ".github/workflows/update-csv-from-pdf.yml@refs/heads/main"]'), github.event.workflow_run.path) ||
+         (contains(fromJSON('[".github/workflows/bass-pin-review.yml",
+                             ".github/workflows/bass-pin-review.yml@refs/heads/main"]'), github.event.workflow_run.path) &&
+          (github.event.workflow_run.event == 'schedule' ||
+           (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.actor.id == 85064083 &&
+            contains(fromJSON('["Maps pin review · pilot","Maps pin review · retrospective"]'), github.event.workflow_run.display_title)))))))
     permissions:
       contents: read
       issues: write

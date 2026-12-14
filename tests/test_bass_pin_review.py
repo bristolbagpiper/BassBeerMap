@@ -1,6 +1,8 @@
 """Offline production-entry rehearsal using the checked-in December release."""
 
+from contextlib import redirect_stdout
 from datetime import date, timedelta
+from io import StringIO
 from pathlib import Path
 import json
 import unittest
@@ -11,7 +13,8 @@ from bass_maps_cases import payloads, project
 from bass_maps_followthrough import journal_comment, read_journal
 from bass_maps_owner import context, review
 from bass_pin_review import compare, duplicate_leads
-from bass_pin_review_run import (IMPORT, MAIN, REVIEW, checkpoint, empty_progress, load_progress, request, run, select)
+from bass_pin_review_run import (IMPORT, MAIN, REVIEW, checkpoint, empty_progress, load_progress, request, run, select,
+                                 summarize)
 from directory_release import distance_metres, read_json, validate_release
 from tests.test_bass_maps_cases import BOT, OWNER, ROOT, build_projection, public_at, run as legacy_intake
 from tests.test_bass_maps_owner import OwnerApi
@@ -335,15 +338,68 @@ class PinReviewTests(unittest.TestCase):
         event = dict(repository=repository, sender=OWNER, ref='main', inputs=dict(mode='pilot', venue=NEWHALL))
         env = dict(GITHUB_ACTIONS='true', GITHUB_REPOSITORY=repository['full_name'], GITHUB_REF=MAIN,
                    GITHUB_ACTOR_ID=str(OWNER['id']), GITHUB_RUN_ATTEMPT='1', GITHUB_EVENT_NAME='workflow_dispatch',
-                   GITHUB_WORKFLOW_REF=f'{repository["full_name"]}/{REVIEW}@{MAIN}')
+                   PIN_TRIGGER_WORKFLOW_REF=f'{repository["full_name"]}/{REVIEW}@{MAIN}')
         self.assertEqual(request(env, event), ('pilot', NEWHALL, '', ''))
         for changed in (dict(GITHUB_ACTOR_ID='123'), dict(GITHUB_REF='refs/heads/test'),
                         dict(GITHUB_RUN_ATTEMPT='2'), dict(PIN_IMPORT_PDF='f' * 64)):
             with self.assertRaises(ValueError):
                 request(dict(env, **changed), event)
-        imported = dict(env, GITHUB_EVENT_NAME='schedule', PIN_AUTOMATION_ENABLED='1', PIN_IMPORT_PDF='f' * 64,
-                        PIN_IMPORT_RELEASE='e' * 64,
-                        GITHUB_WORKFLOW_REF=f'{repository["full_name"]}/{IMPORT}@{MAIN}')
-        self.assertEqual(request(imported, dict(repository=repository)), ('import', '', 'f' * 64, 'e' * 64))
-        with self.assertRaises(ValueError):
-            request(dict(imported, PIN_IMPORT_PDF=''), dict(repository=repository))
+        caller_ref = f'{repository["full_name"]}/{IMPORT}@{MAIN}'
+        imported = dict(env, PIN_AUTOMATION_ENABLED='1', PIN_IMPORT_PDF='f' * 64, PIN_IMPORT_RELEASE='e' * 64,
+                        PIN_TRIGGER_WORKFLOW_REF=caller_ref, GITHUB_WORKFLOW_REF=env['PIN_TRIGGER_WORKFLOW_REF'])
+        for trigger in ('schedule', 'push', 'workflow_dispatch'):
+            with self.subTest(trigger=trigger):
+                self.assertEqual(request(dict(imported, GITHUB_EVENT_NAME=trigger), dict(repository=repository)),
+                                 ('import', '', 'f' * 64, 'e' * 64))
+        for invalid in (dict(PIN_IMPORT_PDF=''), dict(GITHUB_EVENT_NAME='workflow_call'),
+                        dict(PIN_TRIGGER_WORKFLOW_REF=env['PIN_TRIGGER_WORKFLOW_REF']),
+                        dict(PIN_TRIGGER_WORKFLOW_REF=caller_ref.replace('/main', '/test'))):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                request(dict(imported, **invalid), dict(repository=repository))
+        workflow = (ROOT / REVIEW).read_text(encoding='utf-8')
+        self.assertIn('PIN_TRIGGER_WORKFLOW_REF: ${{ github.workflow_ref }}', workflow)
+        self.assertIn(f'uses: ./{REVIEW}', (ROOT / IMPORT).read_text(encoding='utf-8'))
+
+    def test_summary_logs_real_comparison_and_duplicate_without_raw_evidence(self):
+        results, pairs = self.perform((NEWHALL, *self.roebucks), mode='dry-run')
+        self.assertFalse(self.api.writes or self.sent)
+        identity = self.public[0]
+        attack = 'https://provider.invalid/secret\n::warning::user text\x1b\x00\u202e'
+        results[NEWHALL]['panel']['address'] = attack
+        results[self.roebucks[0]]['problem'] = {'reason': 'secret-token'}
+        results[attack] = dict(status=attack, metres=float('inf'), issue=attack, disposition=attack,
+                               failure=attack, problem={'reason': 'secret-token'})
+        pairs[0]['issue'] = 42
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'summary.md'
+            with redirect_stdout(StringIO()) as output:
+                summarize(path, identity, 'f' * 64, 'dry-run', results, pairs)
+            log_lines = output.getvalue().splitlines()
+            self.assertEqual(len(log_lines), 1 + len(results) + len(pairs))
+            self.assertTrue(all(line.startswith('PIN_REVIEW ') and line.isascii() for line in log_lines))
+            header, *records = [json.loads(line.removeprefix('PIN_REVIEW ')) for line in log_lines]
+            self.assertEqual(header, dict(record='selection', mode='dry-run', selected=4))
+            venue = next(record for record in records if record.get('venue') == NEWHALL)
+            self.assertEqual((venue['status'], venue['outcome'], venue['proposed_field'], venue['issue']),
+                             ('gap', 'would-ask-maps_point', 'maps_point', None))
+            self.assertAlmostEqual(venue['metres'], 66.5, delta=.2)
+            duplicate = next(record for record in records if record['record'] == 'pair')
+            self.assertEqual(duplicate['venues'], list(self.roebucks))
+            self.assertEqual(duplicate['outcome'], 'would-open-duplicate')
+            self.assertEqual(duplicate['issue'], 42)
+            self.assertEqual(duplicate['reason'], 'possible-duplicate')
+            redacted = next(record for record in records if record.get('venue') == 'unknown')
+            self.assertIsNone(redacted['outcome'])
+            self.assertIsNone(redacted['issue'])
+            self.assertIsNone(redacted['metres'])
+            self.assertEqual(redacted['reason'], 'case-write-failed')
+            with redirect_stdout(StringIO()) as repeated:
+                summarize(path, identity, 'f' * 64, 'dry-run', dict(reversed(list(results.items()))),
+                          list(reversed(pairs)))
+            self.assertEqual(output.getvalue(), repeated.getvalue())
+            report = path.read_text(encoding='utf-8')
+            self.assertIn('| Venue ID | Panel comparison', report)
+            self.assertIn('Possible duplicate pairs', report)
+            for forbidden in ('https://', 'secret', '::warning::', 'user text', '\x1b', '\x00', '\u202e',
+                              PANEL.address, PANEL.cid):
+                self.assertNotIn(forbidden, output.getvalue() + report)

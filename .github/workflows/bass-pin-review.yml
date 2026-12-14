@@ -40,6 +40,10 @@ on:
 
 permissions: {}
 
+env:
+  # The GitHub context identifies the caller when the PDF intake reuses this workflow.
+  PIN_TRIGGER_WORKFLOW_REF: ${{ github.workflow_ref }}
+
 jobs:
   preview:
     if: >-

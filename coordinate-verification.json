@@ -2,7 +2,7 @@
   "counts": {
     "verified_venue": 1120
   },
-  "generated_at": "2026-12-08",
+  "generated_at": "2026-12-14",
   "policy": {
     "max_evidence_age_days": 400,
     "venue_pin": "Building, site and reference positions have separate precision labels. Missing positions use the listed postcode."
@@ -25916,37 +25916,29 @@
       "venue_id": "v-696948e8-6eb2-5391-a8c1-bef7c0dc9c48"
     },
     "elephant and castle|thurlaston|le9 7tp": {
-      "coordinate_source": "camra-primary",
+      "coordinate_source": "owner-reviewed-google-maps",
       "display_precision": "venue",
       "evidence": [
         {
-          "checked_at": "2026-12-03",
-          "match": "primary_named_venue_full_postcode_and_address",
-          "reference_address": "26 Main Street",
+          "checked_at": "2026-12-14",
+          "match": "owner_approved_current_named_panel_and_exact_google_marker",
+          "provider_premises_id": "8245476590995129004",
+          "reference_address": "26 Main St, Thurlaston, Leicester LE9 7TP, United Kingdom",
           "reference_coordinate": {
-            "lat": 52.5869,
-            "lng": -1.25909
+            "lat": 52.58701,
+            "lng": -1.259063
           },
-          "reference_locality": "Thurlaston",
-          "reference_name": "Elephant & Castle, Thurlaston - Three-Room Pub",
+          "reference_name": "Elephant and Castle",
           "reference_postcode": "LE9 7TP",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/181849"
-        },
-        {
-          "checked_at": "2026-12-03",
-          "match": "supporting_name_and_full_postcode_agreement",
-          "reference_coordinate": {
-            "lat": 52.5869538,
-            "lng": -1.2589494
-          },
-          "reference_postcode": "LE9 7TP",
-          "source": "food-standards-agency-fhrs",
-          "url": "https://ratings.food.gov.uk/business/1824587"
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/103#issuecomment-7715555963",
+          "reviewed_by": "bristolbagpiper",
+          "source": "google-maps-named-place",
+          "source_url": "https://www.google.com/maps?cid=8245476590995129004",
+          "url": "https://www.google.com/maps?cid=8245476590995129004"
         }
       ],
-      "lat": 52.5869,
-      "lng": -1.25909,
+      "lat": 52.58701,
+      "lng": -1.259063,
       "place_name": "Thurlaston",
       "postcode": "LE9 7TP",
       "premises_precision": "reference",

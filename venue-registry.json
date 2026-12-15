@@ -120658,6 +120658,79 @@
         "postcode": "PR4 0NZ",
         "pub_name": "Ancient Oak"
       },
+      "maps_point_approvals": [
+        {
+          "checked_at": "2026-12-15",
+          "comment_id": 7715597596,
+          "google_address": "Merry Trees Ln, Cottam, Preston PR4 0NZ, United Kingdom",
+          "google_link": {
+            "maps_url": "https://www.google.com/maps?cid=7274245547056867002"
+          },
+          "google_place_id": "",
+          "google_point": {
+            "lat": 53.7850111,
+            "lng": -2.7530389
+          },
+          "google_postcode": "PR4 0NZ",
+          "google_title": "Ancient Oak",
+          "previous_directions": {
+            "checked_at": "2026-12-03",
+            "postcode": "PR4 0NZ",
+            "street": "Merrytrees Lane, Cottam"
+          },
+          "previous_google_listing": {
+            "maps_url": "https://www.google.com/maps?cid=7274245547056867002",
+            "place_name": "Preston: Cottam",
+            "postcode": "PR4 0NZ",
+            "pub_name": "Ancient Oak"
+          },
+          "previous_pin": {
+            "additional_checks": {
+              "fsa": {
+                "difference_metres": 16.8,
+                "lat": 53.7849197387695,
+                "lng": -2.75317311286926,
+                "status": "coordinate_agreement",
+                "url": "https://ratings.food.gov.uk/business/150839"
+              }
+            },
+            "evidence": [
+              {
+                "checked_at": "2026-12-03",
+                "match": "primary_named_venue_full_postcode_and_address",
+                "reference_address": "Merrytrees Lane, Cottam",
+                "reference_coordinate": {
+                  "lat": 53.784944371527,
+                  "lng": -2.752921050262
+                },
+                "reference_locality": "Preston",
+                "reference_name": "Ancient Oak, Cottam - Family Food Pub",
+                "reference_postcode": "PR4 0NZ",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/180404"
+              },
+              {
+                "checked_at": "2026-12-03",
+                "match": "supporting_name_and_full_postcode_agreement",
+                "reference_coordinate": {
+                  "lat": 53.7849197387695,
+                  "lng": -2.75317311286926
+                },
+                "reference_postcode": "PR4 0NZ",
+                "source": "food-standards-agency-fhrs",
+                "url": "https://ratings.food.gov.uk/business/150839"
+              }
+            ],
+            "lat": 53.784944371527,
+            "lng": -2.752921050262,
+            "source": "camra-primary"
+          },
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/98#issuecomment-7715597596",
+          "reviewed_by": "bristolbagpiper",
+          "source_url": "https://www.google.com/maps?cid=7274245547056867002",
+          "venue_key": "ancient oak|preston: cottam|pr4 0nz"
+        }
+      ],
       "verification_attempt": {
         "checked_at": "2026-12-03",
         "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
@@ -120684,45 +120757,28 @@
         "status": "confirmed"
       },
       "verified_pin": {
-        "additional_checks": {
-          "fsa": {
-            "difference_metres": 16.8,
-            "lat": 53.7849197387695,
-            "lng": -2.75317311286926,
-            "status": "coordinate_agreement",
-            "url": "https://ratings.food.gov.uk/business/150839"
-          }
-        },
         "evidence": [
           {
-            "checked_at": "2026-12-03",
-            "match": "primary_named_venue_full_postcode_and_address",
-            "reference_address": "Merrytrees Lane, Cottam",
+            "checked_at": "2026-12-15",
+            "match": "owner_approved_current_named_panel_and_exact_google_marker",
+            "provider_premises_id": "7274245547056867002",
+            "reference_address": "Merry Trees Ln, Cottam, Preston PR4 0NZ, United Kingdom",
             "reference_coordinate": {
-              "lat": 53.784944371527,
-              "lng": -2.752921050262
+              "lat": 53.7850111,
+              "lng": -2.7530389
             },
-            "reference_locality": "Preston",
-            "reference_name": "Ancient Oak, Cottam - Family Food Pub",
+            "reference_name": "Ancient Oak",
             "reference_postcode": "PR4 0NZ",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/180404"
-          },
-          {
-            "checked_at": "2026-12-03",
-            "match": "supporting_name_and_full_postcode_agreement",
-            "reference_coordinate": {
-              "lat": 53.7849197387695,
-              "lng": -2.75317311286926
-            },
-            "reference_postcode": "PR4 0NZ",
-            "source": "food-standards-agency-fhrs",
-            "url": "https://ratings.food.gov.uk/business/150839"
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/98#issuecomment-7715597596",
+            "reviewed_by": "bristolbagpiper",
+            "source": "google-maps-named-place",
+            "source_url": "https://www.google.com/maps?cid=7274245547056867002",
+            "url": "https://www.google.com/maps?cid=7274245547056867002"
           }
         ],
-        "lat": 53.784944371527,
-        "lng": -2.752921050262,
-        "source": "camra-primary"
+        "lat": 53.7850111,
+        "lng": -2.7530389,
+        "source": "owner-reviewed-google-maps"
       }
     },
     "v-6d80852f-ae91-5cd5-b2f0-5d93e9943bb2": {

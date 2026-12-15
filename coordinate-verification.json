@@ -1279,37 +1279,29 @@
       "venue_id": "v-3520911e-cb85-50dc-9c8f-6fcabd27ec3d"
     },
     "ancient oak|preston: cottam|pr4 0nz": {
-      "coordinate_source": "camra-primary",
+      "coordinate_source": "owner-reviewed-google-maps",
       "display_precision": "venue",
       "evidence": [
         {
-          "checked_at": "2026-12-03",
-          "match": "primary_named_venue_full_postcode_and_address",
-          "reference_address": "Merrytrees Lane, Cottam",
+          "checked_at": "2026-12-15",
+          "match": "owner_approved_current_named_panel_and_exact_google_marker",
+          "provider_premises_id": "7274245547056867002",
+          "reference_address": "Merry Trees Ln, Cottam, Preston PR4 0NZ, United Kingdom",
           "reference_coordinate": {
-            "lat": 53.784944371527,
-            "lng": -2.752921050262
+            "lat": 53.7850111,
+            "lng": -2.7530389
           },
-          "reference_locality": "Preston",
-          "reference_name": "Ancient Oak, Cottam - Family Food Pub",
+          "reference_name": "Ancient Oak",
           "reference_postcode": "PR4 0NZ",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/180404"
-        },
-        {
-          "checked_at": "2026-12-03",
-          "match": "supporting_name_and_full_postcode_agreement",
-          "reference_coordinate": {
-            "lat": 53.7849197387695,
-            "lng": -2.75317311286926
-          },
-          "reference_postcode": "PR4 0NZ",
-          "source": "food-standards-agency-fhrs",
-          "url": "https://ratings.food.gov.uk/business/150839"
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/98#issuecomment-7715597596",
+          "reviewed_by": "bristolbagpiper",
+          "source": "google-maps-named-place",
+          "source_url": "https://www.google.com/maps?cid=7274245547056867002",
+          "url": "https://www.google.com/maps?cid=7274245547056867002"
         }
       ],
-      "lat": 53.784944371527,
-      "lng": -2.752921050262,
+      "lat": 53.7850111,
+      "lng": -2.7530389,
       "place_name": "Preston: Cottam",
       "postcode": "PR4 0NZ",
       "premises_precision": "reference",

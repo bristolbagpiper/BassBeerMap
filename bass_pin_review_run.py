@@ -11,13 +11,17 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 from bass_maps_cases import HEX, REPO, SHA, VENUE, matches
-from bass_pin_review import DELIVERY_RETRY, RETRYABLE, VISITOR_HOLD, PinCases, compare, duplicate_leads, proposal_for
+from bass_maps_lifecycle import MAX_ATTEMPTS
+from bass_maps_owner import evidence_problem
+from bass_pin_review import (DELIVERY_RETRY, RETRYABLE, VISITOR_HOLD, PinCases, compare, duplicate_leads,
+                             proposal_for, verify_within)
 from hermes_google_audit import validate_inputs
 from pin_review_clock import WORKFLOW_PATH, app_actor, daily_slot
 from promote_checked_commit import git
 from venue_inbox import InboxGitHub
 from venue_owner_evidence import Evidence
 from venue_owner_intent import OWNER_ID
+from venue_owner_maps import MapsHold
 from venue_owner_workflow import workflow_at
 from venue_review_cases import owner_user
 
@@ -31,7 +35,7 @@ RETRY_SLOTS = 4
 PRIORITY_SLOTS = 60
 SCAN_SECONDS = 12 * 60
 WORKERS = 3
-MAX_TRIES = 3
+MAX_TRIES = MAX_ATTEMPTS
 
 
 def request(env, event, *, now=None):
@@ -103,7 +107,7 @@ def load_progress(path, pdf, venues, day):
     return state
 
 
-def select(bundle, progress, mode, venue, day):
+def select(bundle, progress, mode, venue, day, *, investigations=None):
     ids = sorted(row['venue_id'] for row in bundle['rows'])
     if venue:
         if venue not in ids:
@@ -112,19 +116,29 @@ def select(bundle, progress, mode, venue, day):
     highlighted = [identifier for identifier in ids if bundle['locations'][identifier].get('new_or_returning') is True]
     if mode in DRY_MODES | {'retrospective'}:
         return highlighted, []
-    priority = [identifier for identifier in highlighted if identifier not in progress['priority']]
+    held, named, pairs = investigations or (set(), {}, {})
+    priority = [identifier for identifier in highlighted if identifier not in progress['priority'] and identifier not in held]
     if mode == 'import':
         return priority, []
     if progress['daily'] == day.isoformat():
         return [], []
     # A missed day leaves the cursor in place. Insertions and removals use
     # lexical order and are also reached after the cursor wraps.
-    due = sorted((entry[1], identifier) for identifier, entry in progress['retry'].items()
-                 if entry[1] <= day.isoformat() and identifier not in priority)
-    first = priority[:PRIORITY_SLOTS] + [identifier for _, identifier in due[:RETRY_SLOTS]]
+    ready = [(0 if len(entry) == 3 else 1, entry[1], (identifier,))
+             for identifier, entry in progress['retry'].items()
+             if entry[1] <= day.isoformat() and identifier not in priority and identifier not in held]
+    investigations_due = [((venue,), cohort, record) for venue, cohort, record in named.values()]
+    investigations_due.extend(pairs.values())
+    ready.extend((1, record['day'] if record else '', group)
+                 for group, cohort, record in investigations_due if cohort == 'due')
+    retries = []
+    for _, _, group in sorted(ready):
+        if len(group) <= RETRY_SLOTS - len(retries) and set(group).isdisjoint(retries):
+            retries.extend(group)
+    first = priority[:PRIORITY_SLOTS] + retries
     rotation = [i for i in ids if i > progress['cursor']] + [i for i in ids if i <= progress['cursor']]
     # The current edition already has an independent pass for every highlight.
-    skip = set(first) | set(highlighted)
+    skip = set(first) | set(highlighted) | held
     rotated = [identifier for identifier in rotation if identifier not in skip][:DAILY_SLOTS]
     return first + rotated, rotated
 
@@ -145,6 +159,9 @@ def checkpoint(state, bundle, selected, rotated, results, mode, day):
             continue
         if mode != 'pilot' and bundle['locations'][venue].get('new_or_returning'):
             recorded.add(venue)
+        if result.get('journal_retry'):
+            state['retry'].pop(venue, None)
+            continue
         if status in RETRYABLE or result.get('retry'):
             attempts = (0 if delivery and delivery != previous_binding else previous[0]) + 1
             if attempts < MAX_TRIES:
@@ -161,7 +178,7 @@ def checkpoint(state, bundle, selected, rotated, results, mode, day):
         state['daily'] = day.isoformat()
 
 
-def scan(workflow, selected, evidence, *, clock=monotonic):
+def scan(workflow, selected, evidence, *, verify_existing=(), clock=monotonic):
     deadline = clock() + SCAN_SECONDS
     rows = {row['venue_id']: row for row in workflow.bundle['rows']}
     locations, registry = workflow.bundle['locations'], workflow.registry
@@ -175,28 +192,60 @@ def scan(workflow, selected, evidence, *, clock=monotonic):
             result['proposal'] = proposal_for(workflow, row, location, result['panel'])
             if result['proposal'][2] == VISITOR_HOLD:
                 result['retry'] = True
+        elif result['status'] == 'within' and venue in verify_existing and location.get('google_listing'):
+            try:
+                verify_within(workflow, row, location, result['panel'])
+            except MapsHold as error:
+                problem = evidence_problem(result['panel']['cid'], error)
+                result.update(status=problem['kind'], problem=problem)
         return result
 
     with ThreadPoolExecutor(max_workers=WORKERS) as workers:
         return dict(zip(selected, workers.map(observe, selected)))
 
 
-def run(workflow, identity, selected, *, mode, evidence, allow_mail=False, deliveries=None):
-    if not selected:
+def with_link_followups(cases, selected):
+    extra = list(islice((venue for venue in cases.link_followups() if venue not in selected), RETRY_SLOTS))
+    return extra + selected
+
+
+def run(workflow, identity, selected, *, mode, evidence, allow_mail=False, deliveries=None,
+        day=None, cases=None, investigations=None):
+    if not selected and (mode != 'daily' or cases is None):
         return {}, []
     if not workflow.public():
         raise ValueError('current_main_is_not_verified_on_pages')
-    cases = PinCases(workflow, identity, write=mode not in DRY_MODES, allow_mail=allow_mail)
+    cases = cases or PinCases(workflow, identity, write=mode not in DRY_MODES, allow_mail=allow_mail)
     if mode == 'daily':
-        additional = list(islice((venue for venue in cases.link_followups() if venue not in selected), RETRY_SLOTS))
-        selected = additional + selected
-    results = scan(workflow, selected, evidence)
+        selected = with_link_followups(cases, selected)
+    verify_existing = {venue for (venue, kind), numbers in cases.index.items()
+                       if kind == 'named-listing' and any(cases.issues[number]['state'] == 'open' for number in numbers)}
+    results = scan(workflow, selected, evidence, verify_existing=verify_existing)
     workflow.assert_main()
-    duplicate_ids, duplicate_reports = set(), []
-    for pair, evidence_items in sorted(duplicate_leads(workflow.bundle, workflow.registry, results).items()):
+    duplicate_ids = {venue for pair, numbers in cases.pair_claims.items()
+                     if any(cases.issues[number]['state'] == 'open' for number in numbers) for venue in pair}
+    duplicate_reports = []
+    pairs = investigations[2] if investigations else {}
+    checked_pairs = set()
+    leads = duplicate_leads(workflow.bundle, workflow.registry, results)
+    for number, (pair, cohort, _) in sorted(pairs.items()):
+        if mode != 'daily' or cohort != 'due' or not set(pair) <= results.keys() or set(pair) & checked_pairs:
+            continue
+        checked_pairs.update(pair)
+        try:
+            disposition = cases.recheck_pair(number, pair, results, day)
+            if (disposition == 'duplicate-investigating' and leads.get(pair)
+                    and all(results[venue]['status'] != 'unreached' for venue in pair)):
+                cases.duplicate(pair, leads[pair])
+        except (OSError, ValueError, RuntimeError):
+            disposition = 'duplicate-write-held'
+        duplicate_reports.append(dict(venues=pair, issue=number, disposition=disposition))
+    for pair, evidence_items in sorted(leads.items()):
         if set(pair).isdisjoint(selected):
             continue
         duplicate_ids.update(pair)
+        if mode == 'daily' and pair in cases.pair_claims:
+            continue
         try:
             number, disposition = cases.duplicate(pair, evidence_items)
         except (OSError, ValueError, RuntimeError):
@@ -209,12 +258,16 @@ def run(workflow, identity, selected, *, mode, evidence, allow_mail=False, deliv
             continue
         try:
             number, disposition = cases.named(venue, result, venue in duplicate_ids,
-                                               delivery=(deliveries or {}).get(venue))
+                                               delivery=(deliveries or {}).get(venue), day=day,
+                                               scheduled=mode in ('import', 'daily') and day is not None)
         except (OSError, ValueError, RuntimeError) as error:
             number, disposition = None, 'case-write-held'
             result['retry'] = True
             result['failure'] = type(error).__name__
         result.update(issue=number, disposition=disposition)
+        if (not result.get('delivery_binding') and
+                ((investigations and venue in investigations[0]) or (number and disposition == 'investigating'))):
+            result['journal_retry'] = True
         if disposition in DELIVERY_RETRY:
             result['retry'] = True
     workflow.assert_main()
@@ -227,6 +280,7 @@ REPORT_OUTCOMES = {
     'delivery-readback-unconfirmed', 'duplicate-already-recorded',
     'duplicate-case-identity-held', 'duplicate-investigating', 'duplicate-investigation', 'duplicate-write-held',
     'failed-pre-send', 'held-question', 'investigating', 'legacy-case-preserved', 'legacy-question-preserved',
+    'investigation-held',
     'no-case', 'no-owner-decision-needed', 'owner-history-preserved', 'owner-question', 'readback-preserved',
     'recorded-lead', 'reopened', 'reply-preserved', 'superseded', 'uncertain', 'unchanged', 'unchanged-held-question',
     'would-ask-maps_link', 'would-ask-maps_point', 'would-close', 'would-hold-question', 'would-open-duplicate',
@@ -335,12 +389,18 @@ def main(env=os.environ):
     venues = workflow.bundle['locations']
     use_progress = mode in {'daily', 'import', 'retrospective', 'pilot'}
     progress = load_progress(progress_path, pdf, venues, day) if use_progress else empty_progress(pdf)
-    selected, rotated = select(workflow.bundle, progress, mode, venue, day)
+    allow_mail = mode not in DRY_MODES and env.get('PIN_OWNER_EMAIL') == '1'
+    cases = investigations = None
+    if mode in ('daily', 'import') and not (mode == 'daily' and progress['daily'] == day.isoformat()):
+        cases = PinCases(workflow, identity, write=True, allow_mail=allow_mail)
+        investigations = cases.investigations(day)
+    selected, rotated = select(workflow.bundle, progress, mode, venue, day, investigations=investigations)
     deliveries = {venue: retry[2] for venue, retry in progress['retry'].items() if len(retry) == 3}
     results, pairs = run(workflow, identity, selected, mode=mode, evidence=Evidence(),
-                         allow_mail=mode not in DRY_MODES and env.get('PIN_OWNER_EMAIL') == '1', deliveries=deliveries)
+                         allow_mail=allow_mail, deliveries=deliveries, day=day, cases=cases,
+                         investigations=investigations)
     summarize(Path(env['GITHUB_STEP_SUMMARY']), identity, pdf, mode, results, pairs)
-    if use_progress and selected and (mode != 'pilot' or venue in deliveries
+    if use_progress and results and (mode != 'pilot' or venue in deliveries
                                       or results[venue].get('retry') and results[venue].get('delivery_binding')):
         checkpoint(progress, workflow.bundle, list(results), rotated, results, mode, day)
         progress_path.write_text(json.dumps(progress, sort_keys=True), encoding='utf-8')

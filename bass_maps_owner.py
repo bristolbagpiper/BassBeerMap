@@ -13,6 +13,7 @@ from bass_maps_case_intake import EVIDENCE, RECORD, case_identity, issue_comment
 from bass_maps_cases import HEX, MAX_RECHECKS, feature, signatures
 from bass_maps_followthrough import (JOURNAL, SETTLED, accepted_cid, actual_check, check_history, field_decisions,
                                     initial_state, journal_comment, journal_states, read_journal)
+from bass_maps_lifecycle import MAX_ATTEMPTS, advance, due, evidence_scope, journal_retry
 from directory_release import distance_metres, point_valid, venue_key
 import directions_policy as directions
 from request_pages_release import LIVE_URL
@@ -49,7 +50,7 @@ CLOSED_REASSESSMENT = {
 }
 
 
-def candidates(api, *, include_closed=False):
+def candidates(api, *, include_closed=False, excluded=None):
     issues, threads = {}, {}
     for issue in api.pages(query='state=all&'):
         if (number := issue_number(issue)) and bot(issue.get('user')):
@@ -64,8 +65,15 @@ def candidates(api, *, include_closed=False):
         keys, valid, anchored, _ = case_identity(issue, threads.get(number, []))
         if not valid or not anchored:
             conflicted.update(venue for venue, kind in keys if kind == 'named-listing')
+            if excluded is not None and issue['state'] == 'open' and any(kind == 'named-listing' for _, kind in keys):
+                excluded[number] = 'case-binding-held'
         if valid and anchored and len(keys) == 1 and (key := next(iter(keys)))[1] == 'named-listing':
             found.setdefault(key[0], []).append(number)
+    if excluded is not None:
+        for venue, numbers in found.items():
+            if venue in conflicted or len(numbers) > 1:
+                excluded.update((number, 'case-identity-conflict') for number in numbers
+                                if issues[number]['state'] == 'open')
     return {numbers[0]: venue for venue, numbers in found.items() if len(numbers) == 1 and venue not in conflicted
             and (include_closed or issues[numbers[0]]['state'] == 'open')}
 
@@ -82,7 +90,12 @@ def bound_context(workflow, number, venue, *, expected_issue_id=None, allow_clos
     comments = list(workflow.api.pages(f'/{number}/comments'))
     if (issue_number(issue) != number or (expected_issue_id is not None and issue['id'] != expected_issue_id)
             or (issue['state'] != 'open' and not allow_closed) or not bot(issue.get('user'))
-            or any(issue_comment(comment) != number for comment in comments)):
+            or issue.get('locked') or issue.get('comments', len(comments)) != len(comments)
+            or len({comment['id'] for comment in comments}) != len(comments)
+            or any(issue_comment(comment) != number or
+                   (bot(comment.get('user')) and comment.get('created_at') != comment.get('updated_at')
+                    and any(marker.search(comment.get('body') or '') for marker in (JOURNAL, RECORD, EVIDENCE)))
+                   for comment in comments)):
         return None
     keys, valid, anchored, _ = case_identity(issue, comments)
     if not valid or not anchored or keys != {(venue, 'named-listing')}:
@@ -110,6 +123,14 @@ def question_current(found, question):
     _, state, _, row, location, _ = found
     return (state['binding'] == signatures(row, location)['binding_signature']
             and question_scope(state, location, question['field']) == question['scope'])
+
+
+def prior_proposal(states, binding, question, *, generation=None):
+    proposal = {key: value for key, value in question['proposal'].items() if key != 'pin_review'}
+    return any(record['binding'] == binding and prior.get('field') == question['field']
+               and (generation is None or record['generation'] == generation)
+               and {key: value for key, value in (prior.get('proposal') or {}).items() if key != 'pin_review'} == proposal
+               for record in states if (prior := record.get('question')))
 
 
 def authenticated_reply(workflow, found):
@@ -253,11 +274,11 @@ def changes_field(scope, location):
     return True
 
 
-def update(workflow, found, **changes):
+def update(workflow, found, *, checkpoint=False, **changes):
     issue, state, *_ = found
     workflow.assert_main()
     updated = dict(state, **changes, revision=state['revision'] + 1)
-    text = journal_comment(updated)
+    text = journal_comment(updated, checkpoint=checkpoint)
     if question := changes.get('question'):
         text += f'\n\n{question["text"]}\n\n<!-- bass-maps-owner-question:{question["id"]} -->'
     response = workflow.api.request('POST', f'/{issue["number"]}/comments', {'body': text})
@@ -393,6 +414,11 @@ def mail_current(workflow, found, question, *, expected_pin=None):
     if not found or found[1].get('question') != question or not question_current(found, question):
         return False
     issue, state, comments, *_ = found
+    if question['field'] in ('maps_link', 'maps_point'):
+        from bass_pin_review import open_duplicate_case
+
+        if open_duplicate_case(workflow.api, state['venue']):
+            return False
     if question['proposal'].get('pin_review'):
         pin = state.get('pin_review') or {}
         if (state['status'] != 'owner_question' or issue.get('locked') or state.get('google_revalidation')
@@ -483,27 +509,34 @@ def dispose(workflow, found, fields, *, evidence=None, decision=None, close_case
     return updates['status']
 
 
+def closure_current(current):
+    issue, state, comments, *_ = current
+    if state.get('reconciled_notice') and not same_reconciliation_snapshot(current, state['reconciled_notice']):
+        return False
+    owner = latest_owner(issue, comments)
+    decision = state.get('last_owner_disposition') or {}
+    assessment = state.get('evidence_retention') or {}
+    if (assessment and owner and receipt_key(issue, owner) not in
+            (assessment.get('owner_seen'), decision.get('owner'))):
+        return False
+    if owner and decision.get('owner') != receipt_key(issue, owner):
+        # An older, unbound reply stays in the record. A reply which arrived
+        # after this verified disposition must be read before closing.
+        last_revision = max((comment['created_at'], comment['id']) for comment in comments
+                            if bot(comment.get('user')) and JOURNAL.search(comment.get('body') or ''))
+        if (owner['created_at'], owner['id']) >= last_revision:
+            return False
+    return True
+
+
 def close(workflow, number, state):
     current = context(workflow, number)
     if not current or current[1] != state:
         return 'superseded'
     if not workflow.public():
         return 'awaiting-readback'
-    if state.get('reconciled_notice') and not same_reconciliation_snapshot(current, state['reconciled_notice']):
+    if not closure_current(current):
         return 'superseded'
-    owner = latest_owner(current[0], current[2])
-    decision = state.get('last_owner_disposition') or {}
-    assessment = state.get('evidence_retention') or {}
-    if (assessment and owner and receipt_key(current[0], owner) not in
-            (assessment.get('owner_seen'), decision.get('owner'))):
-        return 'superseded'
-    if owner and decision.get('owner') != receipt_key(current[0], owner):
-        # An older, unbound reply stays in the record. A reply which arrived
-        # after this verified disposition must be read before closing.
-        last_revision = max((comment['created_at'], comment['id']) for comment in current[2]
-                            if bot(comment.get('user')) and JOURNAL.search(comment.get('body') or ''))
-        if (owner['created_at'], owner['id']) >= last_revision:
-            return 'superseded'
     workflow.assert_main()
     response = workflow.api.request('PATCH', f'/{number}', {'state': 'closed', 'state_reason': 'completed'})
     if (issue_number(response) != number or response['id'] != current[0]['id']
@@ -674,7 +707,7 @@ def authorize(workflow, payload, evidence=None):
         return None
     if scope['action'] == 'maps-directions' and (location.get('directions_address') or {}).get('policy_verified'):
         return None
-    if scope.get('pin_review'):
+    if scope['action'] in ('maps-link', 'maps-point'):
         from bass_pin_review import open_duplicate_case
 
         if open_duplicate_case(workflow.api, row['venue_id']):
@@ -813,6 +846,18 @@ def retained_readback(workflow, found, today):
     return dispose(workflow, latest, fields, evidence=approval)
 
 
+def released_effect(field, entry, location, reply_url):
+    if field == 'postal_directions':
+        postal, current = entry.get('reviewed_postal_address') or {}, location.get('directions_address') or {}
+        return (postal.get('scope') == 'maps-directions' and postal.get('review_url') == reply_url
+                and current.get('owner_reviewed') and
+                all(postal.get(key) == current.get(key) for key in ('street', 'postcode')))
+    approval_key = 'maps_link_approvals' if field == 'maps_link' else 'maps_point_approvals'
+    return any(item.get('review_url') == reply_url and item.get('google_link') == location.get('google_listing')
+               and (field == 'maps_link' or item['google_point'] == {key: location[key] for key in ('lat', 'lng')})
+               for item in entry.get(approval_key, []))
+
+
 def recover(workflow, number, *, today):
     """Recover only the exact previously staged effect for the current original."""
     found = context(workflow, number)
@@ -926,7 +971,39 @@ def replay_rams_head_reply(workflow):
     return 'retained'
 
 
-def handle_reply(workflow, found, reply, evidence, publish, today):
+def record_approval_failure(workflow, found, key, today, error, *, scheduled):
+    technical = technical_evidence_error(error)
+    if technical and not scheduled:
+        return 'evidence-check-unavailable'
+    current = context(workflow, found[0]['number'])
+    reply = authenticated_reply(workflow, current) if current else None
+    if current != found or not reply or receipt_key(current[0], reply) != key:
+        return 'superseded'
+    scope = approval_basis(current)
+    previous = approval_failure(current, key)
+    attempts = previous.get('attempts', 0) + 1
+    reason = evidence_problem(None, error)['reason'] if technical else str(error)
+    update(workflow, current, approval_basis=scope, evidence_failure={
+        'owner': key, 'attempts': attempts, 'retry_on': (today + timedelta(days=1)).isoformat(), 'reason': reason})
+    return 'awaiting-new-evidence' if attempts >= MAX_ATTEMPTS else 'evidence-retry-due'
+
+
+def approval_basis(found):
+    return digest([found[1]['question']['id'], evidence_scope(*found[3:])])
+
+
+def approval_failure(found, key):
+    issue, state, comments, *_ = found
+    scope = approval_basis(found)
+    for prior in reversed(journal_states(issue, comments, state['venue'])):
+        failure = prior.get('evidence_failure') or {}
+        if (failure.get('owner') == key and prior.get('question') == state['question']
+                and prior.get('approval_basis', scope) == scope):
+            return failure
+    return {}
+
+
+def handle_reply(workflow, found, reply, evidence, publish, today, *, scheduled=False):
     issue, state, _, row, location, _ = found
     number, question = issue['number'], state['question']
     key = receipt_key(issue, reply)
@@ -963,7 +1040,9 @@ def handle_reply(workflow, found, reply, evidence, publish, today):
                        'retry_on': (today + timedelta(days=1)).isoformat()})
             return 'retained-awaiting-readback'
         return retain_field(workflow, current, reply, field, close_case=not keeps_postcode_without_number(reply['body']))
-    previous = state.get('evidence_failure') or {}
+    previous = approval_failure(found, key)
+    if previous.get('owner') == key and (previous['attempts'] >= MAX_ATTEMPTS or today.isoformat() < previous['retry_on']):
+        return 'awaiting-new-evidence' if previous['attempts'] >= MAX_ATTEMPTS else 'evidence-retry-due'
     payload = dict(v=1, issue=number, head=workflow.head, evidence=question['id'], comment=reply['id'],
                    hash=body_hash(reply['body']), intent={'action': scope['action']})
     authority = authorize(workflow, payload, evidence)
@@ -971,13 +1050,13 @@ def handle_reply(workflow, found, reply, evidence, publish, today):
         if relies_on_postal_proposal(reply['body'], question, location, scope):
             address, error = assess_address(workflow, found, evidence)
             if error:
+                if scheduled:
+                    return record_approval_failure(workflow, found, key, today, error, scheduled=True)
                 return held_revalidation(workflow, found, error)
             if not supported_proposal(question, address):
                 return replace_postal_question(workflow, found, address)
         return 'superseded'
     scope = authority[2]
-    if previous.get('owner') == key and (previous['attempts'] >= 3 or today.isoformat() < previous['retry_on']):
-        return 'awaiting-new-evidence' if previous['attempts'] >= 3 else 'evidence-retry-due'
     from venue_owner_candidate import stage
 
     tag = ('maps-audit', row['venue_id'], None)
@@ -987,16 +1066,153 @@ def handle_reply(workflow, found, reply, evidence, publish, today):
             effect = stage(workflow.root, target, tag, None, row, scope, evidence, reply, workflow.api.owner, today)
             return publish(target, key, number, payload, tag, None, row, scope, reply, evidence, effect)
     except EvidenceHold as error:
-        if technical_evidence_error(error):
-            return 'evidence-check-unavailable'
-        current = context(workflow, number)
-        latest = authenticated_reply(workflow, current) if current else None
-        if not latest or receipt_key(current[0], latest) != key:
-            return 'superseded'
-        attempts = (previous['attempts'] if previous.get('owner') == key else 0) + 1
-        update(workflow, current, evidence_failure={'owner': key, 'attempts': attempts,
-            'retry_on': (today + timedelta(days=1)).isoformat(), 'reason': str(error)})
-        return 'awaiting-new-evidence' if attempts >= 3 else 'evidence-retry-due'
+        return record_approval_failure(workflow, found, key, today, error, scheduled=scheduled)
+
+
+ASSESSMENT_PRIORITY = {'google_primary_technical', 'google_primary_unavailable'}
+SCHEDULE_PRIORITY = {'approval': 0, 'readback': 0, 'closure': 0, 'technical': 1, 'notice': 2, 'assessment': 2}
+
+
+def investigation(found, *, question=False):
+    issue, state, comments, row, location, entry = found
+    scope = evidence_scope(row, location, entry)
+    if question:
+        scope = digest([scope, 'revalidate', state['question']['id']])
+    elif state['material'] and not state.get('pin_review'):
+        scope = digest([scope, state['material']])
+    return scope, journal_retry(journal_states(issue, comments, state['venue']), scope)
+
+
+def scheduled_work(workflow, found, day, *, allow_mail, duplicates):
+    issue, state, comments, row, location, entry = found
+    status = state['status']
+    policy = entry.get('reviewed_postal_address') or {}
+    if (issue['id'] == directions.ISSUE_ID and policy.get('policy') == directions.RULE
+            and (state.get('directions_policy_readback') or {}).get('evidence') != digest(policy)
+            and ('staged', directions_key()) in receipts(comments)):
+        return 'readback'
+    if ((location.get('directions_address') or {}).get('policy_verified')
+            and (state.get('question') or {}).get('field') == 'postal_directions'):
+        return 'readback'
+    if status == 'scheduled':
+        return 'windows-reserved'
+    if status == 'complete':
+        return ('closure' if all(value in SETTLED for value in state['fields'].values()) and closure_current(found)
+                else 'closure-held')
+    if status == 'retained_readback':
+        retained = state['retained_readback']
+        reply = latest_owner(issue, comments)
+        if (not reply or not verified_original(workflow, issue, reply)
+                or receipt_key(issue, reply) != state['last_owner_disposition']['owner']
+                or retained['scope'] != question_scope(state, location, retained['field'])
+                or not released_effect(retained['field'], entry, location, retained['publication_reply_url'])):
+            return 'retained-readback-blocked'
+        return 'readback' if day.isoformat() >= retained['retry_on'] else 'readback-not-due'
+    if question := state.get('question'):
+        proposal = question.get('proposal') or {}
+        reply = authenticated_reply(workflow, found)
+        if reply is False:
+            return 'reply-authentication-held'
+        if reply:
+            key = receipt_key(issue, reply)
+            # An exact staged effect may require readback after its publication
+            # changes the question binding. recover() verifies it on main.
+            staged = receipts(comments).get(('staged', key))
+            if staged and released_effect(question['field'], entry, location, reply['html_url']):
+                failure = state.get('readback_failure') or {}
+                return ('readback-not-due' if failure.get('owner') == key and day.isoformat() < failure['retry_on']
+                        else 'readback')
+            if not question_current(found, question):
+                return 'stale-question'
+            scope = reply_scope(reply['body'], question, location=location)
+            if not scope or proposal.get('action') == 'retain':
+                return 'reply-scope-held'
+            if scope['action'] != 'retain' and (state.get('google_revalidation') and proposal.get('pin_review')
+                                               or row['venue_id'] in duplicates and
+                                               question['field'] in ('maps_link', 'maps_point')):
+                return 'pin-decision-blocked'
+            failure = approval_failure(found, key)
+            if failure.get('owner') == key:
+                if failure['attempts'] >= MAX_ATTEMPTS:
+                    return 'approval-evidence-held'
+                if day.isoformat() < failure['retry_on']:
+                    return 'approval-not-due'
+            return 'approval'
+        if (not question_current(found, question) or not proposal or proposal.get('action') == 'retain'):
+            return 'stale-or-obsolete-notice'
+        if (proposal.get('pin_review') and state.get('google_revalidation')
+                or row['venue_id'] in duplicates and question['field'] in ('maps_link', 'maps_point')):
+            return 'pin-notice-blocked'
+        if not allow_mail or not mail_slot(found, question)[2]:
+            return 'awaiting-owner-or-delivery-held'
+        _, record = investigation(found, question=True)
+        if not due(record, day):
+            return 'notice-evidence-held' if record['attempts'] >= MAX_ATTEMPTS else 'notice-not-due'
+        return 'notice'
+    if row['venue_id'] in duplicates:
+        return 'duplicate-evidence-held'
+    if state.get('pin_review'):
+        return 'pin-review-owned'
+    if status == 'owner_reply_preserved':
+        return 'unbound-reply-preserved'
+    if (reply := latest_owner(issue, comments)) and not (
+            original(reply) and receipt_key(issue, reply) in (
+                (state.get('last_owner_disposition') or {}).get('owner'),
+                (state.get('evidence_retention') or {}).get('owner_seen'))):
+        return 'unbound-reply-preserved'
+    _, record = investigation(found)
+    if not due(record, day):
+        return 'investigation-exhausted' if record['attempts'] >= MAX_ATTEMPTS else 'investigation-not-due'
+    outcome = (state.get('google_primary') or {}).get('outcome')
+    return 'technical' if outcome in ASSESSMENT_PRIORITY else 'assessment'
+
+
+def publisher_batch(workflow, day, *, allow_mail):
+    """Classify the full conflict-checked census before spending review slots."""
+    from bass_pin_review import duplicate_members
+
+    duplicates = duplicate_members(workflow.api)
+    cohorts = {}
+    for number, venue in sorted(candidates(workflow.api, excluded=cohorts).items()):
+        try:
+            found = bound_context(workflow, number, venue)
+            cohorts[number] = (scheduled_work(workflow, found, day, allow_mail=allow_mail, duplicates=duplicates)
+                               if found else 'case-binding-held')
+        except (OSError, ValueError, RuntimeError, LookupError, TypeError):
+            cohorts[number] = 'case-read-held'
+    return publisher_order(cohorts, day), cohorts
+
+
+def publisher_order(cohorts, day):
+    groups = []
+    slots = []
+    available = MAX_CASES
+    for priority in sorted(set(SCHEDULE_PRIORITY.values())):
+        numbers = sorted(number for number, cohort in cohorts.items() if SCHEDULE_PRIORITY.get(cohort) == priority)
+        if numbers:
+            groups.append(numbers)
+            slots.append(min(len(numbers), available))
+            available -= slots[-1]
+
+    ordinal = day.toordinal()
+    waiting = [index for index, count in enumerate(slots) if not count]
+    if waiting:
+        # Persistent readback work can fill a priority group without reaching
+        # a terminal state. Give an otherwise unrepresented group one slot.
+        donor = max(index for index, count in enumerate(slots) if count > 1)
+        slots[donor] -= 1
+        slots[waiting[ordinal % len(waiting)]] = 1
+
+    batch, remainder = [], []
+    for index, (numbers, count) in enumerate(zip(groups, slots)):
+        # Daily groups advance by their allocation after the reservation.
+        # Waiting groups advance once per turn through the reservation cycle.
+        visits = ordinal // len(waiting) if index in waiting else ordinal * count
+        offset = visits % len(numbers)
+        rotated = numbers[offset:] + numbers[:offset]
+        batch.extend(rotated[:count])
+        remainder.extend(rotated[count:])
+    return batch + remainder
 
 
 def review(workflow, number, evidence, publish, today, *, event=None, allow_mail=False, notice_only=False, scheduled=False):
@@ -1016,6 +1232,13 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
     if not found:
         return 'ignored'
     issue, state, _, row, location, entry = found
+    from bass_pin_review import duplicate_members
+
+    duplicates = duplicate_members(workflow.api) if scheduled or not state.get('question') else set()
+    if scheduled:
+        cohort = scheduled_work(workflow, found, today, allow_mail=allow_mail, duplicates=duplicates)
+        if cohort not in SCHEDULE_PRIORITY:
+            return cohort
     if ((location.get('directions_address') or {}).get('policy_verified')
             and (state.get('question') or {}).get('field') == 'postal_directions'):
         if notice_only:
@@ -1042,7 +1265,8 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
     if state['status'] == 'retained_readback':
         return retained_readback(workflow, found, today)
     if reply:
-        return recover(workflow, number, today=today) or handle_reply(workflow, found, reply, evidence, publish, today)
+        return recover(workflow, number, today=today) or handle_reply(
+            workflow, found, reply, evidence, publish, today, scheduled=scheduled)
     if state['status'] == 'scheduled':
         return 'evidence-check-scheduled'
     if state.get('question'):
@@ -1057,7 +1281,7 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
             if question['field'] == 'postal_directions':
                 address, error = assess_address(workflow, found, evidence)
                 if error:
-                    return held_revalidation(workflow, found, error)
+                    return held_revalidation(workflow, found, error, day=today)
                 if not proposal.get('named_place') or not supported_proposal(question, address):
                     if not workflow.public():
                         return 'awaiting-readback'
@@ -1065,7 +1289,7 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
             elif proposal.get('pin_review') and state.get('google_revalidation'):
                 return 'pin-review-awaiting-fresh-check'
             elif allow_mail:
-                if hold := revalidate_visitor_question(workflow, found, evidence, proposal):
+                if hold := revalidate_visitor_question(workflow, found, evidence, proposal, day=today):
                     return hold
             if allow_mail:
                 result = mail(workflow, number, question)
@@ -1074,14 +1298,11 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
             return 'awaiting-original-owner-reply'
     if state.get('pin_review'):
         return 'pin-review-awaiting-fresh-check'
-    outcome = (state.get('google_primary') or {}).get('outcome')
-    if (scheduled and state['status'] == 'publisher_review'
-            and (outcome == 'google_primary_conflict'
-                 or outcome == 'google_primary_ambiguous' and state['visits'] >= MAX_RECHECKS)):
-        return outcome.replace('_', '-')
+    if row['venue_id'] in duplicates:
+        return 'duplicate-evidence-held'
     if not workflow.public():
         return 'awaiting-readback'
-    return assess(workflow, found, evidence, allow_mail=allow_mail, notice_only=notice_only)
+    return assess(workflow, found, evidence, allow_mail=allow_mail, notice_only=notice_only, day=today)
 
 
 def technical_cause(error):
@@ -1127,28 +1348,41 @@ def evidence_problem(cid, error):
     return problem
 
 
-def held_revalidation(workflow, found, error):
+def held_revalidation(workflow, found, error, *, day=None):
     problem = evidence_problem(None, error)
+    changes = {}
+    if day is not None:
+        scope, record = investigation(found, question=True)
+        retry = advance(record, scope, day, problem['kind'])
+        if retry != record:
+            changes['investigation'] = retry
     if (found[1].get('google_revalidation') or {}).get('problem') != problem:
+        changes['google_revalidation'] = {'at': observation_time(), 'problem': problem}
+    if changes:
         if context(workflow, found[0]['number']) != found:
             return 'superseded'
-        update(workflow, found, google_revalidation={'at': observation_time(), 'problem': problem})
+        update(workflow, found, checkpoint='google_revalidation' not in changes, **changes)
     return 'evidence-check-unavailable' if problem['kind'] == 'technical' else 'google-primary-' + problem['kind']
 
 
-def revalidate_visitor_question(workflow, found, evidence, proposal):
+def revalidate_visitor_question(workflow, found, evidence, proposal, *, day=None):
     issue, _, _, row, location, entry = found
     expected = proposal.get('choices') or {proposal['cid']: proposal['named_place']}
     for cid, signature in expected.items():
         try:
             place, _ = checked_panel(evidence, row, location, entry, workflow.registry, cid, full=True)
         except (EvidenceHold, MapsHold) as error:
-            return held_revalidation(workflow, found, error)
+            return held_revalidation(workflow, found, error, day=day)
         if signature != digest(visitor_approval(place)):
             if context(workflow, issue['number']) != found:
                 return 'superseded'
             update(workflow, found, status='publisher_review', question=None)
             return 'superseded'
+        if proposal.get('pin_review') and proposal['action'] == 'maps-point':
+            try:
+                workflow.visitor(row, location, visitor_approval(place), LIVE_URL + '/')
+            except MapsHold as error:
+                return held_revalidation(workflow, found, error, day=day)
     return None
 
 
@@ -1489,7 +1723,7 @@ def primary_report(found, panels, problems, status, reasons):
                 supplementary_urls=list(dict.fromkeys(support))[:6])
 
 
-def assess(workflow, found, evidence, *, allow_mail, notice_only, refresh=None, reassessment=None):
+def assess(workflow, found, evidence, *, allow_mail, notice_only, refresh=None, reassessment=None, day=None):
     issue, state, *_ = found
     number = issue['number']
     if refresh is None:
@@ -1498,6 +1732,10 @@ def assess(workflow, found, evidence, *, allow_mail, notice_only, refresh=None, 
     checked, problems = primary_panels(workflow, found, evidence)
     reasons = []
     status, question = primary_decision(workflow, found, checked, problems, fields, reasons)
+    if question and prior_proposal(journal_states(issue, found[2], state['venue']), state['binding'], question,
+                                   generation=state['generation']):
+        status, question = 'google_primary_conflict', None
+        reasons.append('The same field proposal is already in this issue history. Fresh evidence is needed.')
     if refresh() != found:
         return 'superseded'
     panel_data = [panel for _, panel in checked.values()]
@@ -1518,9 +1756,14 @@ def assess(workflow, found, evidence, *, allow_mail, notice_only, refresh=None, 
     if complete:
         changes['evidence_retention'] = retention(found, reasons, extra_urls=[panel['link'] for panel in panel_data])
     prior = state.get('google_primary') or {}
+    if day is not None:
+        scope, record = investigation(found)
+        changes['investigation'] = advance(record, scope, day, status.removeprefix('google_primary_')) if held else None
     if (held and state['status'] == 'publisher_review'
             and {key: value for key, value in prior.items() if key != 'at'} ==
                 {key: value for key, value in report.items() if key != 'at'}):
+        if changes.get('investigation') != state.get('investigation') and day is not None:
+            update(workflow, found, checkpoint=True, investigation=changes['investigation'])
         return status.replace('_', '-')
     updated = update(workflow, found, **changes)
     if reassessment and issue['state'] == 'closed':

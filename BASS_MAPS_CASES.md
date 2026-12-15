@@ -83,3 +83,29 @@ gh issue view $issue --repo $repo --json state,stateReason,url,comments
 Verify that the run reported `closed`, the issue is closed as completed, and one new evidence-only journal entry explains the retained settings. The same fingerprint reports `already-reconciled` on a repeat. Stop on a held or superseded result and review the current thread before dispatching anything else. After each successful verification, repeat the single-case procedure for one of #57–64 with its own fingerprint. #56 already has its owner disposition and is closed. #65–67 are trading cases. The separate Google-first notice route covers #68–76.
 
 The receipt reader in the Maps case consumer must include this change for a scheduled audit to clear stale local follow-ups for venues absent from its projection. Use the existing case-consumer release process. The receipt format remains compatible with earlier readers, which continue to refresh venues included in the projection.
+
+## Scheduled publisher investigation follow-up
+
+The scheduled publisher classifies the open, anchored journal inventory before taking its four-case batch. Authenticated, due approvals and pending verification or closure take precedence, followed by due technical assessments and then other actionable work. Each priority group rotates by date. If the batch would leave a priority group out, one slot goes to an otherwise unrepresented group. The original approval and publication paths verify the reply, evidence, candidate and rendered result again before any effect.
+
+Reserved Windows checks, pin-owned investigations, exhausted or premature retries, conflicted bindings, locked threads and stale or edited decisions are held outside the batch. An exact staged effect still receives publication readback after its release changes the original question binding. An approval with an independent evidence failure keeps its original reply. Material changes to the recorded evidence can resume its bounded check without a new vote. The structural V4 Windows receipt continues to carry the established fields, status and browser reservation. Investigation clocks stay in GitHub journals.
+
+The publisher may close on verified evidence that settles the remaining fields, or post one supported field decision and use the existing reserved email path. Unresolved identity, conflicting evidence and provider failures never authorize a venue change. Three counted attempts per evidence scope, at most one per UTC day, lead to an explicit hold if evidence remains inadequate. Reevaluation can follow a material change in recorded evidence, or an existing targeted Maps review can supply a new observation. Approved publication and readback use their existing recovery rules.
+
+### Offline acceptance
+
+From the checkout root, run the focused suite with an available offline Python 3.12 environment.
+
+```text
+uv run --offline --no-project --python 3.12 --with-requirements requirements.txt --with tzdata --with cryptography python -B -m unittest tests.test_bass_pin_review tests.test_bass_maps_owner tests.test_venue_inbox_maps tests.test_bass_maps_cases tests.test_maps_journal_presentation tests.test_windows_pin_review
+```
+
+To rehearse selection with complete, separately exported issue pages and a comment array for every issue number, supply the exports from outside the checkout.
+
+```text
+uv run --offline --no-project --python 3.12 --with-requirements requirements.txt --with tzdata --with cryptography python -B -m tests.rehearse_investigation_lifecycle --issues <issues.json> --comments <comments.json> --day YYYY-MM-DD
+```
+
+The diagnostic reports publisher order, queue protections, pin and pair eligibility, and selection for an already-processed PDF and an empty cache. It assumes publisher email is enabled. Pass `--no-mail` to match a disabled email setting. The projected clocks assume each selected investigation is reached and its existing unresolved outcome persists. The diagnostic reads the exported arrays and checked-in release only. REST captures can identify apparent original replies. Production also requires GitHub edit metadata, and the diagnostic reports the batch supported by captured edit attestations separately.
+
+The Windows pin clock pins `bass_pin_review_run.py` by blob. Restage that gate against the reviewed revision before relying on production daily dispatch. Follow the existing staging and release procedures.

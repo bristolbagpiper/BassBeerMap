@@ -544,19 +544,17 @@ def main(env=os.environ):
         issues = [issue['number'] for issue in api.pages(query='state=open&') if identity(issue)]
         print(json.dumps({number: workflow.intake(number) for number in issues}))
         if scheduled:
-            from bass_maps_owner import MAX_CASES, candidates, review
+            from bass_maps_owner import MAX_CASES, publisher_batch, review
 
             day = today()
-            numbers = sorted(candidates(api))
-            if len(numbers) > MAX_CASES:
-                offset = day.toordinal() * MAX_CASES % len(numbers)
-                numbers = (numbers[offset:] + numbers[:offset])[:MAX_CASES]
+            allow_mail = env.get('BASS_MAPS_OWNER_EMAIL') == '1'
+            numbers, _ = publisher_batch(workflow, day, allow_mail=allow_mail)
             results = {}
-            for number in numbers:
+            for number in numbers[:MAX_CASES]:
                 try:
                     results[number] = review(workflow, number, Evidence(),
                         lambda *args: production_publish(workflow, env, *args), day,
-                        allow_mail=env.get('BASS_MAPS_OWNER_EMAIL') == '1', scheduled=True)
+                        allow_mail=allow_mail, scheduled=True)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                     results[number] = f'retry-needed:{type(error).__name__}'
                 if api.head() != workflow.head or git('rev-parse', 'HEAD') != workflow.head:

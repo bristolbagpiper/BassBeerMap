@@ -10,8 +10,10 @@ from bass_maps_case_evidence import RELEASE_LINK, link, literal, linked_sources,
 from bass_maps_case_intake import EVIDENCE, MARKER, PRESENTATION, RECORD, case_identity, issue_comment, issue_number
 from bass_maps_cases import HEX, MAX_RECHECKS, REPO, SHA, UUID, parse_utc, signatures
 from bass_maps_followthrough import JOURNAL, SETTLED, accepted_cid, actual_check, journal_states
-from bass_maps_owner import (CLOSED_REASSESSMENT, ELIGIBLE, changes_field, closed_reassessment_token,
-                             comment_order, question_current, question_introduction, question_scope, reply_scope)
+from bass_maps_lifecycle import next_step
+from bass_maps_owner import (CLOSED_REASSESSMENT, ELIGIBLE, approval_failure, changes_field, closed_reassessment_token,
+                             comment_order, investigation, question_current, question_introduction, question_scope,
+                             released_effect, reply_scope)
 from bass_pin_review import AUDIT_END as PIN_REVIEW_END, TRAILER as PIN_REVIEW_TRAILER
 from directory_release import distance_metres, point_valid
 from venue_owner_intent import RECEIPT, bot, digest, google_cid, latest_owner, original, receipt_key, words
@@ -264,18 +266,6 @@ def receipt_stages(issue, comments, reply):
     return key, seen
 
 
-def released_effect(field, entry, location, reply_url):
-    if field == 'postal_directions':
-        postal, current = entry.get('reviewed_postal_address') or {}, location.get('directions_address') or {}
-        return (postal.get('scope') == 'maps-directions' and postal.get('review_url') == reply_url
-                and current.get('owner_reviewed') and
-                all(postal.get(k) == current.get(k) for k in ('street', 'postcode')))
-    approval_key = 'maps_link_approvals' if field == 'maps_link' else 'maps_point_approvals'
-    return any(item.get('review_url') == reply_url and item.get('google_link') == location.get('google_listing')
-               and (field == 'maps_link' or item['google_point'] == {k: location[k] for k in ('lat', 'lng')})
-               for item in entry.get(approval_key, []))
-
-
 def question_view(found, states, question, reply, revalidation):
     issue, state, comments, _, location, entry = found
     field, proposal = question['field'], question.get('proposal') or {}
@@ -297,22 +287,24 @@ def question_view(found, states, question, reply, revalidation):
         return investigating(title, 'The publisher will review the question against the checked directions policy.',
                              'The current release already has policy-verified directions.')
     if revalidation:
+        _, retry = investigation(found, question=True)
+        step = next_step(retry) if retry else 'The publisher needs a fresh check of the Google evidence.'
         metres, _ = pin_measurement(issue, state, revalidation=revalidation)
         if metres is not None:
-            return blocked(f'recheck an unverified Maps marker ({metres} m)',
-                           'The publisher must recheck the Google evidence.',
+            return blocked(f'recheck an unverified Maps marker ({metres} m)', step,
                            f'An unverified Maps marker is {metres} m from the saved pin.')
-        return blocked(title, 'The publisher must recheck the Google evidence.',
+        return blocked(title, step,
                        'The latest revalidation could not confirm the proposed change.')
     fresh = question_current(found, question)
     if reply and comment_order(reply) > comment_order(introduction):
         if not original(reply):
             if fresh:
-                return action_view(found, question, retry=True)
+                return blocked(title, 'The publisher is holding the existing reply.',
+                               'GitHub did not confirm an unedited original reply for this decision.')
         else:
             key, seen = receipt_stages(issue, comments, reply)
             scope = reply_scope(reply['body'], question, location=location)
-            if failure := state.get('evidence_failure'):
+            if failure := approval_failure(found, key):
                 if failure['owner'] == key and fresh:
                     step = (f"The publisher retries the evidence check {retry_day(failure)}."
                             if failure['attempts'] < 3 else
@@ -346,7 +338,7 @@ def question_view(found, states, question, reply, revalidation):
                 return investigating(title, 'The publisher will check the owner reply.',
                                      'An owner reply is on the issue and processing is pending.')
     if not fresh:
-        return investigating(title, 'The publisher will reassess the question against the current release.',
+        return investigating(title, 'The publisher needs fresh evidence before using this question.',
                              'The earlier question no longer matches the published details.')
     return action_view(found, question)
 
@@ -416,9 +408,16 @@ def view(found, states, evidence):
         return scheduled_view(state, evidence, location, entry)
     recorded_reason = primary['reasons'][-1] if primary.get('reasons') else ''
     reason = literal(recorded_reason, 320)
+    _, retry = investigation(found)
+    step = next_step(retry) if retry else None
     if state.get('pin_review'):
         title = 'checking the Maps marker'
         metres = None
+        decision = state.get('last_owner_disposition') or {}
+        if (decision.get('field') == 'maps_link' and decision.get('action') == 'published'
+                and state['pin_review'].get('link') != accepted_cid(location)):
+            return investigating(title, 'The scheduled pin review checks the marker after link readback.',
+                                 'The publisher has verified the approved Maps link.')
         if re.search(PIN_REVIEW_TRAILER, issue.get('body', '')):
             metres, verified = pin_measurement(issue, state)
             if outcome == 'google_primary_ambiguous':
@@ -432,24 +431,24 @@ def view(found, states, evidence):
                 title = f'checking the {"verified" if verified else "unverified"} Maps marker ({metres} m)'
                 marker = 'The verified named Maps marker' if verified else 'An unverified Maps marker'
                 reason = f'{marker} is {metres} m from the saved pin. {reason}'.strip()
-        if outcome == 'google_primary_technical':
+        if outcome in ('google_primary_technical', 'google_primary_unavailable'):
             return blocked(title if metres is not None else 'retry the Maps panel',
-                           'The publisher will retry the anonymous panel check.', reason)
-        return investigating(title, 'The publisher will review the evidence on this issue.',
+                           step or 'The scheduled pin review can check the panel again.', reason)
+        return investigating(title, step or 'The scheduled pin review can reassess the evidence on this issue.',
                              reason or 'The current comparison needs further investigation.')
     if outcome == 'google_primary_conflict':
-        return blocked('resolve conflicting Maps evidence', 'The publisher needs new evidence to reassess.',
+        return blocked('resolve conflicting Maps evidence', step or 'The scheduled publisher can reassess the evidence.',
                        reason or 'The recorded evidence conflicts with the published visitor details.')
-    if outcome == 'google_primary_technical':
-        return blocked('retry the Maps assessment', 'The publisher can retry on its next scheduled review.',
+    if outcome in ('google_primary_technical', 'google_primary_unavailable'):
+        return blocked('retry the Maps assessment', step or 'The publisher can retry on its next scheduled review.',
                        reason or 'A technical failure interrupted the latest assessment.')
     if status == 'owner_reply_preserved':
         return blocked('review the existing owner reply', 'The publisher needs to review the original reply.',
                        'The reply is outside the automated Maps route.')
     if outcome == 'google_primary_ambiguous' and state['visits'] >= MAX_RECHECKS:
-        return investigating('checking the Maps identity', 'The publisher can reassess when new evidence is recorded.',
+        return investigating('checking the Maps identity', step or 'The scheduled publisher can reassess the evidence.',
                              reason or 'The completed checks did not establish a unique business.')
-    return investigating('assessing the Maps evidence', 'The publisher will check the evidence on its next scheduled review.',
+    return investigating('assessing the Maps evidence', step or 'The publisher can check the evidence on a scheduled review.',
                          reason or 'The current evidence still needs a publisher assessment.')
 
 

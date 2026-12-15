@@ -47,7 +47,7 @@ class MapsInboxTests(unittest.TestCase):
         self.issue.update(title=result['title'], body=result['body'])
 
     def journal(self, *, question=None, **changes):
-        latest = read_journal(self.issue, self.api.comments, self.venue)
+        latest = read_journal(self.issue, self.api.thread_comments(self.issue['number']), self.venue)
         state = dict(latest, revision=latest['revision'] + 1, **changes)
         if question is not None:
             state['question'] = question
@@ -190,7 +190,7 @@ class MapsInboxTests(unittest.TestCase):
         self.work.record(self.number, 'staged', receipt_key(self.issue, reply), 'Candidate staged', 'a' * 40)
         edited = dict(reply, updated_at='2026-12-10T00:00:00Z')
         self.assertEqual(present(self.issue, [*self.api.comments[:-2], edited, self.api.comments[-1]],
-                                 self.bundle, self.registry)['label'], 'Action required')
+                                 self.bundle, self.registry)['label'], 'Blocked')
         changed = copy.deepcopy(self.bundle)
         changed['locations'][self.venue]['lat'] += 0.001
         self.assertEqual(present(self.issue, self.api.comments, changed, self.registry)['label'], 'Investigating')
@@ -243,7 +243,7 @@ class MapsInboxTests(unittest.TestCase):
         self.assertIsNone(self.render())
 
     def test_reopened_historical_fingerprint_and_owner_authority_survive_presentation(self):
-        first = read_journal(self.issue, self.api.comments, self.venue)
+        first = read_journal(self.issue, self.api.thread_comments(self.issue['number']), self.venue)
         check = lambda minute: {'at': (NOW + timedelta(minutes=minute)).isoformat(),
                                'observations': [['ambiguous', 'search']]}
         self.journal(attempts=1, visits=1, result=check(1), checks=[check(1)])

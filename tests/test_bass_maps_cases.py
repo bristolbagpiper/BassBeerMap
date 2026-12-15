@@ -71,6 +71,9 @@ class MemoryIssues:
         self.comments.append(item)
         return item
 
+    def thread_comments(self, number):
+        return [item for item in self.comments if item['issue_url'] == f'{API_ISSUES}/{number}']
+
     def request(self, method, endpoint, payload=None):
         if method == 'GET':
             self.reads.append(endpoint)

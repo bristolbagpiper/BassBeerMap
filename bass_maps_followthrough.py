@@ -8,6 +8,7 @@ from urllib.parse import unquote_plus, urlsplit
 from bass_maps_case_evidence import link, linked_sources, literal, references
 from bass_maps_cases import (IDENTITY, MAX_RECHECKS, PIN, TRIAGE_ONLY, digest, encode, feature, load_strict,
                              named_marker, parse_utc)
+from bass_maps_lifecycle import MAX_ATTEMPTS, next_step
 from bass_maps_recheck import on_demand_start, target
 from directory_release import distance_metres
 from google_listings import norm
@@ -245,13 +246,18 @@ def read_journal(issue, comments, venue):
 def receipt_followup(state):
     return {key: value for key, value in state.items()
             if key not in ('google_primary', 'google_reassessment', 'google_revalidation', 'google_material_hold',
-                           'pin_review')}
+                           'pin_review', 'investigation', 'approval_basis')}
 
 
-def journal_comment(state):
+def journal_comment(state, *, checkpoint=False):
     token = base64.urlsafe_b64encode(encode(state).encode('ascii')).decode('ascii').rstrip('=')
     if not JOURNAL_TOKEN.fullmatch(token):
         raise ValueError('oversize_followup_journal')
+    trailer = f'<!-- bass-maps-followup:v1:{token} -->'
+    if checkpoint:
+        record = state['investigation']
+        return (f'Investigation check {record["attempts"]} of {MAX_ATTEMPTS} recorded. '
+                f'{next_step(record)}\n\n{trailer}')
     postcodes = state['postcodes']
     report = ['### Maps audit follow-through',
               f"Directory source postcode {literal(postcodes['directory'])}.",
@@ -314,6 +320,8 @@ def journal_comment(state):
                 report.append(links)
     if state['status'] == 'scheduled':
         report.append(f"Targeted browser check {state['attempts'] + 1} of {MAX_RECHECKS} eligible from {state['due']}.")
+    elif state['status'] == 'publisher_review' and state.get('investigation'):
+        report.append(next_step(state['investigation']))
     elif state['status'] == 'publisher_review' and (state.get('google_primary') or {}).get('outcome', '').startswith('google_primary_'):
         report.append(f"Assessment held · {state['google_primary']['outcome'].removeprefix('google_primary_')}.")
     elif state['status'] in ('exhausted', 'publisher_review') and state['visits'] >= MAX_RECHECKS:
@@ -346,8 +354,8 @@ def journal_comment(state):
                           + link('the original reply', decision['url']) + '.')
     if failure := state.get('evidence_failure'):
         if failure['attempts'] >= 3:
-            report.append('The original decision reached its evidence retry limit. A new original reply can supply '
-                          'fresh evidence or explicitly retain the current field.')
+            report.append('The original decision reached its evidence retry limit. The original reply remains '
+                          'on record while the publisher waits for fresh independent evidence.')
         else:
             report.append(f"The publisher will retry the independent check on or after {failure['retry_on']} UTC.")
     if revalidation := state.get('google_revalidation'):
@@ -391,4 +399,4 @@ def journal_comment(state):
         }.get(status, 'Maps audit updated.')
     details = '\n\n'.join(report)
     return (f'{summary}\n\n<details>\n<summary>Evidence and check history</summary>\n\n'
-            f'{details}\n\n</details>\n\n<!-- bass-maps-followup:v1:{token} -->')
+            f'{details}\n\n</details>\n\n{trailer}')

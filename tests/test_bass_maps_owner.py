@@ -1,7 +1,7 @@
 """Offline publisher acceptance on the original Maps thread and protected readback."""
 
 import copy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import json
 from pathlib import Path
 import shutil
@@ -10,14 +10,14 @@ import unittest
 from unittest.mock import Mock, patch
 
 from bass_maps_followthrough import accepted_cid, journal_comment, read_journal
-from bass_maps_owner import (MAX_CASES, RAMS_HEAD, RAMS_HEAD_CLARIFICATION, RAMS_HEAD_REPLY, authorize, context,
-                             closed_reassessment_token, question_scope, reply_scope, retention, review,
-                             secondary_disagreements, update)
+from bass_maps_owner import (MAX_CASES, RAMS_HEAD, RAMS_HEAD_CLARIFICATION, RAMS_HEAD_REPLY, assess, authorize,
+                             context, closed_reassessment_token, publisher_batch, publisher_order, question_scope,
+                             reply_scope, retention, review, secondary_disagreements, update)
 from bass_maps_cases import RECEIPT_VERSION, payloads, project
 from tests.test_bass_maps_cases import BREWERY, NOW, OWNER, STRANGER, MemoryIssues, build_projection, public_at, run
 from venue_owner_evidence import Evidence, EvidenceHold
 from directory_release import build_bundle, read_json, read_rows, write_json
-from hermes_bass_maps_cases import verify_receipt
+from hermes_bass_maps_cases import keep_followups, verify_receipt
 from venue_owner_candidate import EXTRAS, RELEASE_FILES, stage, stage_maps
 from venue_owner_intent import OWNER_ID, REPOSITORY, body_hash, digest, receipt_key, receipts
 from venue_owner_maps import MapsHold, NamedPlace
@@ -106,7 +106,7 @@ class MapsOwnerTests(unittest.TestCase):
 
     def state(self):
         issue = self.api.issues[self.number]
-        return read_journal(issue, self.api.comments, self.case_venue)
+        return read_journal(issue, self.api.thread_comments(self.number), self.case_venue)
 
     def reply(self, text, user=OWNER):
         return self.api.add_comment(self.number, text, user)
@@ -286,6 +286,41 @@ class MapsOwnerTests(unittest.TestCase):
         self.assertEqual(run(self.api, payload, published)['cases'][0]['disposition'], 'closed_identical')
         self.assertEqual(self.api.writes, writes)
 
+    def test_scheduled_technical_approval_retry_survives_journal_and_v4_receipt(self):
+        payload = self.case()
+        self.review(mail=True)
+        question = self.state()['question']
+        reply = self.reply(f'Use directions address: {ADDRESS["address"]}')
+        original_key = receipt_key(self.api.issues[self.number], reply)
+        with patch('venue_owner_candidate.stage', side_effect=EvidenceHold('provider-unavailable')) as stage:
+            for index in range(3):
+                day = DAY + timedelta(days=index)
+                expected = 'awaiting-new-evidence' if index == 2 else 'evidence-retry-due'
+                self.assertEqual(review(self.work, self.number, self.evidence, None, day,
+                                        scheduled=True, allow_mail=True), expected)
+                state = self.state()
+                self.assertEqual(state['question'], question)
+                self.assertEqual((state['evidence_failure']['owner'], state['evidence_failure']['attempts']),
+                                 (original_key, index + 1))
+                expected = 'approval-evidence-held' if index == 2 else 'approval-not-due'
+                self.assertEqual(review(self.work, self.number, self.evidence, None, day,
+                                        scheduled=True, allow_mail=True), expected)
+            self.assertEqual(stage.call_count, 3)
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.published)
+
+        receipt = run(self.api, payload, self.public)
+        followup = receipt['cases'][0]['followup']
+        self.assertNotIn('approval_basis', followup)
+        self.assertEqual(followup['evidence_failure'], state['evidence_failure'])
+        receipt.update(v=RECEIPT_VERSION, run_id=1, correlation='offline', audit=payload['audit'],
+                       browser=payload['browser'], part=payload['part'], payload_sha256=digest(payload))
+        store = {}
+        keep_followups(store, payload, verify_receipt(receipt, payload, 1, 'offline'))
+        consumed = store[str(state['issue_id'])]
+        self.assertEqual((consumed['status'], consumed['revision'], consumed['request']),
+                         ('owner_question', state['revision'], None))
+
     def test_saved_cid_and_navigable_panel_require_rendered_exact_visitor_readback(self):
         url = ('https://www.google.com/maps/place/1852+Bar+%26+Grill/@53,-2,17z/'
                'data=!1s0x487766e565a5b7cb:0x9aea924a288f3298!8m2!3d52.5817592!4d-1.1222952')
@@ -457,6 +492,7 @@ class MapsOwnerTests(unittest.TestCase):
         followup = receipt['cases'][0]['followup']
         self.assertEqual(followup['status'], 'publisher_review')
         self.assertNotIn('google_primary', followup)
+        self.assertNotIn('investigation', followup)
         receipt.update(v=RECEIPT_VERSION, run_id=21, correlation='offline-receipt', audit=payload['audit'],
                        browser=payload['browser'], part=payload['part'], payload_sha256=digest(payload))
         self.assertIs(verify_receipt(receipt, payload, 21, 'offline-receipt'), receipt)
@@ -1010,6 +1046,10 @@ class MapsOwnerTests(unittest.TestCase):
                 notice.assert_not_called()
 
     def test_schedule_rotates_the_original_issues_in_a_bounded_batch(self):
+        # Real anchored, open cases with actionable publisher assessment work.
+        # Unbound numbers cannot be used to exercise the scheduled batch.
+        for row in self.public[1]['rows'][:10]:
+            self.case(row['venue_id'])
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'event.json'
             path.write_text('{}')
@@ -1020,7 +1060,6 @@ class MapsOwnerTests(unittest.TestCase):
                     patch('venue_owner_workflow.workflow_at', return_value=self.work), \
                     patch('venue_owner_workflow.git', return_value=self.work.head), \
                     patch('venue_owner_workflow.today', side_effect=[DAY, DAY.replace(day=13)]), \
-                    patch('bass_maps_owner.candidates', return_value={n: self.rams for n in range(55, 65)}), \
                     patch('bass_maps_owner.review', return_value='awaiting-original-owner-reply') as review_batch:
                 main(env)
                 main(env)
@@ -1029,6 +1068,103 @@ class MapsOwnerTests(unittest.TestCase):
             self.assertEqual(len(set(numbers)), 2 * MAX_CASES)
             self.assertTrue(all(not call.kwargs['allow_mail'] for call in review_batch.call_args_list))
             self.assertTrue(all(call.kwargs['scheduled'] for call in review_batch.call_args_list))
+
+    def test_publisher_priorities_and_bounded_legacy_technical_assessment(self):
+        self.case()
+        self.review()
+        self.reply(f'Use directions address: {ADDRESS["address"]}')
+        approval = self.number
+        self.case(BEACH)
+        windows = self.number
+        update(self.work, context(self.work, windows), status='scheduled', due='2026-12-12T06:00:00+00:00')
+        self.case(BENCH)
+        technical = self.number
+        update(self.work, context(self.work, technical), visits=2, attempts=2)
+        self.evidence.primary = Mock(side_effect=MapsHold('google-primary-technical-browser-unavailable'))
+        assess(self.work, context(self.work, technical), self.evidence, allow_mail=False, notice_only=False)
+        self.assertNotIn('investigation', self.state())
+        self.case(BLACK_BULL)
+        ordinary = self.number
+        order, cohorts = publisher_batch(self.work, DAY, allow_mail=True)
+        self.assertEqual(order, [approval, technical, ordinary])
+        self.assertEqual(cohorts[windows], 'windows-reserved')
+        from tests.rehearse_investigation_lifecycle import report
+
+        issues = list(self.api.issues.values())
+        comments = {str(issue['number']): self.api.thread_comments(issue['number']) for issue in issues}
+        projection = report(issues, comments, DAY, 4)
+        self.assertEqual(projection['publisher_next'], order)
+        self.assertIn(approval, projection['reply_proofs_needed'])
+        self.assertEqual(projection['projection']['publisher_attempts'][technical], 3)
+
+        for offset in range(3):
+            day = DAY + timedelta(days=offset)
+            self.assertEqual(review(self.work, technical, self.evidence, None, day, scheduled=True),
+                             'google-primary-technical')
+            state = context(self.work, technical)[1]
+            self.assertEqual(state['investigation']['attempts'], offset + 1)
+            self.assertEqual(state['visits'], 2)
+            calls = self.evidence.primary.call_count
+            held = review(self.work, technical, self.evidence, None, day, scheduled=True)
+            self.assertEqual(held, 'investigation-exhausted' if offset == 2 else 'investigation-not-due')
+            self.assertEqual(self.evidence.primary.call_count, calls)
+        _, cohorts = publisher_batch(self.work, DAY + timedelta(days=3), allow_mail=True)
+        self.assertEqual(cohorts[technical], 'investigation-exhausted')
+        self.assertEqual(self.api.issues[technical]['state'], 'open')
+        self.assertFalse(self.sent or self.published)
+
+    def test_persistent_readbacks_leave_capacity_for_other_priority_groups(self):
+        cohorts = dict.fromkeys(range(1, 7), 'readback')
+        cohorts.update({7: 'technical', 8: 'assessment'})
+        batches = [publisher_order(cohorts, DAY + timedelta(days=offset))[:MAX_CASES] for offset in range(2)]
+        self.assertTrue(all(len(set(batch[:3])) == 3 and set(batch[:3]) <= set(range(1, 7)) for batch in batches))
+        self.assertEqual({batch[-1] for batch in batches}, {7, 8})
+
+    def test_alternating_reservations_cover_every_member_of_stable_groups(self):
+        for size in (4, 8):
+            with self.subTest(size=size):
+                readbacks, technical, assessments = [set(range(start, start + size)) for start in (1, 11, 21)]
+                cohorts = {**dict.fromkeys(readbacks, 'readback'), **dict.fromkeys(technical, 'technical'),
+                           **dict.fromkeys(assessments, 'assessment')}
+                reversed_cohorts = dict(reversed(list(cohorts.items())))
+                orders = [publisher_order(cohorts, DAY + timedelta(days=offset)) for offset in range(2 * size)]
+                for offset, order in enumerate(orders):
+                    self.assertEqual(sorted(order), sorted(cohorts))
+                    self.assertEqual(order, publisher_order(reversed_cohorts, DAY + timedelta(days=offset)))
+                    self.assertTrue(set(order[:3]) <= readbacks)
+                self.assertEqual({number for order in orders[:size] for number in order[:3]}, readbacks)
+                first_turn, second_turn = ({order[3] for order in orders[start::2]} for start in (0, 1))
+                self.assertIn(first_turn, (technical, assessments))
+                self.assertEqual(second_turn, assessments if first_turn == technical else technical)
+
+    def test_rotates_partial_allocations_with_and_without_a_reserved_slot(self):
+        for size in (4, 8):
+            for technical_size, technical_slots in ((1, 1), (size, 2)):
+                with self.subTest(size=size, technical_size=technical_size):
+                    technical = set(range(11, 11 + technical_size))
+                    assessments = set(range(21, 21 + size))
+                    cohorts = {1: 'readback', **dict.fromkeys(technical, 'technical'),
+                               **dict.fromkeys(assessments, 'assessment')}
+                    batches = [publisher_order(cohorts, DAY + timedelta(days=offset))[:MAX_CASES]
+                               for offset in range(size)]
+                    split = 1 + technical_slots
+                    for batch in batches:
+                        self.assertEqual(batch[0], 1)
+                        self.assertTrue(set(batch[1:split]) <= technical)
+                        self.assertTrue(set(batch[split:]) <= assessments)
+                    self.assertEqual({number for batch in batches for number in batch[1:split]}, technical)
+                    self.assertEqual({number for batch in batches for number in batch[split:]}, assessments)
+
+    def test_single_stable_group_keeps_four_case_rotation(self):
+        for size in (4, 8):
+            with self.subTest(size=size):
+                cohorts = dict.fromkeys(reversed(range(1, size + 1)), 'assessment')
+                first, second = [publisher_order(cohorts, DAY + timedelta(days=offset))[:MAX_CASES]
+                                 for offset in range(2)]
+                self.assertEqual(first, sorted(first))
+                self.assertEqual(second, sorted(second))
+                self.assertEqual(set(first + second), set(cohorts))
+                self.assertEqual(len(set(first) & set(second)), 8 - size)
 
     def test_material_comparison_reopens_only_the_automatically_closed_issue(self):
         payload = self.case(initial='closed')

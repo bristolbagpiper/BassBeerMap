@@ -1,6 +1,7 @@
 """Exact named-panel comparisons and issue-only review on trusted Actions."""
 
 from collections import defaultdict
+from datetime import date
 from itertools import combinations
 import re
 from time import sleep
@@ -8,11 +9,13 @@ from time import sleep
 from bass_maps_assessment import (PIN_REVIEW_METRES, address_from_panel, checked_panel, observation_time,
                                   published_details, visitor_approval)
 from bass_maps_case_evidence import RELEASE_LINK, link, literal, plain
-from bass_maps_case_intake import Intake, issue_comment, issue_number
+from bass_maps_case_intake import Intake, case_identity, issue_comment, issue_number
 from bass_maps_cases import HEX, VENUE, digest, signatures
 from bass_maps_followthrough import SETTLED, accepted_cid, field_decisions, initial_state, journal_states
+from bass_maps_lifecycle import MAX_ATTEMPTS, advance, due, evidence_scope, journal_retry, next_step, retry_record
 from bass_maps_owner import (CLOSED_REASSESSMENT, authenticated_reply, close, evidence_problem, mail, mail_current,
-                             mail_slot, make_question, observed_cids, reassessment_context, update, verified_original)
+                             mail_slot, make_question, observed_cids, prior_proposal, reassessment_context, update,
+                             verified_original)
 from directory_release import active_evidence, distance_metres, point_valid
 from google_listings import norm
 from request_pages_release import LIVE_URL
@@ -26,6 +29,9 @@ AUDIT_END = 'The publisher will record the next step on this issue after checkin
 LEAD = re.compile(rf'^<!-- bass-pin-panel-lead:v1:({HEX}) -->$', re.M)
 DUPLICATE = re.compile(rf'^<!-- bass-pin-duplicate:v1:({VENUE}):({VENUE}) -->$', re.M)
 DUPLICATE_RECORD = re.compile(rf'^<!-- bass-pin-duplicate-record:v1:([1-9]\d*):({VENUE}):({VENUE}):({HEX}) -->$', re.M)
+DUPLICATE_CHECK = re.compile(
+    rf'^<!-- bass-pin-duplicate-check:v1:([1-9]\d*):({HEX}):(\d{{4}}-\d\d-\d\d):([1-3]):'
+    r'(duplicate|technical|unavailable) -->$', re.M)
 DUPLICATE_LABEL = 'Investigating'
 RETRYABLE = {'technical', 'unavailable', 'unreached'}
 DELIVERY_RETRY = {'delivery-pending', 'delivery-readback-unconfirmed', 'failed-pre-send'}
@@ -103,9 +109,32 @@ def material(result):
 
 
 def open_duplicate_case(api, venue):
-    return any(issue_number(issue) and bot(issue.get('user')) and issue['state'] == 'open'
-               and any(venue in pair for pair in DUPLICATE.findall(issue.get('body') or ''))
-               for issue in api.pages(query='state=open&'))
+    return venue in duplicate_members(api)
+
+
+def duplicate_members(api):
+    issues = {issue['number']: issue for issue in api.pages(query='state=open&')
+              if issue_number(issue) and bot(issue.get('user')) and issue['state'] == 'open'}
+    members = {venue for issue in issues.values() for pair in DUPLICATE.findall(issue.get('body') or '')
+               for venue in pair}
+    for comment in api.pages('/comments'):
+        if issue_comment(comment) in issues and bot(comment.get('user')):
+            members.update(venue for item in DUPLICATE_RECORD.findall(comment.get('body') or '') for venue in item[1:3])
+    return members
+
+
+def pair_claims(issues, threads):
+    claims = defaultdict(set)
+    for number, issue in issues.items():
+        if not bot(issue.get('user')):
+            continue
+        for pair in DUPLICATE.findall(issue.get('body') or ''):
+            claims[tuple(sorted(pair))].add(number)
+        for comment in threads.get(number, []):
+            if bot(comment.get('user')):
+                for item in DUPLICATE_RECORD.findall(comment.get('body') or ''):
+                    claims[tuple(sorted(item[1:3]))].add(number)
+    return claims
 
 
 def proposal_for(workflow, row, location, panel):
@@ -133,6 +162,17 @@ def proposal_for(workflow, row, location, panel):
     return 'maps_point', dict(address=address, point=approval), None
 
 
+def verify_within(workflow, row, location, panel):
+    from venue_owner_maps import NamedPlace
+
+    point = panel['marker']
+    place = NamedPlace(panel['cid'], panel['name'], panel['address'], point['lat'], point['lng'], panel['place_id'])
+    approval = visitor_approval(place)
+    if approval['google_link'] != location['google_listing']:
+        raise MapsHold('google-primary-ambiguous-visitor-link-mismatch')
+    workflow.visitor(row, location, approval, LIVE_URL + '/')
+
+
 class PinCases(Intake):
     def __init__(self, workflow, identity, *, write, allow_mail):
         super().__init__(workflow.api, {'source': workflow.head, 'release': identity['release_id'], 'cases': []},
@@ -140,6 +180,84 @@ class PinCases(Intake):
         self.workflow, self.write, self.allow_mail = workflow, write, allow_mail
         self.check_main()
         self.census()
+        self.pair_claims = pair_claims(self.issues, self.comments)
+
+    def pair_scope(self, pair, leads):
+        return digest([pair, sorted(leads), [evidence_scope(self.rows[venue], self.bundle['locations'][venue],
+                                                             self.registry['venues'][venue]) for venue in pair]])
+
+    def investigations(self, day):
+        """Return live held venues, named/pair retry cohorts and their case numbers."""
+        held = {venue for venue, kind in self.conflicts if kind == 'named-listing'}
+        named, pairs = {}, {}
+        link_followups = set(self.link_followups())
+        static_leads = duplicate_leads(self.bundle, self.registry, {})
+        for pair, numbers in self.pair_claims.items():
+            if any(self.issues[number]['state'] == 'open' for number in numbers):
+                held.update(pair)
+                if len(numbers) != 1 or len(set(pair)) != 2 or not set(pair) <= self.rows.keys():
+                    for number in numbers:
+                        pairs[number] = (pair, 'pair-binding-held', None)
+                    continue
+                number, = numbers
+                issue = self.issues[number]
+                try:
+                    comments = self.comments.get(number, [])
+                    self.check_pair_thread(issue, comments, pair)
+                    leads = static_leads.get(pair, set())
+                    scope = self.pair_scope(pair, leads)
+                    record = self.pair_retry(issue, comments, scope)
+                    pairs[number] = (pair, self.cohort(record, day), record)
+                except (ValueError, KeyError, TypeError):
+                    pairs[number] = (pair, 'pair-binding-held', None)
+        for (venue, kind), numbers in self.index.items():
+            if kind != 'named-listing' or venue not in self.rows:
+                continue
+            if len(numbers) != 1 or (venue, kind) in self.conflicts:
+                held.add(venue)
+                continue
+            number, = numbers
+            issue = self.issues[number]
+            if issue['state'] != 'open':
+                continue
+            comments = self.comments.get(number, [])
+            try:
+                self.check_thread(issue, comments)
+                states = journal_states(issue, comments, venue)
+                state = states[-1] if states else {}
+                if state.get('status') in ('scheduled', 'retained_readback', 'complete'):
+                    held.add(venue)
+                    continue
+                revalidating = bool(state.get('question') and state.get('google_revalidation')
+                                    and (state['question'].get('proposal') or {}).get('pin_review'))
+                if not state.get('pin_review') or state.get('question') and not revalidating:
+                    continue
+                held.add(venue)
+                if (not case_identity(issue, comments)[2] or any(venue in pair for pair, _, _ in pairs.values())
+                        or venue in link_followups):
+                    named[number] = (venue, 'separate-route-held', None)
+                    continue
+                owner = latest_owner(issue, comments)
+                if owner and not revalidating and (
+                              (state.get('last_owner_disposition') or {}).get('owner') != receipt_key(issue, owner)
+                              or not verified_original(self.workflow, issue, owner)):
+                    named[number] = (venue, 'owner-history-held', None)
+                    continue
+                scope = evidence_scope(self.rows[venue], self.bundle['locations'][venue], self.registry['venues'][venue])
+                if revalidating:
+                    scope = digest([scope, 'revalidate', state['question']['id']])
+                record = journal_retry(states, scope)
+                named[number] = (venue, self.cohort(record, day), record)
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+                held.add(venue)
+                named[number] = (venue, 'case-read-held', None)
+        return held, named, pairs
+
+    @staticmethod
+    def cohort(record, day):
+        if due(record, day):
+            return 'due'
+        return 'exhausted' if record['attempts'] >= MAX_ATTEMPTS else 'not-due'
 
     def link_followups(self):
         for (venue, kind), numbers in sorted(self.index.items()):
@@ -149,7 +267,9 @@ class PinCases(Intake):
             if issue['state'] != 'open':
                 continue
             try:
-                states = journal_states(issue, self.comments.get(issue['number'], []), venue)
+                comments = self.comments.get(issue['number'], [])
+                self.check_thread(issue, comments)
+                states = journal_states(issue, comments, venue)
             except (ValueError, KeyError, TypeError):
                 continue
             state = states[-1] if states else {}
@@ -161,6 +281,11 @@ class PinCases(Intake):
 
     def live_thread(self, number, key, *, allow_locked=False):
         issue, comments, anchored, body = super().live_thread(number, key)
+        self.check_thread(issue, comments, allow_locked=allow_locked)
+        return issue, comments, anchored, body
+
+    @staticmethod
+    def check_thread(issue, comments, *, allow_locked=False):
         if ((issue.get('locked') and not allow_locked) or issue.get('comments', len(comments)) != len(comments)
                 or len({item['id'] for item in comments}) != len(comments)
                 or any(bot(item.get('user')) and item['created_at'] != item['updated_at']
@@ -168,7 +293,6 @@ class PinCases(Intake):
                            '<!-- bass-maps-audit-evidence:', '<!-- bass-maps-audit-record:', '<!-- bass-maps-followup:',
                            '<!-- bass-pin-panel-lead:')) for item in comments)):
             raise ValueError('pin_case_thread_held')
-        return issue, comments, anchored, body
 
     def mail_readback(self, number, expected, venue, pin):
         # Scope the read to the original issue even when the repository-wide
@@ -243,7 +367,7 @@ class PinCases(Intake):
             self.comment(issue['number'], f'{report}\n\n<!-- bass-pin-panel-lead:v1:{fingerprint} -->')
         return 'recorded-lead' if self.write else 'would-record-lead'
 
-    def named(self, venue, result, duplicate, *, delivery=None):
+    def named(self, venue, result, duplicate, *, delivery=None, day=None, scheduled=False):
         key = (venue, 'named-listing')
         numbers = self.index.get(key, [])
         if key in self.conflicts or len(numbers) > 1:
@@ -294,6 +418,24 @@ class PinCases(Intake):
         question = (previous or {}).get('question')
         found = (issue, previous, comments, row, location, entry)
         closed = issue['state'] == 'closed'
+        if duplicate:
+            return number, 'duplicate-investigation'
+        if (previous and not closed and (previous['status'] == 'complete'
+                                         or scheduled and previous['status'] == 'scheduled')):
+            return number, 'legacy-case-preserved'
+        scope = evidence_scope(row, location, entry)
+        record = journal_retry(states, scope)
+        question_record = (journal_retry(states, digest([scope, 'revalidate', question['id']]))
+                           if question else None)
+        decision = (previous or {}).get('last_owner_disposition') or {}
+        if closed and decision.get('action') == 'published':
+            return number, 'closed-preserved'
+        link_followup = (decision.get('field') == 'maps_link' and decision.get('action') == 'published'
+                         and pin.get('link') != accepted_cid(location))
+        if (scheduled and pin and not closed and not question and not link_followup and not due(record, day)):
+            return number, 'investigation-held'
+        if (scheduled and question and previous.get('google_revalidation') and not due(question_record, day)):
+            return number, 'investigation-held'
         if field and previous:
             if observed_cids(previous) - {panel['cid']}:
                 hold = 'The publisher needs to resolve the other named Maps candidates on this issue.'
@@ -317,13 +459,22 @@ class PinCases(Intake):
         if not closed and question and outcome != 'within' and not field:
             problem = result.get('problem') or {'kind': 'ambiguous', 'reason': hold or 'incomplete-panel'}
             prior_hold = previous.get('google_revalidation') or {}
-            if prior_hold.get('fingerprint') == fingerprint:
+            changed_hold = prior_hold.get('fingerprint') != fingerprint
+            changes = {}
+            if changed_hold:
+                changes['google_revalidation'] = {'at': result['at'], 'problem': problem,
+                                                  'fingerprint': fingerprint}
+            if day is not None:
+                question_scope = digest([scope, 'revalidate', question['id']])
+                retry = advance(question_record, question_scope, day, self.held_outcome(result, hold))
+                if retry != question_record:
+                    changes['investigation'] = retry
+            if not changes:
                 return number, 'unchanged-held-question'
             if self.write:
                 if self.live_thread(number, key)[:2] != (issue, comments):
                     return number, 'superseded'
-                update(self.workflow, found, google_revalidation={'at': result['at'], 'problem': problem,
-                                                                 'fingerprint': fingerprint})
+                update(self.workflow, found, checkpoint=not changed_hold, **changes)
             return number, 'held-question' if self.write else 'would-hold-question'
         if previous and previous['status'] == 'retained_readback':
             return number, self.lead(issue, comments, fingerprint, report) if material(result) else 'readback-preserved'
@@ -334,13 +485,22 @@ class PinCases(Intake):
                     return number, 'would-restore-original-question'
                 if self.live_thread(number, key)[:2] != (issue, comments):
                     return number, 'superseded'
-                previous = update(self.workflow, found, google_revalidation=None)
+                previous = update(self.workflow, found, google_revalidation=None, investigation=None)
             if question and authenticated_reply(self.workflow, found) is not None:
                 return number, 'reply-preserved'
             if question and field and self.write and self.allow_mail:
                 return number, self.mail_question(issue, previous, venue, result)
             if question and field and not self.write and mail_slot(found, question)[2]:
                 return number, 'would-retry-mail'
+            if (self.write and day is not None and not closed and not question and pin
+                    and previous['status'] == 'publisher_review'
+                    and (not owner or decision.get('owner') == receipt_key(issue, owner)
+                         and verified_original(self.workflow, issue, owner))):
+                retry = advance(record, scope, day, self.held_outcome(result, hold))
+                if retry != record:
+                    if self.live_thread(number, key)[:2] != (issue, comments):
+                        return number, 'superseded'
+                    update(self.workflow, found, checkpoint=True, investigation=retry)
             return number, 'unchanged'
         if question and authenticated_reply(self.workflow, found) is not None:
             return number, self.lead(issue, comments, fingerprint, report) if changed else 'reply-preserved'
@@ -367,7 +527,8 @@ class PinCases(Intake):
                 if question and field and self.allow_mail:
                     return number, self.mail_question(issue, previous, venue, result)
             return number, 'reopened' if self.write else 'would-reopen'
-        return number, self.assess(found, states, binding, fingerprint, result, field, kwargs, hold, archive)
+        return number, self.assess(found, states, binding, fingerprint, result, field, kwargs, hold, archive,
+                                   day=day, scope=scope, record=record)
 
     def reopen(self, issue, comments, key):
         if self.live_thread(issue['number'], key)[:2] != (issue, comments):
@@ -377,7 +538,13 @@ class PinCases(Intake):
         if issue_number(response) != issue['number'] or response['id'] != issue['id'] or response['state'] != 'open':
             raise ValueError('pin_case_reopen_receipt_mismatch')
 
-    def assess(self, found, states, binding, fingerprint, result, field, kwargs, hold, archive):
+    @staticmethod
+    def held_outcome(result, hold):
+        if hold == VISITOR_HOLD:
+            return 'technical'
+        return result['status'] if result['status'] in ('technical', 'unavailable', 'ambiguous', 'partial') else 'conflict'
+
+    def assess(self, found, states, binding, fingerprint, result, field, kwargs, hold, archive, *, day, scope, record):
         issue, previous, comments, row, location, entry = found
         venue, number = row['venue_id'], issue['number']
         key = (venue, 'named-listing')
@@ -393,25 +560,25 @@ class PinCases(Intake):
         prospective = dict(state, generation=generation, binding=binding)
         question = make_question((issue, prospective, comments, row, location, entry), field,
                                  **kwargs, pin_review=True) if field else None
-        questions = [item.get('question') or {} for item in states if item['binding'] == binding]
-        if question and any(item.get('proposal') == question['proposal'] or
-                            (item.get('field') == field and item.get('proposal') ==
-                             {k: v for k, v in question['proposal'].items() if k != 'pin_review'})
-                            for item in questions):
+        if question and prior_proposal(states, binding, question):
             question = None
-            hold = 'The same proposal already has a place in the issue history. The publisher can review that history.'
+            hold = 'The same proposal is already in this issue history. Fresh evidence is needed.'
         status = result['status']
-        if status == 'within':
+        protects_point = fields['maps_point'] in {
+            'owner_retained', 'approved_saved_point', 'retained_reviewed_point', 'exact_visitor_readback'}
+        if status == 'within' and not protects_point:
             fields['maps_point'] = 'primary_agrees'
-            if state.get('pin_review') and fields['maps_link'] == 'checked_destination_change':
-                fields['maps_link'] = 'evidence_retained'
-        else:
+        elif not protects_point or question and field == 'maps_point':
             fields['maps_point'] = 'checked_marker_disagreement' if material(result) else 'check_marker'
         if field == 'maps_link' and question:
             fields['maps_link'] = 'checked_destination_change'
         reasons = [hold or (f'The exact named marker is {result["metres"]:.2f} m from the saved pin.'
                             if status == 'gap' else 'The panel does not yet support a pin decision.')]
-        complete = status == 'within' and all(value in SETTLED for value in fields.values())
+        complete = (status == 'within' and all(value in SETTLED for value in fields.values())
+                    and not (state.get('google_material_hold') and not state.get('pin_review'))
+                    and not (state['material'] or previous and previous['binding'] != binding)
+                    and not observed_cids(state) - {(result.get('panel') or {}).get('cid')}
+                    and not (state.get('readback_failure') or state.get('retained_readback')))
         if complete:
             reasons = ['The identity-bound Google marker is within 10 metres of the published pin.']
         assessment = 'owner_question' if question else 'complete' if complete else 'publisher_review'
@@ -419,8 +586,7 @@ class PinCases(Intake):
                       panels=[result['panel']] if result.get('panel') else [],
                       problems=[result['problem']] if result.get('problem') else [],
                       outcome=('owner_question' if question else 'complete' if complete else
-                               'google_primary_technical' if status in RETRYABLE else
-                               'google_primary_ambiguous' if status in ('ambiguous', 'partial') else 'google_primary_conflict'),
+                               'google_primary_' + self.held_outcome(result, hold)),
                       reasons=reasons, supplementary=[], supplementary_urls=[])
         if not self.write:
             return 'would-ask-' + field if question else 'would-close' if complete else 'would-record-investigation'
@@ -428,10 +594,14 @@ class PinCases(Intake):
             return 'superseded'
         changes = dict(pin_review={'fingerprint': fingerprint, 'link': accepted_cid(location)}, generation=generation, basis=basis,
                        binding=binding, status=assessment, question=question, fields=fields, postcodes=postcodes,
-                       google_primary=report, google_material_hold=material(result), google_revalidation=None,
+                       google_primary=report, google_material_hold=bool(material(result) or
+                           assessment == 'publisher_review' and state.get('google_material_hold')), google_revalidation=None,
                        due=None, reopen=issue['state'] == 'closed', evidence_failure=None, evidence_retention=None)
         if archive:
             changes['google_reassessment'] = archive
+        if day is not None:
+            changes['investigation'] = (advance(record, scope, day, self.held_outcome(result, hold))
+                                        if assessment == 'publisher_review' else None)
         updated = update(self.workflow, (issue, state, comments, row, location, entry), **changes)
         if issue['state'] == 'closed':
             current, refreshed, _, _ = self.live_thread(number, key)
@@ -460,6 +630,64 @@ class PinCases(Intake):
                 f'{hold or "The publisher will review the evidence and post any supported decision on this issue."} '
                 'No reply is needed until a decision is posted.')
 
+    @staticmethod
+    def check_pair_thread(issue, comments, pair):
+        PinCases.check_thread(issue, comments)
+        records = {tag for comment in comments if bot(comment.get('user'))
+                   for tag in DUPLICATE_RECORD.findall(comment['body'])}
+        if (DUPLICATE.findall(issue['body']) != [pair] or not records
+                or any(item[:3] != (str(issue['id']), *pair) for item in records)
+                or any(issue_comment(comment) != issue['number'] or
+                       (bot(comment.get('user')) and comment['created_at'] != comment['updated_at']
+                        and (DUPLICATE_RECORD.search(comment['body']) or DUPLICATE_CHECK.search(comment['body'])))
+                       for comment in comments)):
+            raise ValueError('duplicate_case_binding_changed')
+
+    @staticmethod
+    def pair_retry(issue, comments, scope):
+        history = []
+        for comment in sorted(comments, key=lambda item: item['id']):
+            if not bot(comment.get('user')):
+                continue
+            for issue_id, binding, day, attempts, outcome in DUPLICATE_CHECK.findall(comment['body']):
+                if issue_id != str(issue['id']):
+                    raise ValueError('duplicate_check_binding_changed')
+                prior = retry_record(history, binding)
+                record = dict(scope=binding, day=day, attempts=int(attempts), outcome=outcome)
+                if record != advance(prior, binding, date.fromisoformat(day), outcome):
+                    raise ValueError('duplicate_check_sequence_changed')
+                history.append(record)
+        return retry_record(history, scope)
+
+    def recheck_pair(self, number, pair, results, day):
+        if any(results.get(venue, {}).get('status', 'unreached') == 'unreached' for venue in pair):
+            return 'duplicate-investigating'
+        issue = self.api.request('GET', f'/{number}')
+        comments = list(self.api.pages(f'/{number}/comments'))
+        if (number != issue_number(issue) or issue['id'] != self.issues[number]['id']
+                or not bot(issue.get('user')) or issue['state'] != 'open' or self.pair_claims[pair] != {number}):
+            return 'duplicate-case-identity-held'
+        self.check_pair_thread(issue, comments, pair)
+        scope = self.pair_scope(pair, duplicate_leads(self.bundle, self.registry, {}).get(pair, set()))
+        prior = self.pair_retry(issue, comments, scope)
+        statuses = {results[venue]['status'] for venue in pair}
+        outcome = next((kind for kind in ('technical', 'unavailable') if kind in statuses), 'duplicate')
+        record = advance(prior, scope, day, outcome)
+        if record == prior:
+            return 'duplicate-already-recorded'
+        if (self.api.request('GET', f'/{number}') != issue
+                or list(self.api.pages(f'/{number}/comments')) != comments):
+            return 'duplicate-case-identity-held'
+        step = (next_step(record) if record['attempts'] < MAX_ATTEMPTS else
+                'The pair reached its review limit. The daily review can reassess both IDs when the recorded '
+                'premises evidence materially changes.')
+        self.comment(number, f'Checked both directory IDs. Panel outcomes were {", ".join(sorted(statuses))}. '
+                     'The identity question remains open. Both directory entries stay in place.\n\n'
+                     f'{step}\n\n'
+                     f'<!-- bass-pin-duplicate-check:v1:{issue["id"]}:{scope}:{record["day"]}:'
+                     f'{record["attempts"]}:{outcome} -->')
+        return 'duplicate-investigating'
+
     def duplicate(self, pair, evidence):
         marker = f'<!-- bass-pin-duplicate:v1:{pair[0]}:{pair[1]} -->'
         legacy_title = 'Check possible duplicate Bass directory listings'
@@ -478,9 +706,7 @@ class PinCases(Intake):
             return {tag for comment in comments if bot(comment.get('user'))
                     for tag in DUPLICATE_RECORD.findall(comment['body'])}
 
-        matches = [issue for issue in self.issues.values() if bot(issue.get('user'))
-                   and (pair in DUPLICATE.findall(issue.get('body') or '') or
-                        any(item[1:3] == pair for item in anchors(self.comments.get(issue['number'], []))))]
+        matches = [self.issues[number] for number in self.pair_claims.get(pair, set())]
         if len(matches) > 1:
             return None, 'duplicate-case-identity-held'
         fingerprint = digest([pair, finding])
@@ -517,6 +743,7 @@ class PinCases(Intake):
             if DUPLICATE_LABEL not in {label.get('name') for label in issue.get('labels', [])}:
                 raise ValueError('duplicate_inbox_label_not_confirmed')
             self.issues[number] = issue
+            self.pair_claims[pair].add(number)
         self.comment(number, f'### Duplicate evidence recorded\n\n{finding}\n\n'
                      f'<!-- bass-pin-duplicate-record:v1:{issue["id"]}:{pair[0]}:{pair[1]}:{fingerprint} -->')
         return number, 'duplicate-investigating'

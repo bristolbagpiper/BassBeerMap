@@ -83,6 +83,34 @@ class MapsJournalPresentationTest(unittest.TestCase):
         self.assertTrue(body.startswith('Evidence review complete. The checks found no supported correction.\n\n'
                                         f'{FOLD}'))
 
+    def test_primary_markers_and_retry_checkpoint_roundtrip_through_the_issue_journal(self):
+        api = MemoryIssues('offline')
+        issue = api.seed(ISSUE['number'])
+        workflow = SimpleNamespace(api=api, assert_main=Mock())
+        primary = dict(outcome='google_primary_ambiguous', at='2026-12-13T10:00:00Z',
+                       current=dict(name='Example', street='10 High Street', postcode='AB1 2CD',
+                                    marker=dict(lat=51, lng=-2), link='', place_id=None),
+                       panels=[dict(name='Example', address='10 High Street', postcode='AB1 2CD',
+                                    marker=dict(lat=51.1, lng=-2), link='https://www.google.com/maps?cid=100',
+                                    cid='100', place_id=None)],
+                       problems=[dict(cid=None, kind='ambiguous', reason='fixture-identity-held',
+                                      observation=dict(kind='business', marker=dict(lat=51.2, lng=-2)))],
+                       reasons=['The candidate could not be confirmed.'], supplementary=[])
+        retry = dict(scope='a' * 64, day='2026-12-13', attempts=1, outcome='ambiguous')
+        first = update(workflow, (issue, state(revision=0), []), google_primary=primary, investigation=retry)
+        first_body = api.thread_comments(ISSUE['number'])[0]['body']
+        self.assertTrue(first_body.endswith(old_marker(first)))
+        self.assertIn('marker `51.1, -2`', first_body)
+        self.assertIn('marker `51.2, -2`', first_body)
+
+        second = update(workflow, (issue, first, api.thread_comments(ISSUE['number'])), checkpoint=True,
+                        investigation=dict(retry, day='2026-12-14', attempts=2))
+        comments = api.thread_comments(ISSUE['number'])
+        self.assertEqual(comments[0]['body'], first_body)
+        self.assertTrue(comments[1]['body'].endswith(old_marker(second)))
+        self.assertNotIn('Exact panel', comments[1]['body'])
+        self.assertEqual(journal_states(issue, comments, VENUE), [first, second])
+
     def test_new_question_is_visible_once_and_remains_an_authenticated_introduction(self):
         api = MemoryIssues('offline')
         issue = api.seed(ISSUE['number'])

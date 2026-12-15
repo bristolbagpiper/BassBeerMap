@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from io import StringIO
 from pathlib import Path
 import json
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
@@ -15,7 +16,7 @@ from bass_maps_owner import context, review
 from bass_pin_review import compare, duplicate_leads
 from bass_pin_review_run import (IMPORT, MAIN, REVIEW, checkpoint, empty_progress, load_progress, main, request, run,
                                  select, summarize)
-from directory_release import distance_metres, read_json, validate_release
+from directory_release import distance_metres, read_json, read_rows, validate_release, write_release
 from tests.test_bass_maps_cases import BOT, OWNER, ROOT, build_projection, public_at, run as legacy_intake
 from tests.test_bass_maps_owner import OwnerApi
 from venue_inbox import make_plan, rehearse
@@ -25,13 +26,40 @@ from venue_owner_evidence import Evidence
 from venue_owner_intent import receipt_key, receipts
 from venue_owner_maps import MapsHold, NamedPlace
 from venue_owner_workflow import Workflow
-from tempfile import TemporaryDirectory
 
 
 NEWHALL = 'v-b16a1c6c-a684-5d5d-b81e-87a2a0464f7a'
+NEWHALL_BEFORE = {'lat': 52.7844, 'lng': -1.57129}
 PANEL = NamedPlace('11382366438743407460', 'Newhall Social Club',
                    '97 High St, Newhall, Swadlincote DE11 0HT', 52.7839139, -1.5707151)
 DAY = date(2026, 12, 14)
+
+
+def write_before_release(root):
+    for path in (*RELEASE_FILES, *EXTRAS, 'audit/closed-review-decisions.json'):
+        target = root / path
+        target.parent.mkdir(exist_ok=True)
+        data = (ROOT / path).read_bytes()
+        target.write_bytes(data if path.endswith('.pdf') else data.replace(b'\r\n', b'\n'))
+
+    registry = read_json(root / 'venue-registry.json')
+    entry = registry['venues'][NEWHALL]
+    # Restore the recorded pre-decision CAMRA pin and evidence on the fixture
+    # even when the checked-in release already contains the approved correction.
+    entry['verified_pin'] = dict(NEWHALL_BEFORE, source='camra-primary', evidence=[{
+        'source': 'camra', 'url': 'https://camra.org.uk/pubs/124096', 'checked_at': '2026-12-03',
+        'match': 'primary_named_venue_full_postcode_and_address', 'reference_name': 'Newhall Social Club, Newhall',
+        'reference_locality': 'Newhall', 'reference_postcode': 'DE11 0HT', 'reference_address': '97 High Street',
+        'reference_coordinate': NEWHALL_BEFORE,
+    }], additional_checks={'fsa': {
+        'difference_metres': 69.6, 'lat': 52.7838748, 'lng': -1.5707261,
+        'status': 'coordinate_disagreement', 'url': 'https://ratings.food.gov.uk/business/241264',
+    }})
+    entry['google_listing'] = {key: entry['listing'][key] for key in ('pub_name', 'place_name', 'postcode')}
+    entry['google_listing']['maps_url'] = PANEL.link
+    entry.pop('maps_point_approvals', None)
+    write_release(root, read_rows(root / 'pubs.csv'), registry, read_json(root / 'directory-meta.json'),
+                  read_json(root / 'pub-coordinates.json')['coordinates'])
 
 
 class CaseApi(OwnerApi):
@@ -70,7 +98,11 @@ class CaseApi(OwnerApi):
 class PinReviewTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.public = public_at()
+        scratch = TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.before_root = Path(scratch.name)
+        write_before_release(cls.before_root)
+        cls.public = public_at(cls.before_root)
         cls.ids = {row['venue_id']: row for row in cls.public[1]['rows']}
         cls.roebucks = tuple(sorted(v for v, row in cls.ids.items()
                                    if row['postcode'] == 'ST11 9BX' and row['pub_name'] in ('Roebuck', 'Roebuck Inn')))
@@ -86,7 +118,7 @@ class PinReviewTests(unittest.TestCase):
         self.work = Workflow.__new__(Workflow)
         self.work.head = identity['source_commit']
         self.api = self.work.api = CaseApi(self.work.head)
-        self.work.bundle, self.work.registry, self.work.root = self.bundle, self.registry, ROOT
+        self.work.bundle, self.work.registry, self.work.root = self.bundle, self.registry, self.before_root
         self.work.public = Mock(return_value=True)
         self.sent, self.readbacks = [], []
         self.work.send = lambda message: self.sent.append(message) or 'accepted'
@@ -265,14 +297,7 @@ class PinReviewTests(unittest.TestCase):
         self.assertFalse(self.api.writes or self.sent)
 
     def test_protected_original_reply_stages_exact_pin_and_preserves_directory(self):
-        scratch = TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.work.root = root = Path(scratch.name)
-        for path in (*RELEASE_FILES, *EXTRAS, 'audit/closed-review-decisions.json'):
-            target = root / path
-            target.parent.mkdir(exist_ok=True)
-            data = (ROOT / path).read_bytes()
-            target.write_bytes(data if path.endswith('.pdf') else data.replace(b'\r\n', b'\n'))
+        root = self.before_root
         number = self.perform()[0][NEWHALL]['issue']
         reply = self.api.add_comment(number, 'approve', OWNER)
         old = self.bundle['locations'][NEWHALL]
@@ -312,6 +337,17 @@ class PinReviewTests(unittest.TestCase):
         self.assertEqual(review(self.work, number, self.evidence, self.forbidden, DAY), 'ignored')
         self.assertFalse(self.api.writes)
         self.assertEqual(len(self.sent), 1)
+
+        with self.subTest(state='already corrected, without an issue history'):
+            self.work.api = CaseApi(self.work.head)
+            self.work.send = self.forbidden
+            identity = dict(self.public[0], release_id=self.work.bundle['release_id'])
+            results, pairs = run(self.work, identity, [NEWHALL], mode='pilot', evidence=self.evidence, allow_mail=True)
+            result = results[NEWHALL]
+            self.assertEqual((result['status'], result['metres'], result['disposition'], result['issue']),
+                             ('within', 0.0, 'no-case', None))
+            self.assertEqual(result['panel']['cid'], PANEL.cid)
+            self.assertFalse(pairs or self.work.api.issues or self.work.api.writes)
 
     def test_closed_owner_choice_and_open_legacy_thread_reuse(self):
         legacy = legacy_intake(self.api, self.legacy_payload, self.public)['cases'][0]

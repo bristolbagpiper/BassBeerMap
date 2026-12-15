@@ -1,5 +1,7 @@
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -582,6 +584,220 @@ def execute(work, limit, venue_ids, fetch, *, priority_ids):
                                  [] if phase == 'rehearsal' else [{'id': 'daily'}, {'id': 'logon'}])
                 interval = root.findtext('t:Triggers/t:CalendarTrigger/t:Repetition/t:Interval', namespaces=ns)
                 self.assertEqual(interval, 'PT15M' if (role, phase) == ('consumer', 'production') else None)
+
+
+class MonitorRetryTest(unittest.TestCase):
+    @staticmethod
+    def at(hour, minute, second=0, microsecond=0):
+        return datetime(2026, 12, 15, hour, minute, second, microsecond, tzinfo=timezone.utc)
+
+    def fixture(self, root):
+        self.install = root / 'BassBeerMap-MapsScheduler-v1'
+        self.state = root / 'fixture-hermes/bass-maps-audit-cases'
+        scripts = self.state.parent / 'scripts'
+        scripts.mkdir(parents=True)
+        self.state.mkdir()
+        self.shim = scripts / 'windows_maps_monitor.py'
+        self.shim.write_bytes((SOURCE / self.shim.name).read_bytes())
+        spec = importlib.util.spec_from_file_location('fixture_monitor', self.shim)
+        self.monitor = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.monitor)
+        for name in ('runs', 'alerts'):
+            (self.install / name).mkdir(parents=True)
+        code = {name: (SOURCE / name).read_bytes() for name in maps.CODE}
+        for name, raw in code.items():
+            (self.install / name).write_bytes(raw)
+        private = self.install / 'private.json'
+        private.write_bytes(maps.encode({'version': 1, 'code': {name: maps.sha(raw) for name, raw in code.items()}}))
+        proofs = {}
+        for role, state in (('browser', 'diagnostic_verified'), ('consumer', 'retained_receipt_verified')):
+            path = self.native(role, state, True, self.at(7, 0), phase='rehearsal')
+            proofs[path.stem] = maps.sha(path.read_bytes())
+        (self.install / 'armed.json').write_bytes(maps.encode(dict(
+            armed_at=self.at(7, 15).isoformat(), config=maps.sha(private.read_bytes()), proofs=proofs,
+        )))
+        self.native('browser', 'complete', True, self.at(7, 40))
+        first = self.at(8, 12, 3, 475272)
+        retry = self.at(8, 27, 7)
+        ids = list(range(8101, 8109))
+        self.receipts = []
+        self.initial = self.native('consumer', 'pending', True, self.at(8, 12), slot='2026-12-15-00',
+                                   parts=8, failed_parts=0, pending_parts=8, attention=0, actions_run_ids=ids,
+                                   pending_deadline=(first + timedelta(hours=2)).isoformat())
+        self.failed = self.native('consumer', 'pending', False, self.at(8, 27, 3, 522668),
+                                  finished_at=self.at(8, 27, 23, 556940).isoformat(), slot='2026-12-15-01',
+                                  parts=8, failed_parts=2, pending_parts=2, attention=2,
+                                  actions_run_ids=ids[:6] + [8110, 8111],
+                                  pending_deadline=(first + timedelta(hours=2)).isoformat(),
+                                  reason='consumer_receipt_failed')
+        for part, run_id in enumerate(ids, 1):
+            payload = dict(v=4, audit='a' * 32, browser='b' * 32, part=part, parts=8, source='c' * 40,
+                           release='d' * 64, finished=self.at(8, 0).isoformat(), cases=[])
+            digest = maps.sha(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode())
+            path = self.state / f'receipt-{digest}.json'
+            attempt = dict(correlation=uuid.uuid4().hex, started=first.isoformat(), run_id=run_id)
+            attempt['receipt'] = self.receipt(payload, digest, attempt, 'complete' if part <= 6 else 'blocked')
+            record = dict(payload=payload, attempts=[attempt], state='complete')
+            if part > 6:
+                attempt['terminal'] = 'failure'
+                attempt['receipt']['reason'] = 'HTTPError'
+                record['state'] = 'pending'
+                record['attempts'].append(dict(correlation=uuid.uuid4().hex, started=retry.isoformat(),
+                                               run_id=8110 + part - 7))
+            path.write_bytes(maps.encode(record))
+            self.receipts.append(path)
+
+    @staticmethod
+    def receipt(payload, digest, attempt, state):
+        return dict(v=4, state=state, payload_sha256=digest, run_id=attempt['run_id'],
+                    correlation=attempt['correlation'], cases=[],
+                    **{field: payload[field] for field in ('audit', 'browser', 'part')})
+
+    def native(self, role, state, ok, started, **details):
+        instance = str(uuid.uuid4())
+        record = dict(v=1, provider='windows-task-scheduler', role=role, job_id=maps.ROLE[role][1],
+                      phase='production', instance=instance, implementation_commit='e' * 40,
+                      started_at=started.isoformat(), finished_at=(started + timedelta(seconds=12)).isoformat(),
+                      state=state, ok=ok)
+        record.update(details)
+        path = self.install / 'runs' / f'{instance}.json'
+        path.write_bytes(maps.encode(record))
+        return path
+
+    def next_pending(self, **changes):
+        run = json.loads(self.failed.read_bytes())
+        run.update(started_at=self.at(8, 42).isoformat(), finished_at=self.at(8, 42, 9).isoformat(),
+                   slot='2026-12-15-02', instance=str(uuid.uuid4()))
+        run.update(changes)
+        path = self.failed.parent / f'{run["instance"]}.json'
+        path.write_bytes(maps.encode(run))
+
+    def poll(self, now):
+        commands = []
+        fixture_worker = self.install / 'windows_maps.py'
+        sealed = maps.sealed_config
+
+        def cli(args, **kwargs):
+            # Run the real workbench worker CLI with a fixture root and clock.
+            self.assertEqual(args[:-1], [sys.executable, '-I', '-S', '-B', str(fixture_worker)])
+            commands.append(args[-1])
+            self.assertEqual(kwargs['stdin'], subprocess.DEVNULL)
+            self.assertFalse(kwargs['check'])
+            with patch.object(sys, 'argv', args[-2:]), patch.object(maps, 'ROOT', self.install), patch.object(
+                maps, 'utc_now', return_value=now
+            ), patch.object(maps, 'sealed_config', side_effect=lambda: sealed(root=self.install)):
+                if kwargs.get('capture_output'):
+                    with redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as errors:
+                        code = maps.main()
+                    return subprocess.CompletedProcess(args, code, output.getvalue().encode(), errors.getvalue().encode())
+                return subprocess.CompletedProcess(args, maps.main())
+
+        clock = SimpleNamespace(fromisoformat=datetime.fromisoformat, now=lambda tz: now)
+        with patch.dict(os.environ, LOCALAPPDATA=str(self.install.parent)), patch.object(
+            self.monitor, 'datetime', clock
+        ), patch.object(self.monitor.subprocess, 'run', side_effect=cli), redirect_stdout(
+            StringIO()
+        ) as output, redirect_stderr(StringIO()) as errors:
+            self.assertEqual(self.monitor.main(), 0, errors.getvalue())
+            self.assertEqual(errors.getvalue(), '')
+        return commands, output.getvalue()
+
+    def test_recorded_retry_sequence_stays_quiet_without_consuming_alert(self):
+        with TemporaryDirectory() as directory:
+            self.fixture(Path(directory).resolve())
+            before = {path: path.read_bytes() for path in (*self.receipts, self.initial, self.failed)}
+            self.failed.unlink()
+            for path in self.receipts:
+                record = json.loads(before[path])
+                attempt = record['attempts'][0]
+                record.update(state='pending', attempts=[{
+                    field: attempt[field] for field in ('started', 'correlation', 'run_id')
+                }])
+                path.write_bytes(maps.encode(record))
+            self.assertEqual(self.poll(self.at(8, 13)), (['health', 'notify-once'], ''))
+            for path, raw in before.items():
+                path.write_bytes(raw)
+            self.native('consumer', 'slot_already_attempted', True, self.at(8, 33))
+            self.assertEqual(self.poll(self.at(8, 35)), (['health'], ''))
+            self.assertEqual(self.poll(self.at(8, 36)), (['health'], ''))
+            self.assertEqual(list((self.install / 'alerts').iterdir()), [])
+            self.assertEqual({path: path.read_bytes() for path in before}, before)
+
+            for path in self.receipts[-2:]:
+                record = json.loads(path.read_bytes())
+                last = record['attempts'][-1]
+                last['receipt'] = self.receipt(record['payload'], path.stem.removeprefix('receipt-'), last, 'complete')
+                record['state'] = 'complete'
+                path.write_bytes(maps.encode(record))
+            self.native('consumer', 'complete', True, self.at(8, 42), slot='2026-12-15-02',
+                        parts=8, failed_parts=0, pending_parts=0, attention=0,
+                        actions_run_ids=json.loads(before[self.failed])['actions_run_ids'])
+            self.assertEqual(self.poll(self.at(8, 43)), (['health', 'notify-once'], ''))
+            self.assertEqual(list((self.install / 'alerts').iterdir()), [])
+
+    def test_failed_unproven_or_overdue_retries_use_original_notification(self):
+        for fault in ('second failure', 'third dispatch', 'exhausted', 'missing record', 'malformed',
+                      'mismatched ID', 'missing replacement ID', 'unrelated error', 'other role',
+                      'retry grace', 'pending deadline', 'missing native outcome'):
+            with self.subTest(fault=fault), TemporaryDirectory() as directory:
+                self.fixture(Path(directory).resolve())
+                now = self.at(8, 35)
+                path = self.receipts[-1]
+                record = json.loads(path.read_bytes())
+                first, last = record['attempts']
+                if fault in ('second failure', 'third dispatch', 'exhausted'):
+                    last['terminal'] = 'failure'
+                    if fault == 'third dispatch':
+                        now = self.at(8, 43)
+                        record['attempts'].append(dict(correlation=uuid.uuid4().hex,
+                                                       started=self.at(8, 42, 3).isoformat(), run_id=8112))
+                        ids = json.loads(self.failed.read_bytes())['actions_run_ids']
+                        self.next_pending(actions_run_ids=ids[:-1] + [8112])
+                    if fault == 'exhausted':
+                        record['state'] = 'attempts_exhausted'
+                elif fault == 'mismatched ID':
+                    last['run_id'] += 1
+                elif fault == 'missing replacement ID':
+                    del last['run_id']
+                elif fault == 'unrelated error':
+                    first['receipt']['reason'] = 'ValueError'
+                elif fault == 'other role':
+                    self.native('browser', 'failed', False, self.at(8, 33), reason='browser_failed')
+                elif fault == 'retry grace':
+                    self.next_pending()
+                    self.assertEqual(self.poll(self.at(8, 57, 6)), (['health'], ''))
+                    now = self.at(8, 57, 7)
+                elif fault == 'pending deadline':
+                    for pending in self.receipts[-2:]:
+                        saved = json.loads(pending.read_bytes())
+                        saved['attempts'][0]['started'] = self.at(6, 35).isoformat()
+                        pending.write_bytes(maps.encode(saved))
+                    first['started'] = self.at(6, 35).isoformat()
+                    path.write_bytes(maps.encode(record))
+                    run = json.loads(self.failed.read_bytes())
+                    run['pending_deadline'] = now.isoformat()
+                    self.failed.write_bytes(maps.encode(run))
+                    self.assertEqual(self.poll(self.at(8, 34, 59)), (['health'], ''))
+                elif fault == 'missing native outcome':
+                    self.failed.unlink()
+                    now = self.at(9, 15)
+                path.write_bytes(maps.encode(record))
+                if fault == 'malformed':
+                    path.write_bytes(b'{')
+                elif fault == 'missing record':
+                    path.unlink()
+
+                commands, output = self.poll(now)
+                self.assertEqual(commands, ['health', 'notify-once'])
+                expected = ('scheduled_outcome_missing' if fault == 'missing native outcome' else
+                            'consumer_receipt_failed')
+                self.assertIn(expected, output)
+                self.assertEqual(
+                    len(list((self.install / 'alerts').glob('consumer-*.json'))), 1,
+                )
+                if fault == 'other role':
+                    self.assertIn('browser_failed', output)
+                self.assertEqual(self.poll(now), (['health', 'notify-once'], ''))
 
 
 if __name__ == '__main__':

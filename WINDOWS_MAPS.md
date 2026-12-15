@@ -164,6 +164,8 @@ Copy-Item -LiteralPath (Join-Path $repo 'windows_maps_monitor.py') -Destination 
 
 Empty stdout keeps a healthy or already-reported poll silent. Each role emits at most one notification until it has a new successful outcome. The local alert marker is written before emitting, so a delivery interruption can consume that notice. `health` continues to expose the fault and the receipts remain available. A missing, unreadable or failed monitor installation returns a nonzero result with a diagnostic on stderr. Run the shim directly during monitor setup.
 
+The shim defers a lone consumer receipt fault while the latest production run and its local receipts show that every failed part has a first replacement in flight after a blocked HTTP error with no case results. The grace expires 30 minutes after the earliest replacement started or at the original pending deadline, whichever comes first. During that grace the shim leaves the alert marker available for a later poll.
+
 ```powershell
 & $stagePython -I -S -B $monitor
 ```

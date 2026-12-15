@@ -188309,6 +188309,68 @@
         "postcode": "DE11 0HT",
         "pub_name": "Newhall Social Club"
       },
+      "maps_point_approvals": [
+        {
+          "checked_at": "2026-12-15",
+          "comment_id": 7715602559,
+          "google_address": "97 High St, Newhall, Swadlincote DE11 0HT, United Kingdom",
+          "google_link": {
+            "maps_url": "https://www.google.com/maps?cid=11382366438743407460"
+          },
+          "google_place_id": "",
+          "google_point": {
+            "lat": 52.7839139,
+            "lng": -1.5707151
+          },
+          "google_postcode": "DE11 0HT",
+          "google_title": "Newhall Social Club",
+          "previous_directions": {
+            "checked_at": "2026-12-03",
+            "postcode": "DE11 0HT",
+            "street": "97 High Street"
+          },
+          "previous_google_listing": {
+            "maps_url": "https://www.google.com/maps?cid=11382366438743407460",
+            "place_name": "Newhall",
+            "postcode": "DE11 0HT",
+            "pub_name": "Newhall Social Club"
+          },
+          "previous_pin": {
+            "additional_checks": {
+              "fsa": {
+                "difference_metres": 69.6,
+                "lat": 52.7838748,
+                "lng": -1.5707261,
+                "status": "coordinate_disagreement",
+                "url": "https://ratings.food.gov.uk/business/241264"
+              }
+            },
+            "evidence": [
+              {
+                "checked_at": "2026-12-03",
+                "match": "primary_named_venue_full_postcode_and_address",
+                "reference_address": "97 High Street",
+                "reference_coordinate": {
+                  "lat": 52.7844,
+                  "lng": -1.57129
+                },
+                "reference_locality": "Newhall",
+                "reference_name": "Newhall Social Club, Newhall",
+                "reference_postcode": "DE11 0HT",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/124096"
+              }
+            ],
+            "lat": 52.7844,
+            "lng": -1.57129,
+            "source": "camra-primary"
+          },
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/93#issuecomment-7715602559",
+          "reviewed_by": "bristolbagpiper",
+          "source_url": "https://www.google.com/maps?cid=11382366438743407460",
+          "venue_key": "newhall social club|newhall|de11 0ht"
+        }
+      ],
       "verification_attempt": {
         "checked_at": "2026-12-03",
         "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
@@ -188335,34 +188397,28 @@
         "status": "confirmed"
       },
       "verified_pin": {
-        "additional_checks": {
-          "fsa": {
-            "difference_metres": 69.6,
-            "lat": 52.7838748,
-            "lng": -1.5707261,
-            "status": "coordinate_disagreement",
-            "url": "https://ratings.food.gov.uk/business/241264"
-          }
-        },
         "evidence": [
           {
-            "checked_at": "2026-12-03",
-            "match": "primary_named_venue_full_postcode_and_address",
-            "reference_address": "97 High Street",
+            "checked_at": "2026-12-15",
+            "match": "owner_approved_current_named_panel_and_exact_google_marker",
+            "provider_premises_id": "11382366438743407460",
+            "reference_address": "97 High St, Newhall, Swadlincote DE11 0HT, United Kingdom",
             "reference_coordinate": {
-              "lat": 52.7844,
-              "lng": -1.57129
+              "lat": 52.7839139,
+              "lng": -1.5707151
             },
-            "reference_locality": "Newhall",
-            "reference_name": "Newhall Social Club, Newhall",
+            "reference_name": "Newhall Social Club",
             "reference_postcode": "DE11 0HT",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/124096"
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/93#issuecomment-7715602559",
+            "reviewed_by": "bristolbagpiper",
+            "source": "google-maps-named-place",
+            "source_url": "https://www.google.com/maps?cid=11382366438743407460",
+            "url": "https://www.google.com/maps?cid=11382366438743407460"
           }
         ],
-        "lat": 52.7844,
-        "lng": -1.57129,
-        "source": "camra-primary"
+        "lat": 52.7839139,
+        "lng": -1.5707151,
+        "source": "owner-reviewed-google-maps"
       }
     },
     "v-b187aca6-7be9-5213-9915-8bf4a685cd0e": {

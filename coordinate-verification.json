@@ -2,7 +2,7 @@
   "counts": {
     "verified_venue": 1120
   },
-  "generated_at": "2026-12-14",
+  "generated_at": "2026-12-15",
   "policy": {
     "max_evidence_age_days": 400,
     "venue_pin": "Building, site and reference positions have separate precision labels. Missing positions use the listed postcode."
@@ -48205,26 +48205,29 @@
       "venue_id": "v-6ae627b5-b066-5e24-9051-0a7d621d382c"
     },
     "newhall social club|newhall|de11 0ht": {
-      "coordinate_source": "camra-primary",
+      "coordinate_source": "owner-reviewed-google-maps",
       "display_precision": "venue",
       "evidence": [
         {
-          "checked_at": "2026-12-03",
-          "match": "primary_named_venue_full_postcode_and_address",
-          "reference_address": "97 High Street",
+          "checked_at": "2026-12-15",
+          "match": "owner_approved_current_named_panel_and_exact_google_marker",
+          "provider_premises_id": "11382366438743407460",
+          "reference_address": "97 High St, Newhall, Swadlincote DE11 0HT, United Kingdom",
           "reference_coordinate": {
-            "lat": 52.7844,
-            "lng": -1.57129
+            "lat": 52.7839139,
+            "lng": -1.5707151
           },
-          "reference_locality": "Newhall",
-          "reference_name": "Newhall Social Club, Newhall",
+          "reference_name": "Newhall Social Club",
           "reference_postcode": "DE11 0HT",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/124096"
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/93#issuecomment-7715602559",
+          "reviewed_by": "bristolbagpiper",
+          "source": "google-maps-named-place",
+          "source_url": "https://www.google.com/maps?cid=11382366438743407460",
+          "url": "https://www.google.com/maps?cid=11382366438743407460"
         }
       ],
-      "lat": 52.7844,
-      "lng": -1.57129,
+      "lat": 52.7839139,
+      "lng": -1.5707151,
       "place_name": "Newhall",
       "postcode": "DE11 0HT",
       "premises_precision": "reference",

@@ -8,10 +8,12 @@ import json
 import os
 from pathlib import Path
 from time import monotonic
+from zoneinfo import ZoneInfo
 
 from bass_maps_cases import HEX, REPO, SHA, VENUE, matches
 from bass_pin_review import DELIVERY_RETRY, RETRYABLE, VISITOR_HOLD, PinCases, compare, duplicate_leads, proposal_for
 from hermes_google_audit import validate_inputs
+from pin_review_clock import WORKFLOW_PATH, app_actor, daily_slot
 from promote_checked_commit import git
 from venue_inbox import InboxGitHub
 from venue_owner_evidence import Evidence
@@ -20,7 +22,7 @@ from venue_owner_workflow import workflow_at
 from venue_review_cases import owner_user
 
 
-REVIEW = '.github/workflows/bass-pin-review.yml'
+REVIEW = WORKFLOW_PATH
 IMPORT = '.github/workflows/update-csv-from-pdf.yml'
 MAIN = 'refs/heads/main'
 DRY_MODES = {'dry-run', 'repeat'}
@@ -32,7 +34,7 @@ WORKERS = 3
 MAX_TRIES = 3
 
 
-def request(env, event):
+def request(env, event, *, now=None):
     repository = event.get('repository') or {}
     if (env.get('GITHUB_ACTIONS') != 'true' or env.get('GITHUB_REPOSITORY') != REPO
             or env.get('GITHUB_REF') != MAIN or repository.get('full_name') != REPO
@@ -48,18 +50,25 @@ def request(env, event):
         if enabled and trigger in ('schedule', 'push', 'workflow_dispatch') and matches(pdf, HEX) and matches(release, HEX):
             return 'import', '', pdf, release
     elif workflow == f'{REPO}/{REVIEW}@{MAIN}' and not (pdf or release):
-        if enabled and trigger == 'schedule':
-            return 'daily', '', '', ''
         if (trigger == 'workflow_dispatch' and event.get('ref') in ('main', MAIN)
-                and env.get('GITHUB_ACTOR_ID') == str(OWNER_ID)
-                and env.get('GITHUB_RUN_ATTEMPT') == '1'
-                and owner_user(event.get('sender') or {}, REPO.split('/')[0], OWNER_ID)):
+                and env.get('GITHUB_RUN_ATTEMPT') == '1'):
             inputs = event.get('inputs') or {}
+            if not isinstance(inputs, dict):
+                raise ValueError('invalid_pin_review_inputs')
             mode, venue = inputs.get('mode'), inputs.get('venue', '')
-            if set(inputs) <= {'mode', 'venue'} and (
-                    mode == 'pilot' and matches(venue, VENUE)
-                    or mode == 'retrospective' and venue == ''
-                    or mode in DRY_MODES and (venue == '' or matches(venue, VENUE))):
+            sender = event.get('sender') or {}
+            if (mode == 'daily' and enabled and venue == '' and set(inputs) <= {'mode', 'venue', 'daily_slot'}
+                    and app_actor(sender) and env.get('GITHUB_ACTOR_ID') == str(sender['id'])
+                    and env.get('GITHUB_ACTOR') == sender['login']):
+                slot = daily_slot((now or datetime.now(timezone.utc)).astimezone(ZoneInfo('Europe/London')))
+                if slot and inputs.get('daily_slot') == slot:
+                    return 'daily', '', '', ''
+            if (set(inputs) <= {'mode', 'venue', 'daily_slot'} and inputs.get('daily_slot', '') == ''
+                    and env.get('GITHUB_ACTOR_ID') == str(OWNER_ID)
+                    and owner_user(sender, REPO.split('/')[0], OWNER_ID)
+                    and (mode == 'pilot' and matches(venue, VENUE)
+                         or mode == 'retrospective' and venue == ''
+                         or mode in DRY_MODES and (venue == '' or matches(venue, VENUE)))):
                 return mode, venue, '', ''
     raise ValueError('untrusted_or_invalid_pin_review_selection')
 
@@ -308,7 +317,8 @@ def summarize(path, identity, pdf, mode, results, pairs):
 
 def main(env=os.environ):
     event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_bytes())
-    mode, venue, expected_pdf, expected_release = request(env, event)
+    started = datetime.now(timezone.utc)
+    mode, venue, expected_pdf, expected_release = request(env, event, now=started)
     api = InboxGitHub(env['GH_TOKEN'])
     head = git('rev-parse', 'HEAD')
     workflow = workflow_at(api, head)
@@ -320,7 +330,7 @@ def main(env=os.environ):
     if expected_release and sha256((workflow.root / 'directory-release.json').read_bytes()).hexdigest() != expected_release:
         raise ValueError('import_release_no_longer_current')
     identity = dict(source_commit=head, release_id=workflow.bundle['release_id'])
-    day = datetime.now(timezone.utc).date()
+    day = started.date() if mode == 'daily' else datetime.now(timezone.utc).date()
     progress_path = Path(env['PIN_PROGRESS'])
     venues = workflow.bundle['locations']
     use_progress = mode in {'daily', 'import', 'retrospective', 'pilot'}

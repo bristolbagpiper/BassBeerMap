@@ -15,6 +15,7 @@ from urllib.parse import quote
 from bass_maps_case_intake import MARKER as MAPS_MARKER, case_identity, issue_comment, issue_number
 from bass_maps_cases import APP_ACTOR, MAX_RECHECKS
 from bass_maps_followthrough import journal_states
+from pin_review_clock import WORKFLOW_PATH, daily_run
 from venue_owner_intent import (OWNER_ID, REPOSITORY, TRADING, bot, digest, identity,
                                latest_owner, original, receipt_key, receipts)
 from venue_owner_transport import BassGitHub
@@ -28,7 +29,7 @@ WORKFLOWS = {
     '.github/workflows/trading-notice-review.yml': {'issue_comment', 'schedule', 'workflow_dispatch'},
     '.github/workflows/approve-location.yml': {'issue_comment'},
     '.github/workflows/update-csv-from-pdf.yml': {'push', 'schedule', 'workflow_dispatch'},
-    '.github/workflows/bass-pin-review.yml': {'schedule', 'workflow_dispatch'},
+    WORKFLOW_PATH: {'workflow_dispatch'},
 }
 BRANCH = 'refs/heads/main'
 ISSUE_FIELDS = ('id', 'number', 'html_url', 'user', 'state', 'state_reason', 'closed_at',
@@ -400,9 +401,10 @@ def workflow_mode(env, event):
                 and run.get('conclusion') in ('success', 'failure', 'timed_out')
                 and (run.get('head_repository') or {}).get('id') == repository['id']
                 and (source != 'issue_comment' or actor == OWNER_ID)
-                and (path != '.github/workflows/bass-pin-review.yml' or
-                     (source == 'schedule' or source == 'workflow_dispatch' and actor == OWNER_ID and run.get('display_title') in (
-                         'Maps pin review · pilot', 'Maps pin review · retrospective')))
+                and (path != WORKFLOW_PATH or
+                     (actor == OWNER_ID and run.get('display_title') in (
+                         'Maps pin review · pilot', 'Maps pin review · retrospective')) or
+                     (run.get('status') == 'completed' and run.get('conclusion') == 'success' and daily_run(run)))
                 and (path != '.github/workflows/bass-maps-audit-cases.yml' or actor == APP_ACTOR)):
             return 'apply', None, ''
     raise InboxError('Untrusted inbox workflow trigger')

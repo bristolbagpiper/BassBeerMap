@@ -307,10 +307,19 @@ class TestVenueInbox(unittest.TestCase):
         for mode in ('pilot', 'retrospective'):
             title = f'Maps pin review · {mode}'
             self.assertEqual(decision(dict(dry, name=title, display_title=title)), ('apply', None, ''))
-        daily = dict(dry, name='Maps pin review · daily', display_title='Maps pin review · daily', event='schedule')
+        bot = {'id': inbox.APP_ACTOR, 'login': 'bassbeermap-owner-replies[bot]', 'type': 'Bot'}
+        daily = dict(dry, name='Maps pin review', display_title='Maps pin review · daily 2026-12-15',
+                     workflow_id=453941745, run_attempt=1, status='completed', actor=bot, triggering_actor=bot)
         self.assertEqual(decision(daily), ('apply', None, ''))
-        self.assertEqual(decision(dict(daily, path='.github/workflows/update-csv-from-pdf.yml',
+        self.assertEqual(decision(dict(daily, event='schedule', path='.github/workflows/update-csv-from-pdf.yml',
                                        name='Update CSV From PDF')), ('apply', None, ''))
+        self.assertEqual(decision(dict(daily, path=pin_path + '@refs/heads/main')), ('apply', None, ''))
+        for bad in (dict(event='schedule'), dict(workflow_id=11), dict(run_attempt=2), dict(status='queued'),
+                    dict(conclusion='skipped'), dict(conclusion='failure'), dict(conclusion='timed_out'),
+                    dict(actor=dry['actor']), dict(triggering_actor=dry['actor']),
+                    dict(display_title='Maps pin review · daily 2026-02-30')):
+            with self.subTest(bad=bad), self.assertRaises(inbox.InboxError):
+                decision(dict(daily, **bad))
         pilot = dict(dry, name='Maps pin review · pilot', display_title='Maps pin review · pilot')
         for run in (dry, dict(dry, name='Maps pin review · repeat', display_title='Maps pin review · repeat'),
                     dict(dry, name=pilot['name']), dict(pilot, actor={'id': 14}), dict(pilot, head_branch='try'),
@@ -327,11 +336,15 @@ class TestVenueInbox(unittest.TestCase):
         other_paths = inbox.WORKFLOWS.keys() - {pin_path}
         self.assertEqual(path_lists, [other_paths | {path + '@' + inbox.BRANCH for path in other_paths},
                                       {pin_path, pin_path + '@' + inbox.BRANCH}])
-        self.assertIn("github.event.workflow_run.event == 'schedule' || "
-                      "(github.event.workflow_run.event == 'workflow_dispatch' && "
+        self.assertIn("(github.event.workflow_run.event == 'workflow_dispatch' && "
                       "github.event.workflow_run.actor.id == 85064083 && "
                       'contains(fromJSON(\'["Maps pin review · pilot","Maps pin review · retrospective"]\'), '
                       'github.event.workflow_run.display_title)', gate)
+        for required in ("github.event.workflow_run.workflow_id == 453941745",
+                         "github.event.workflow_run.run_attempt == 1",
+                         "github.event.workflow_run.conclusion == 'success'",
+                         'github.event.workflow_run.triggering_actor.id == 366681427'):
+            self.assertIn(required, gate)
         self.assertNotIn("github.event.workflow_run.name != 'Maps pin review'", gate)
         self.assertEqual(gate.count('('), gate.count(')'))
 

@@ -17,7 +17,7 @@ $exe = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
 $python = 'C:\User\Browser Runtime\Scripts\python.exe'
 $runArguments = '-File "C:\Local\Maps\windows_maps_task.ps1" -Operation Run'
 $expectedSid = 'S-1-5-21-1-2-3-1000'
-$config = @{browser = @{python = $python}}
+$config = @{browser = @{python = $python}; app = @{python = $python}}
 $commandLine = '"' + $exe + '" ' + $runArguments
 $native = [Guid]::NewGuid()
 $epoch = [datetime]'2026-12-12T07:40:00Z'

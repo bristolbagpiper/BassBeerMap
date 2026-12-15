@@ -1,18 +1,19 @@
 name: Maps pin review
-run-name: Maps pin review · ${{ inputs.mode || 'daily' }}
+run-name: Maps pin review · ${{ inputs.mode == 'daily' && format('daily {0}', inputs.daily_slot) || inputs.mode || 'daily' }}
 
 on:
-  schedule:
-    - cron: '31 8 * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: Review one venue, the PDF highlights, or inspect without writes
+        description: Review one venue, the PDF highlights, inspect without writes, or dispatch the App-only daily slot
         type: choice
-        options: [dry-run, pilot, retrospective, repeat]
+        options: [dry-run, pilot, retrospective, repeat, daily]
         default: dry-run
       venue:
         description: Current permanent venue ID for a pilot or optional read-only selection
+        type: string
+      daily_slot:
+        description: London date for the App-only daily review (YYYY-MM-DD)
         type: string
   workflow_call:
     inputs:
@@ -50,6 +51,7 @@ jobs:
       github.repository == 'bristolbagpiper/BassBeerMap' && github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' && github.actor_id == '85064083' &&
       github.event.sender.id == 85064083 && github.run_attempt == '1' &&
+      !inputs.daily_slot &&
       (inputs.mode == 'dry-run' || inputs.mode == 'repeat')
     permissions:
       contents: read
@@ -78,10 +80,19 @@ jobs:
   review:
     if: >-
       github.repository == 'bristolbagpiper/BassBeerMap' && github.ref == 'refs/heads/main' &&
-      ((vars.BASS_PIN_REVIEW_ENABLED == '1' && (inputs.import_pdf || github.event_name == 'schedule')) ||
+      ((vars.BASS_PIN_REVIEW_ENABLED == '1' && inputs.import_pdf && inputs.import_release &&
+        github.workflow_ref == 'bristolbagpiper/BassBeerMap/.github/workflows/update-csv-from-pdf.yml@refs/heads/main') ||
+       (vars.BASS_PIN_REVIEW_ENABLED == '1' && github.event_name == 'workflow_dispatch' &&
+        github.workflow_ref == 'bristolbagpiper/BassBeerMap/.github/workflows/bass-pin-review.yml@refs/heads/main' &&
+        github.event.repository.default_branch == 'main' &&
+        (github.event.ref == 'main' || github.event.ref == 'refs/heads/main') && github.run_attempt == '1' &&
+        github.actor_id == '366681427' && github.actor == 'bassbeermap-owner-replies[bot]' &&
+        github.event.sender.id == 366681427 && github.event.sender.login == 'bassbeermap-owner-replies[bot]' &&
+        github.event.sender.type == 'Bot' && inputs.mode == 'daily' && inputs.daily_slot && !inputs.venue &&
+        !inputs.import_pdf && !inputs.import_release) ||
        (github.event_name == 'workflow_dispatch' && github.actor_id == '85064083' &&
         github.event.sender.id == 85064083 && github.run_attempt == '1' &&
-        (inputs.mode == 'pilot' || inputs.mode == 'retrospective')))
+        !inputs.daily_slot && (inputs.mode == 'pilot' || inputs.mode == 'retrospective')))
     permissions:
       contents: read
       issues: write
@@ -129,3 +140,17 @@ jobs:
         with:
           path: ${{ runner.temp }}/bass-pin-coverage.json
           key: bass-pin-coverage-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+  daily-result:
+    # An all-skipped workflow can report success. Make a skipped App daily review fail.
+    if: >-
+      always() && github.event_name == 'workflow_dispatch' && github.actor_id == '366681427' &&
+      inputs.mode == 'daily' && needs.review.result == 'skipped'
+    needs: review
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: |
+          echo 'Daily pin review did not run. Check the enable switch and dispatch provenance.'
+          exit 1

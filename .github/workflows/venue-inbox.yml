@@ -67,7 +67,16 @@ jobs:
                             ".github/workflows/update-csv-from-pdf.yml@refs/heads/main"]'), github.event.workflow_run.path) ||
          (contains(fromJSON('[".github/workflows/bass-pin-review.yml",
                              ".github/workflows/bass-pin-review.yml@refs/heads/main"]'), github.event.workflow_run.path) &&
-          (github.event.workflow_run.event == 'schedule' ||
+          ((github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.workflow_id == 453941745 &&
+            github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.status == 'completed' &&
+            github.event.workflow_run.conclusion == 'success' &&
+            github.event.workflow_run.actor.id == 366681427 &&
+            github.event.workflow_run.actor.login == 'bassbeermap-owner-replies[bot]' &&
+            github.event.workflow_run.actor.type == 'Bot' &&
+            github.event.workflow_run.triggering_actor.id == 366681427 &&
+            github.event.workflow_run.triggering_actor.login == 'bassbeermap-owner-replies[bot]' &&
+            github.event.workflow_run.triggering_actor.type == 'Bot' &&
+            startsWith(github.event.workflow_run.display_title, 'Maps pin review · daily ')) ||
            (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.actor.id == 85064083 &&
             contains(fromJSON('["Maps pin review · pilot","Maps pin review · retrospective"]'), github.event.workflow_run.display_title)))))))
     permissions:

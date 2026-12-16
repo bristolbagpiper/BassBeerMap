@@ -4,7 +4,7 @@ import argparse
 import ast
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -151,6 +151,19 @@ def stage(args):
     print(json.dumps(dict(state='staged', revision=revision, seal=seal)))
 
 
+class ReadbackUnavailable(ValueError):
+    def __init__(self, reason, delay):
+        super().__init__(reason)
+        self.delay = delay
+
+
+class DailyRunMismatch(ValueError):
+    def __init__(self, fields, *, provisional):
+        super().__init__('daily_run_readback_mismatch')
+        self.fields = sorted(fields)
+        self.provisional = provisional
+
+
 class Actions:
     """Fixed repository, API version and endpoints. Only dispatch can send a body."""
 
@@ -164,7 +177,7 @@ class Actions:
         self.token = token
         self.opener = opener or open_exact
 
-    def _request(self, path, payload=None):
+    def _request(self, path, payload=None, *, timeout=15, readback=False):
         from venue_owner_intent import load_strict
 
         need(payload is None or (self.token and path == self.workflow + '/dispatches'), 'app_dispatch_required')
@@ -178,12 +191,20 @@ class Actions:
             body = json.dumps(payload).encode('ascii')
         url = self.base + path
         try:
-            with self.opener(Request(url, data=body, headers=headers), timeout=15) as response:
+            with self.opener(Request(url, data=body, headers=headers), timeout=timeout) as response:
                 raw = response.read(MAX_RESPONSE + 1)
                 need(response.status == 200 and response.geturl() == url and len(raw) <= MAX_RESPONSE,
                      'unexpected_actions_response')
-        except HTTPError as error:
-            raise ValueError(f'github_http_{error.code}') from None
+        except (OSError, IncompleteRead) as error:
+            reason = f'github_http_{error.code}' if isinstance(error, HTTPError) else 'github_read_interrupted'
+            if readback and payload is None:
+                from pin_review_reads import retry_delay
+
+                if (delay := retry_delay(error, allow_not_found=True)) is not None:
+                    raise ReadbackUnavailable(reason, delay) from None
+            if isinstance(error, HTTPError):
+                raise ValueError(reason) from None
+            raise
         result = load_strict(raw)
         need(isinstance(result, dict), 'invalid_actions_response')
         return result
@@ -222,18 +243,56 @@ class Actions:
              and result.get('html_url') == self.repo_url + path, 'unknown_dispatch_result')
         return run_id
 
-    def run(self, run_id, slot):
-        from pin_review_clock import REPO, daily_run
+    def run(self, run_id, slot, *, timeout=15):
+        from pin_review_clock import APP_ACTOR, APP_LOGIN, REPO, WORKFLOW_ID, WORKFLOW_PATH, title_day
 
         need(type(run_id) is int and run_id > 0, 'invalid_run_id')
-        run = self._request(f'/actions/runs/{run_id}')
-        need(run.get('id') == run_id and daily_run(run, slot)
-             and (run.get('repository') or {}).get('full_name') == REPO
-             and (run.get('head_repository') or {}).get('full_name') == REPO, 'daily_run_readback_mismatch')
+        run = self._request(f'/actions/runs/{run_id}', timeout=timeout, readback=True)
+        pending, wrong = [], []
+
+        def check(field, value, *expected):
+            if value is None:
+                pending.append(field)
+            elif type(value) is not type(expected[0]) or value not in expected:
+                wrong.append(field)
+
+        for field, expected in dict(id=run_id, workflow_id=WORKFLOW_ID, head_branch='main',
+                                    event='workflow_dispatch', run_attempt=1).items():
+            check(field, run.get(field), expected)
+        check('path', run.get('path'), WORKFLOW_PATH, WORKFLOW_PATH + '@refs/heads/main')
+        if run.get('status') is None:
+            pending.append('status')
+        elif not isinstance(run['status'], str) or not run['status']:
+            wrong.append('status')
+        actor = dict(id=APP_ACTOR, login=APP_LOGIN, type='Bot')
+        repo = dict(full_name=REPO)
+        for field, expected in dict(actor=actor, triggering_actor=actor, repository=repo, head_repository=repo).items():
+            value = run.get(field)
+            if value is None:
+                pending.append(field)
+            elif not isinstance(value, dict):
+                wrong.append(field)
+            else:
+                for key, item in expected.items():
+                    check(f'{field}.{key}', value.get(key), item)
+
+        title = run.get('display_title')
+        # A placeholder can acquire the daily title later. A different daily slot or
+        # an explicit non-daily mode already identifies different work.
+        day = title_day(title)
+        if day is not None:
+            check('display_title', day, slot)
+        elif title is None or (isinstance(title, str) and title.rsplit(' · ', 1)[-1] not in
+                               {'dry-run', 'pilot', 'retrospective', 'repeat'}):
+            pending.append('display_title')
+        else:
+            wrong.append('display_title')
+        if wrong or pending:
+            raise DailyRunMismatch(wrong + pending, provisional=not wrong)
         return run
 
-    def review_job(self, run_id):
-        result = self._request(f'/actions/runs/{run_id}/attempts/1/jobs?per_page=100')
+    def review_job(self, run_id, *, timeout=15):
+        result = self._request(f'/actions/runs/{run_id}/attempts/1/jobs?per_page=100', timeout=timeout, readback=True)
         jobs = result['jobs']
         reviews = [job for job in jobs if job.get('name') == 'review']
         need(result['total_count'] == len(jobs) and len(reviews) == 1, 'missing_daily_review_job')
@@ -282,24 +341,43 @@ def legacy_runs(api, today):
     return [run for run in runs if touches_today(run)]
 
 
-def observe(api, result, *, timeout, wait=sleep):
-    deadline = monotonic() + timeout
+def observe(api, result, *, timeout, wait=sleep, clock=monotonic):
+    deadline = clock() + timeout
+    run_id = result['actions_run_id']
+    retries = 0
+
+    def read(fetch, *args):
+        nonlocal retries
+        while True:
+            remaining = deadline - clock()
+            need(timeout == 0 or remaining > 0, 'daily_actions_observation_timeout')
+            try:
+                return fetch(*args, timeout=15 if timeout == 0 else min(15, remaining))
+            except (ReadbackUnavailable, DailyRunMismatch) as error:
+                if isinstance(error, DailyRunMismatch):
+                    result['mismatch_fields'] = error.fields
+                    if not error.provisional:
+                        raise
+                delay = max(2 ** retries, getattr(error, 'delay', 0))
+                if retries == 3 or timeout == 0 or clock() + delay >= deadline:
+                    raise
+                retries += 1
+                wait(delay)
+
     while True:
-        run_id = result['actions_run_id']
-        try:
-            run = api.run(run_id, result['slot'])
-        except ValueError as error:
-            if str(error) != 'github_http_404' or monotonic() >= deadline:
-                raise
-            wait(20)  # The exact accepted ID may take time to become queryable.
-            continue
+        run = read(api.run, run_id, result['slot'])
+        result.pop('mismatch_fields', None)
         result.update(state='awaiting_actions', actions_status=run['status'], conclusion=run.get('conclusion'))
         if run['status'] == 'completed':
             need(run.get('conclusion') == 'success', 'daily_actions_run_failed')
-            result.update(state='review_verified', review_job_id=api.review_job(run_id))
+            job_id = read(api.review_job, run_id)
+            need(timeout == 0 or clock() < deadline, 'daily_actions_observation_timeout')
+            result.update(state='review_verified', review_job_id=job_id)
             return
-        need(monotonic() < deadline, 'daily_actions_still_pending')
-        wait(20)
+        remaining = deadline - clock()
+        need(remaining > 0, 'daily_actions_still_pending')
+        wait(min(20, remaining))
+        need(clock() < deadline, 'daily_actions_still_pending')
 
 
 def execute(config, ledger, result, *, now=local_now, make_app=auth, actions=Actions, timeout=38 * 60):

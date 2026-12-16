@@ -2,28 +2,31 @@
 
 from contextlib import redirect_stdout
 from datetime import date, timedelta
-from io import StringIO
+from http.client import IncompleteRead
+from io import BytesIO, StringIO
 from pathlib import Path
 import json
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 
 from bass_maps_assessment import visitor_approval
 from bass_maps_cases import payloads, project
 from bass_maps_followthrough import journal_comment, journal_states, read_journal, receipt_followup
 from bass_maps_owner import context, publisher_batch, review, update
 from bass_pin_review import PinCases, compare, duplicate_leads
-from bass_pin_review_run import (IMPORT, MAIN, REVIEW, checkpoint, empty_progress, load_progress, main, request, run,
-                                 select, summarize)
+from bass_pin_review_run import (IMPORT, MAIN, REVIEW, DailyPinGitHub, checkpoint, empty_progress, load_progress,
+                                 main, request, run, select, summarize)
 from directory_release import distance_metres, read_json, read_rows, validate_release, write_release
 from tests.test_bass_maps_cases import BOT, OWNER, ROOT, build_projection, public_at, run as legacy_intake
 from tests.test_bass_maps_owner import OwnerApi
-from venue_inbox import make_plan, rehearse
+from venue_inbox import InboxGitHub, make_plan, rehearse
 from venue_inbox_maps import present
 from venue_owner_candidate import EXTRAS, RELEASE_FILES
 from venue_owner_evidence import Evidence
-from venue_owner_intent import receipt_key, receipts
+from venue_owner_intent import REPOSITORY, receipt_key, receipts
 from venue_owner_maps import MapsHold, NamedPlace
 from venue_owner_workflow import Workflow
 
@@ -33,6 +36,156 @@ NEWHALL_BEFORE = {'lat': 52.7844, 'lng': -1.57129}
 PANEL = NamedPlace('11382366438743407460', 'Newhall Social Club',
                    '97 High St, Newhall, Swadlincote DE11 0HT', 52.7839139, -1.5707151)
 DAY = date(2026, 12, 14)
+
+
+class DailyPinReadTests(unittest.TestCase):
+    head = 'a' * 40
+    ref = dict(object=dict(sha=head))
+    issues = '/issues?state=all&per_page=100&page='
+    comments = '/issues/comments?per_page=100&page=1'
+    head_path = '/git/ref/heads/main'
+
+    @staticmethod
+    def issue(number):
+        return dict(number=number, id=1000 + number, user=BOT, body='Fictional case', labels=[],
+                    comments=0, state='closed' if number % 2 else 'open',
+                    html_url=f'https://github.com/{REPOSITORY}/issues/{number}')
+
+    @staticmethod
+    def http(status, headers=None):
+        return HTTPError('https://example.invalid/fictional', status, 'fictional response', headers, None)
+
+    def opener(self, routes):
+        requests = []
+        prefix = f'/repos/{REPOSITORY}'
+
+        def open_request(request, timeout):
+            url = urlsplit(request.full_url)
+            self.assertEqual((url.netloc, timeout), ('api.github.com', 25))
+            self.assertEqual(request.get_header('X-github-api-version'), '2026-03-10')
+            route = url.path.removeprefix(prefix) + ('?' + url.query if url.query else '')
+            requests.append((request.get_method(), route))
+            method, path, item = next(routes)
+            self.assertEqual(requests[-1], (method, path))
+            if isinstance(item, Exception):
+                raise item
+            return item if isinstance(item, BytesIO) else BytesIO(json.dumps(item).encode())
+
+        return open_request, requests
+
+    def test_main_retries_the_failed_census_page_only(self):
+        for issues, last in ((80, 1), (101, 2), (None, 1)):
+            with self.subTest(issues=issues), TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'latest-bass-directory.pdf').write_bytes(b'fictional PDF')
+                (root / 'event').write_text('{}', encoding='utf-8')
+                env = dict(GITHUB_EVENT_PATH=str(root / 'event'), GH_TOKEN='', PIN_PROGRESS=str(root / 'progress'),
+                           GITHUB_STEP_SUMMARY=str(root / 'summary'), GITHUB_OUTPUT=str(root / 'output'))
+                work = Workflow.__new__(Workflow)
+                work.head, work.root = self.head, root
+                work.bundle = dict(release_id='fictional', locations={}, rows=[], trading_notices={})
+                work.registry = dict(venues={})
+                work.public = Mock(return_value=True)
+                routes = [('GET', self.head_path, self.ref)] * 2
+                if last == 2:
+                    routes.append(('GET', self.issues + '1', [self.issue(n) for n in range(1, 101)]))
+                target = self.issues + str(last)
+                routes.append(('GET', target, self.http(503)))
+                if issues is None:
+                    routes.extend([('GET', target, self.http(503))] * 2)
+                else:
+                    first = 1 if last == 1 else 101
+                    routes.extend([('GET', target, [self.issue(n) for n in range(first, issues + 1)]),
+                                   ('GET', self.comments, []), ('GET', self.head_path, self.ref),
+                                   ('GET', self.head_path, self.ref)])
+                opener, calls = self.opener(iter(routes))
+                init = InboxGitHub.__init__
+
+                def workflow_at(api, head):
+                    self.assertEqual(head, work.head)
+                    work.api = api
+                    return work
+
+                with (patch.object(InboxGitHub, '__init__', autospec=True,
+                                   side_effect=lambda api, token: init(api, token, opener=opener)),
+                      patch.multiple('bass_pin_review_run', request=Mock(return_value=('daily', '', '', '')),
+                                     git=Mock(return_value=self.head), validate_inputs=Mock(),
+                                     workflow_at=Mock(side_effect=workflow_at)),
+                      patch('bass_pin_review_run.sleep') as wait,
+                      patch('bass_pin_review_run.scan', return_value={}) as scan,
+                      patch('bass_pin_review_run.run', wraps=run) as review, redirect_stdout(StringIO())):
+                    if issues is None:
+                        with self.assertRaisesRegex(OSError, 'pin_github_read_retries_exhausted_http_503'):
+                            main(env)
+                        scan.assert_not_called()
+                        self.assertFalse((root / 'summary').exists())
+                    else:
+                        self.assertEqual(main(env), 0)
+                        scan.assert_called_once()
+                        census = review.call_args.kwargs['cases'].issues
+                        self.assertEqual(census, {number: self.issue(number) for number in range(1, issues + 1)})
+                    self.assertEqual([call.args[0] for call in wait.call_args_list], [1, 2] if issues is None else [1])
+                self.assertEqual(calls, [(method, route) for method, route, _ in routes])
+                self.assertFalse((root / 'progress').exists() or (root / 'output').exists())
+
+    def test_transient_head_and_thread_reads_do_not_repeat_a_comment(self):
+        issue = self.issue(1)
+        comment = dict(id=567, user=BOT, body='Fictional checkpoint',
+                       issue_url=f'https://api.github.com/repos/{REPOSITORY}/issues/1',
+                       html_url=f'{issue["html_url"]}#issuecomment-567')
+        interrupted = BytesIO()
+        interrupted.read = Mock(side_effect=IncompleteRead(b'partial'))
+        thread = '/issues/1/comments?per_page=100&page=1'
+        routes = [('GET', self.head_path, self.ref), ('GET', self.issues + '1', [issue]),
+                  ('GET', self.comments, []), ('GET', self.head_path, URLError(ConnectionResetError())),
+                  ('GET', self.head_path, self.ref), ('POST', '/issues/1/comments', comment),
+                  ('GET', thread, interrupted), ('GET', thread, [comment]),
+                  ('GET', '/issues/1', dict(issue, comments=1))]
+        opener, calls = self.opener(iter(routes))
+        api = DailyPinGitHub(opener=opener)
+        workflow = Mock(api=api, head=self.head, bundle=dict(release_id='fictional', rows=[]), registry={})
+        cases = PinCases(workflow, dict(source_commit=self.head, release_id='fictional'), write=True, allow_mail=False)
+        with patch('bass_pin_review_run.sleep') as wait:
+            cases.comment(1, comment['body'])
+            self.assertEqual(api.thread(1), (dict(issue, comments=1), [comment]))
+        self.assertEqual([call.args for call in wait.call_args_list], [(1,), (1,)])
+        self.assertEqual(calls, [(method, route) for method, route, _ in routes])
+
+    def test_no_retry_on_permanent_invalid_or_write_responses(self):
+        for item in (self.http(302), self.http(401), self.http(403), self.http(404), self.http(429),
+                     self.http(501), self.http(503, {'Retry-After': '60'}),
+                     self.http(503, {'Retry-After': 'Wed, 01 Jan 2020 12:00:00 GMT'}),
+                     URLError('permanent'), BytesIO(b'{bad json'), {}, [None]):
+            with self.subTest(item=type(item)), patch('bass_pin_review_run.sleep') as wait:
+                opener, calls = self.opener(iter([('GET', self.issues + '1', item)]))
+                with self.assertRaises((OSError, ValueError)):
+                    list(DailyPinGitHub(opener=opener).pages(query='state=all&'))
+                wait.assert_not_called()
+                self.assertEqual(len(calls), 1)
+        for method in ('POST', 'PATCH', 'PUT', 'DELETE'):
+            with self.subTest(method=method), patch('bass_pin_review_run.sleep') as wait:
+                opener, calls = self.opener(iter([(method, '/issues/1', TimeoutError())]))
+                with self.assertRaises(TimeoutError):
+                    DailyPinGitHub(opener=opener).request(method, '/1', {})
+                self.assertEqual(len(calls), 1)
+                wait.assert_not_called()
+        opener, calls = self.opener(iter([('POST', '/graphql', self.http(503))]))
+        with self.assertRaises(HTTPError):
+            DailyPinGitHub('fictional', opener=opener).unedited({'node_id': 'fixture'})
+        self.assertEqual(calls, [('POST', '/graphql')])
+
+    def test_retry_after_and_run_wide_budget(self):
+        routes = [('GET', self.head_path, self.http(503, {'Retry-After': '4'})),
+                  ('GET', self.head_path, self.ref)] * 8 + [('GET', self.head_path, TimeoutError())]
+        opener, calls = self.opener(iter(routes))
+        api = DailyPinGitHub(opener=opener)
+        with patch('bass_pin_review_run.sleep') as wait:
+            for _ in range(8):
+                self.assertEqual(api.head(), self.head)
+            with self.assertRaisesRegex(OSError, 'pin_github_read_retries_exhausted_connection'):
+                api.head()
+        self.assertEqual([call.args for call in wait.call_args_list], [(4,)] * 8)
+        self.assertEqual(len(calls), 17)
 
 
 def write_before_release(root):

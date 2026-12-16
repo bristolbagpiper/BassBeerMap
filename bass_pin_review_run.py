@@ -3,11 +3,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
+from http.client import IncompleteRead
 from itertools import islice
 import json
 import os
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
+from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
 from bass_maps_cases import HEX, REPO, SHA, VENUE, matches
@@ -17,6 +19,7 @@ from bass_pin_review import (DELIVERY_RETRY, RETRYABLE, VISITOR_HOLD, PinCases, 
                              proposal_for, verify_within)
 from hermes_google_audit import validate_inputs
 from pin_review_clock import WORKFLOW_PATH, app_actor, daily_slot
+from pin_review_reads import retry_delay
 from promote_checked_commit import git
 from venue_inbox import InboxGitHub
 from venue_owner_evidence import Evidence
@@ -369,11 +372,44 @@ def summarize(path, identity, pdf, mode, results, pairs):
         stream.write('\n'.join(lines) + '\n')
 
 
+class DailyPinGitHub(InboxGitHub):
+    """Retry individual daily-review reads using one budget for the run."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.retries_left = 8
+        self.read_exhaustion = None
+
+    def _json(self, url, method, payload):
+        if method != 'GET' or payload is not None:
+            return super()._json(url, method, payload)
+        for attempt in range(3):
+            try:
+                return super()._json(url, method, payload)
+            except (OSError, IncompleteRead) as error:
+                delay = retry_delay(error)
+                if delay is None:
+                    raise
+                if attempt == 2 or not self.retries_left:
+                    cause = f'http_{error.code}' if isinstance(error, HTTPError) else 'connection'
+                    self.read_exhaustion = f'pin_github_read_retries_exhausted_{cause}'
+                    raise OSError(self.read_exhaustion) from None
+                self.retries_left -= 1
+                sleep(max(2 ** attempt, delay))
+
+    def request(self, method, endpoint, payload=None):
+        result = super().request(method, endpoint, payload)
+        if method == 'GET' and '?' in endpoint and (
+                not isinstance(result, list) or any(not isinstance(item, dict) for item in result)):
+            raise ValueError('invalid_pin_github_page')
+        return result
+
+
 def main(env=os.environ):
     event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_bytes())
     started = datetime.now(timezone.utc)
     mode, venue, expected_pdf, expected_release = request(env, event, now=started)
-    api = InboxGitHub(env['GH_TOKEN'])
+    api = (DailyPinGitHub if mode == 'daily' else InboxGitHub)(env['GH_TOKEN'])
     head = git('rev-parse', 'HEAD')
     workflow = workflow_at(api, head)
     workflow.assert_main()
@@ -407,6 +443,10 @@ def main(env=os.environ):
         with Path(env['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
             output.write('checkpoint=true\n')
     incomplete = any(result['status'] in RETRYABLE or result.get('retry') for result in results.values())
+    # Case handlers can hold an interrupted write or mail readback and let the
+    # remaining reviews finish. Keep their checkpoints, but fail this run.
+    if mode == 'daily' and api.read_exhaustion:
+        raise OSError(api.read_exhaustion)
     planned = [item.get('disposition', '') for item in [*results.values(), *pairs]]
     return int(incomplete or mode == 'repeat' and any(item.startswith('would-') for item in planned))
 

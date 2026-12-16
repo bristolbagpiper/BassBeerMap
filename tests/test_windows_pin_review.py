@@ -7,12 +7,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 from bass_pin_review_run import MAIN, request
 from hermes_file_lock import acquire_file_lock, release_file_lock
 from pin_review_clock import APP_ACTOR, APP_LOGIN, DAILY_TITLE, REPO, WORKFLOW_ID, WORKFLOW_PATH, daily_slot
 from venue_owner_intent import OWNER_ID
-from windows_pin_review import Actions, auth, execute, task
+from windows_pin_review import Actions, auth, execute, observe, task
 
 
 DAY = '2026-07-12'
@@ -24,6 +25,8 @@ RUN = dict(id=RUN_ID, head_branch='main', path=WORKFLOW_PATH, event='workflow_di
            actor=BOT, triggering_actor=BOT, run_attempt=1, workflow_id=WORKFLOW_ID,
            display_title=DAILY_TITLE + DAY, repository=dict(full_name=REPO), head_repository=dict(full_name=REPO),
            status='completed', conclusion='success')
+JOB = dict(name='review', id=17, run_id=RUN_ID, status='completed', conclusion='success',
+           steps=[dict(name='Compare panels and record scoped reviews', status='completed', conclusion='success')])
 
 
 class Response(BytesIO):
@@ -31,6 +34,148 @@ class Response(BytesIO):
 
     def geturl(self):
         return self.url
+
+
+class PinReadbackTests(unittest.TestCase):
+    def setUp(self):
+        self.api = Actions('fictional-token', opener=self.open_request)
+        self.requests, self.responses, self.waits = [], [], []
+        self.elapsed = 0
+        self.result = dict(actions_run_id=RUN_ID, slot=DAY)
+        self.run_path = f'/actions/runs/{RUN_ID}'
+        self.jobs_path = self.run_path + '/attempts/1/jobs?per_page=100'
+
+    def open_request(self, req, timeout):
+        self.requests.append((req.get_method(), req.full_url.removeprefix(self.api.base), timeout))
+        item = self.responses.pop(0)
+        if isinstance(item, int):
+            raise HTTPError(req.full_url, item, 'fictional response', None, None)
+        response = item if isinstance(item, Response) else Response(json.dumps(item).encode())
+        response.url = req.full_url
+        return response
+
+    def wait(self, delay):
+        self.waits.append(delay)
+        self.elapsed += delay
+
+    def observe(self, timeout):
+        observe(self.api, self.result, timeout=timeout, wait=self.wait, clock=lambda: self.elapsed)
+
+    def test_accepted_post_dispatches_once_while_exact_readback_settles(self):
+        api = self.api
+        api.workflow_readback = Mock()
+        api.promoted = Mock()
+        api.runs = Mock(return_value=[])
+        dispatch_path = api.workflow + '/dispatches'
+        accepted = dict(workflow_run_id=RUN_ID, run_url=api.base + self.run_path,
+                        html_url=api.repo_url + self.run_path)
+        interrupted = Response()
+        interrupted.read = Mock(side_effect=TimeoutError('fictional read interrupted'))
+        provisional = dict(RUN, display_title='Maps pin review', triggering_actor=dict(id=APP_ACTOR))
+        self.responses = [accepted, 404, provisional, interrupted, RUN, dict(total_count=1, jobs=[JOB])]
+        self.result = {}
+        with TemporaryDirectory() as directory:
+            ledger = Path(directory).resolve()
+            app = Mock()
+
+            def observe_with_clock(api, result, *, timeout):
+                observe(api, result, timeout=timeout, wait=self.wait, clock=lambda: self.elapsed)
+
+            with patch('windows_pin_review.observe', side_effect=observe_with_clock):
+                execute(dict(gates={}), ledger, self.result, now=lambda: WHEN, make_app=app,
+                        actions=Mock(return_value=api), timeout=20)
+            claim = json.loads((ledger / f'{DAY}.claim.json').read_bytes())
+            receipt = json.loads((ledger / f'{DAY}.run.json').read_bytes())
+            self.assertEqual((claim['state'], receipt['state'], receipt['actions_run_id']),
+                             ('checking_promoted_workflow', 'dispatch_accepted', RUN_ID))
+        self.assertEqual(self.result['state'], 'review_verified')
+        self.assertEqual(self.result['review_job_id'], JOB['id'])
+        self.assertNotIn('mismatch_fields', self.result)
+        self.assertEqual(self.waits, [1, 2, 4])
+        self.assertEqual([(method, path) for method, path, _ in self.requests],
+                         [('POST', dispatch_path)] + [('GET', self.run_path)] * 4 + [('GET', self.jobs_path)])
+
+    def test_definitive_identity_conflicts_fail_on_the_first_read(self):
+        for change, field in ((dict(id=2), 'id'), (dict(workflow_id=2), 'workflow_id'),
+                              (dict(actor=dict(id=2)), 'actor.id'), (dict(triggering_actor=OWNER), 'triggering_actor.id'),
+                              (dict(head_branch='try'), 'head_branch'), (dict(run_attempt=True), 'run_attempt'),
+                              (dict(repository={'full_name': 'fictional/foreign'}), 'repository.full_name'),
+                              (dict(head_repository=[]), 'head_repository'),
+                              (dict(display_title=DAILY_TITLE + '2026-07-11'), 'display_title')):
+            with self.subTest(field=field):
+                self.responses = [dict(RUN, **change), RUN]
+                with self.assertRaisesRegex(ValueError, '^daily_run_readback_mismatch$'):
+                    self.observe(30)
+                self.assertIn(field, self.result['mismatch_fields'])
+                self.assertNotIn('fictional/foreign', str(self.result))
+                self.assertEqual(self.responses, [RUN])
+        self.assertEqual(self.waits, [])
+        self.assertTrue(all(path == self.run_path for _, path, _ in self.requests))
+
+    def test_interrupted_post_response_keeps_the_claim_without_reposting(self):
+        api = self.api
+        api.workflow_readback = Mock()
+        api.promoted = Mock()
+        api.runs = Mock(return_value=[])
+        interrupted = Response()
+        interrupted.read = Mock(side_effect=TimeoutError)
+        self.responses = [interrupted]
+        with TemporaryDirectory() as directory:
+            ledger = Path(directory).resolve()
+            options = dict(now=lambda: WHEN, make_app=Mock(), actions=Mock(return_value=api), timeout=0)
+            with self.assertRaises(TimeoutError):
+                execute(dict(gates={}), ledger, {}, **options)
+            self.assertTrue((ledger / f'{DAY}.claim.json').is_file())
+            self.assertFalse((ledger / f'{DAY}.run.json').exists())
+            with self.assertRaisesRegex(ValueError, 'prior_post_outcome_unknown'):
+                execute(dict(gates={}), ledger, {}, **options)
+        self.assertEqual(self.requests, [('POST', api.workflow + '/dispatches', 15)])
+
+    def test_provisional_title_exhausts_readback_without_accepting_success(self):
+        self.responses = [dict(RUN, display_title='provisional')] * 4
+        with self.assertRaisesRegex(ValueError, 'daily_run_readback_mismatch'):
+            self.observe(30)
+        self.assertEqual(self.result['mismatch_fields'], ['display_title'])
+        self.assertEqual(self.waits, [1, 2, 4])
+        self.assertNotIn('review_job_id', self.result)
+        self.assertEqual([path for _, path, _ in self.requests], [self.run_path] * 4)
+
+    def test_pending_poll_and_transient_reads_respect_the_deadline(self):
+        self.responses = [dict(RUN, status='queued', conclusion=None)]
+        with self.assertRaisesRegex(ValueError, 'daily_actions_still_pending'):
+            self.observe(3)
+        self.assertEqual(self.waits, [3])
+        self.assertEqual(self.requests, [('GET', self.run_path, 3)])
+        self.responses = [503, 503]
+        with self.assertRaisesRegex(ValueError, 'github_http_503'):
+            self.observe(2)
+        self.assertEqual(self.waits, [3, 1])
+        self.assertEqual(self.requests[-2:], [('GET', self.run_path, 2), ('GET', self.run_path, 1)])
+
+    def test_zero_timeout_and_permanent_http_errors_do_not_sleep(self):
+        for code, timeout in ((404, 0), (503, 0), (302, 30), (401, 30), (403, 30), (429, 30)):
+            with self.subTest(code=code, timeout=timeout):
+                self.responses = [code, RUN]
+                with self.assertRaisesRegex(ValueError, f'github_http_{code}'):
+                    self.observe(timeout)
+                self.assertEqual(self.responses, [RUN])
+        self.assertEqual(self.waits, [])
+
+    def test_terminal_failure_after_provisional_read_is_reported(self):
+        self.responses = [dict(RUN, display_title=None), dict(RUN, conclusion='failure')]
+        with self.assertRaisesRegex(ValueError, 'daily_actions_run_failed'):
+            self.observe(30)
+        self.assertEqual(self.result['conclusion'], 'failure')
+        self.assertNotIn('mismatch_fields', self.result)
+        self.assertEqual([path for _, path, _ in self.requests], [self.run_path] * 2)
+
+    def test_job_read_retries_transport_then_rejects_skipped_step(self):
+        skipped = dict(JOB, steps=[dict(JOB['steps'][0], conclusion='skipped')])
+        self.responses = [RUN, 502, dict(total_count=1, jobs=[skipped])]
+        with self.assertRaisesRegex(ValueError, 'daily_review_job_not_successful'):
+            self.observe(30)
+        self.assertEqual(self.waits, [1])
+        self.assertEqual([path for _, path, _ in self.requests], [self.run_path, self.jobs_path, self.jobs_path])
 
 
 class PinClockTests(unittest.TestCase):

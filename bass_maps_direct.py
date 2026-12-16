@@ -86,6 +86,12 @@ def new_point(state, point):
                         for panel in (state.get('google_primary') or {}).get('panels', [])))
 
 
+def identity_check_pending(state, settled):
+    """A failed check leaves identity unassessed, without establishing a conflict."""
+    return ('maps_name' not in settled and state['fields'].get('maps_name') == 'check_named_business'
+            and (state.get('google_primary') or {}).get('outcome') == 'google_primary_technical')
+
+
 def remaining(state, row, location, settled):
     """Use recorded conflicts and proposals. An absent link alone is inconclusive."""
     pending = set()

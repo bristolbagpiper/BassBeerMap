@@ -7,13 +7,14 @@ import sys
 import tempfile
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 
 from directory_release import read_json
 from github_owner_app import AppInstallationError, OwnerReplyApp, app_id, check_key_path, checked_site_packages, open_exact
 from hermes_file_lock import acquire_file_lock, release_file_lock
-from hermes_owner_interpreter import InterpreterFailure
+from hermes_owner_interpreter import InterpreterFailure, check_maps_intent
 from venue_owner_intent import (body_hash, bound_case, check_payload, editorial_command, google_approval, identity,
-                               latest_owner, original, provenance, receipt_key, receipts)
+                               latest_owner, load_strict, original, provenance, receipt_key, receipts)
 from venue_owner_transport import BassGitHub, remote_snapshot
 from venue_review_cases import load_cases
 
@@ -64,6 +65,9 @@ def collect(api, root, head, public):
         prompt = {'kind': tag[0], 'current_postcode': registry['venues'][tag[1]]['listing']['postcode'],
                   'owner_reply': reply['body']}
         yield number, 'ready', (payload, prompt)
+    from bass_maps_interpretation import jobs
+
+    yield from jobs(SimpleNamespace(api=api, head=head, bundle=bundle, registry=registry), public)
 
 
 def run(api, root, head, public, *, interpreter=None):
@@ -71,15 +75,28 @@ def run(api, root, head, public, *, interpreter=None):
     for number, status, work in collect(api, root, head, public):
         if work and interpreter:
             payload, prompt = work
-            try:
-                result = interpreter(prompt)
-            except InterpreterFailure as error:
-                results.append({'issue': number, 'state': 'interpreter-unavailable', 'diagnostic': error.details})
-                continue
-            except (OSError, ValueError, subprocess.SubprocessError):
-                results.append({'issue': number, 'state': 'interpreter-unavailable'})
-                continue
-            payload['intent'] = result
+            maps = prompt is None or prompt['kind'] in ('maps-named', 'maps-pair')
+            reason = None
+            if prompt is not None:
+                try:
+                    payload['intent'] = interpreter(prompt)
+                except InterpreterFailure as error:
+                    if not maps:
+                        results.append({'issue': number, 'state': 'interpreter-unavailable', 'diagnostic': error.details})
+                        continue
+                    reason = 'invalid' if error.details.get('reason') == 'invalid-model-output' else 'unavailable'
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    if not maps:
+                        results.append({'issue': number, 'state': 'interpreter-unavailable'})
+                        continue
+                    reason = 'unavailable'
+                if maps and reason is None:
+                    try:
+                        check_maps_intent(payload['intent'], model=True)
+                    except ValueError:
+                        reason = 'invalid'
+            if reason:
+                payload['intent'] = {'action': 'maps-ai-hold', 'reason': reason}
             try:
                 check_payload(payload)
             except (ValueError, TypeError):
@@ -89,7 +106,7 @@ def run(api, root, head, public, *, interpreter=None):
                 results.append({'issue': number, 'state': 'main-advanced'})
                 break
             api.dispatch(payload)
-            status = 'submitted'
+            status = f'interpretation-{reason}-submitted' if reason else 'submitted'
         results.append({'issue': number, 'state': status})
     return results
 
@@ -122,7 +139,7 @@ def hermes_interpreter(home, python, prompt, *, site_packages=None, preflight=Fa
     if result.returncode:
         raise InterpreterFailure.from_child(result.stderr, result.returncode)
     try:
-        value = json.loads(result.stdout) if len(result.stdout) <= 1000 else None
+        value = load_strict(result.stdout) if len(result.stdout) <= 1000 else None
     except ValueError:
         value = None
     if type(value) is not dict:
@@ -207,7 +224,9 @@ def main(argv=None):
                 args.hermes_home.absolute(), args.hermes_python, prompt, site_packages=args.hermes_site_packages)
             cases = run(api, root, head, public, interpreter=interpreter)
             print(json.dumps({'main': head, 'exact_public_assets': public, 'cases': cases}))
-            return int(any(case['state'] in ('interpreter-unavailable', 'invalid-interpretation') for case in cases))
+            return int(any(case['state'] in ('interpreter-unavailable', 'invalid-interpretation',
+                                             'interpretation-unavailable-submitted',
+                                             'interpretation-invalid-submitted') for case in cases))
     except AppInstallationError as error:
         print(json.dumps({'state': 'failed', 'diagnostic': str(error)}))
         return 1

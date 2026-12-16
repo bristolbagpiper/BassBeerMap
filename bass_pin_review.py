@@ -164,40 +164,46 @@ def pair_binding(bundle, pair, comments):
     return digest([pair, snapshots, anchors])
 
 
+def pair_context(workflow, number, event=None, *, allow_closed=False):
+    api = workflow.api
+
+    issue = api.request('GET', f'/{number}')
+    comments = list(api.pages(f'/{number}/comments'))
+    tags = DUPLICATE.findall(issue.get('body') or '')
+    if (issue_number(issue) != number or not bot(issue.get('user'))
+            or (issue['state'] != 'open' and not (allow_closed and issue['state'] == 'closed'
+                and bot(issue.get('closed_by')) and issue.get('state_reason') == 'completed'))
+            or len(tags) != 1 or len(set(tags[0])) != 2 or tags[0] != tuple(sorted(tags[0]))
+            or case_identity(issue, comments)[0]
+            or any(tag in issue['body'] for tag in ('<!-- bass-venue-review:', '<!-- bassbeermap-trading-review:'))):
+        return None
+    pair, = tags
+    PinCases.check_pair_thread(issue, comments, pair)
+    issues = {item['number']: item for item in api.pages(query='state=all&') if issue_number(item)}
+    threads = defaultdict(list)
+    for item in api.pages('/comments'):
+        if issue_comment(item) in issues:
+            threads[issue_comment(item)].append(item)
+    if pair_claims(issues, threads).get(pair) != {number}:
+        return None
+    reply = latest_owner(issue, comments)
+    if (not reply or (event and not same_event(event, issue, reply))
+            or any((item.get('user') or {}).get('id') == reply['user']['id'] and item['id'] > reply['id']
+                   for item in comments)
+            or not verified_original(workflow, issue, reply)):
+        return None
+    anchor = max(comment_order(item) for item in comments if
+                 bot(item.get('user')) and DUPLICATE_RECORD.search(item['body']))
+    if comment_order(reply) <= anchor:
+        return None
+    return issue, comments, pair, reply, pair_binding(workflow.bundle, pair, comments)
+
+
 def pair_reply(workflow, number, event):
     api = workflow.api
 
     def fetch():
-        issue = api.request('GET', f'/{number}')
-        comments = list(api.pages(f'/{number}/comments'))
-        tags = DUPLICATE.findall(issue.get('body') or '')
-        if (issue_number(issue) != number or not bot(issue.get('user'))
-                or (issue['state'] != 'open' and not (issue['state'] == 'closed'
-                    and bot(issue.get('closed_by')) and issue.get('state_reason') == 'completed'))
-                or len(tags) != 1 or len(set(tags[0])) != 2 or tags[0] != tuple(sorted(tags[0]))
-                or case_identity(issue, comments)[0]
-                or any(tag in issue['body'] for tag in ('<!-- bass-venue-review:', '<!-- bassbeermap-trading-review:'))):
-            return None
-        pair, = tags
-        PinCases.check_pair_thread(issue, comments, pair)
-        issues = {item['number']: item for item in api.pages(query='state=all&') if issue_number(item)}
-        threads = defaultdict(list)
-        for item in api.pages('/comments'):
-            if issue_comment(item) in issues:
-                threads[issue_comment(item)].append(item)
-        if pair_claims(issues, threads).get(pair) != {number}:
-            return None
-        reply = latest_owner(issue, comments)
-        if (not reply or not same_event(event, issue, reply)
-                or any((item.get('user') or {}).get('id') == reply['user']['id'] and item['id'] > reply['id']
-                       for item in comments)
-                or not verified_original(workflow, issue, reply)):
-            return None
-        anchor = max(comment_order(item) for item in comments if
-                     bot(item.get('user')) and DUPLICATE_RECORD.search(item['body']))
-        if comment_order(reply) <= anchor:
-            return None
-        return issue, comments, pair, reply, pair_binding(workflow.bundle, pair, comments)
+        return pair_context(workflow, number, event, allow_closed=True)
 
     try:
         found = fetch()
@@ -210,6 +216,7 @@ def pair_reply(workflow, number, event):
         key = receipt_key(issue, reply)
         prior = pair_receipts(issue, comments)
         current = prior[-1] if prior and prior[-1][1] == binding else None
+        interpreted = None
         if issue['state'] == 'closed':
             return 'already-recorded' if current and current[2:4] == (key, 'dismissed') else 'duplicate-reply-held'
         if not workflow.public() or fetch() != found:
@@ -239,26 +246,41 @@ def pair_reply(workflow, number, event):
                        'Both listings stay published while the choice is recorded and reviewed.\n\n' + options)
         else:
             selected = scope['venue']
-            if (not current or current[3] != 'proposed' or selected not in pair
-                    or comment_order(reply) <= comment_order(current[0])):
+            if selected not in pair:
                 return 'duplicate-survivor-held'
-            first = next((item for item in comments if receipt_key(issue, item) == current[2]), None)
-            if (not first or latest_owner(issue, [first]) != first or direct_intent(first['body']) != {'action': 'duplicates'}
-                    or not verified_original(workflow, issue, first)):
+            from bass_maps_interpretation import confirm_pair_offer, newer_interpretation
+
+            interpreted = confirm_pair_offer(workflow, found, event)
+            if (not interpreted and current and current[3] == 'proposed'
+                    and comment_order(reply) > comment_order(current[0]) and not newer_interpretation(comments, current[0])):
+                first = next((item for item in comments if receipt_key(issue, item) == current[2]), None)
+                valid = (first and latest_owner(issue, [first]) == first
+                         and direct_intent(first['body']) == {'action': 'duplicates'}
+                         and verified_original(workflow, issue, first))
+            else:
+                valid = interpreted
+            if not valid:
                 return 'duplicate-survivor-held'
             alias = next(venue for venue in pair if venue != selected)
             outcome = 'confirmed'
             message = (f'The owner chose survivor `{selected}` and proposed alias `{alias}`. '
                        'The choice is recorded for directory review. Both listings remain published.')
+            if interpreted:
+                message += f' The options came from [this owner reply]({interpreted["html_url"]}).'
         if message:
             if fetch() != found:
                 return 'superseded'
             workflow.assert_main()
             body = (f'{message}\n\n{link("Original owner reply", reply["html_url"])}\n\n'
                     f'<!-- bass-pin-duplicate-owner:v1:{issue["id"]}:{binding}:{key}:{outcome}:{selected} -->')
-            posted = api.request('POST', f'/{number}/comments', {'body': body})
-            if issue_comment(posted) != number or not bot(posted.get('user')) or posted.get('body') != body:
-                raise RuntimeError('Duplicate decision receipt did not match')
+            if outcome == 'confirmed' and interpreted:
+                from bass_maps_interpretation import post
+
+                post(workflow, issue, body)
+            else:
+                posted = api.request('POST', f'/{number}/comments', {'body': body})
+                if issue_comment(posted) != number or not bot(posted.get('user')) or posted.get('body') != body:
+                    raise RuntimeError('Duplicate decision receipt did not match')
         if outcome != 'dismissed':
             return 'duplicate-' + outcome
         latest = fetch()
@@ -557,6 +579,10 @@ class PinCases(Intake):
             issue, comments, anchored, body = self.live_thread(number, key)
         states = journal_states(issue, comments, venue)
         previous = states[-1] if states else None
+        from bass_maps_interpretation import blocks
+
+        if blocks(issue, comments, previous):
+            return number, 'reply-preserved'
         pin = (previous or {}).get('pin_review') or {}
         owner = latest_owner(issue, comments)
         question = (previous or {}).get('question')
@@ -834,6 +860,10 @@ class PinCases(Intake):
                 or not bot(issue.get('user')) or issue['state'] != 'open' or self.pair_claims[pair] != {number}):
             return 'duplicate-case-identity-held'
         self.check_pair_thread(issue, comments, pair)
+        from bass_maps_interpretation import blocks
+
+        if blocks(issue, comments):
+            return 'reply-preserved'
         if (owner := pair_receipts(issue, comments)) and owner[-1][1] == pair_binding(self.bundle, pair, comments):
             return 'duplicate-already-recorded'
         scope = self.pair_scope(pair, duplicate_leads(self.bundle, self.registry, {}).get(pair, set()))
@@ -867,7 +897,8 @@ class PinCases(Intake):
                            for name, venue in zip(names, pair))
         finding = '\n'.join(f'- {item}' for item in sorted(evidence))
         body = ('**Next actor: directory publisher.** Compare the two PDF listings and their premises evidence. '
-                'No owner reply is requested. Keep both listings and their current links pending review.\n\n'
+                'You can reply here if you recognise whether they are the same venue. '
+                'Both listings stay published during review.\n\n'
                 f'{venues}\n\n{finding}\n\n{marker}')
 
         def anchors(comments):

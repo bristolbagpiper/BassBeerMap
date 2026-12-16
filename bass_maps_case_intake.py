@@ -252,6 +252,14 @@ class Intake:
         may_reopen = not owner or (original(owner) and accepted_owner.get('owner') == receipt_key(issue, owner))
         if not anchored:
             raise ValueError('followup_requires_immutable_issue_anchor')
+        from bass_maps_interpretation import blocks
+
+        if blocks(issue, comments, previous):
+            if check:
+                return dict(result, disposition='recheck_held')
+            if previous:
+                return dict(result, followup=receipt_followup(previous))
+            return result
         direct = previous and (previous.get('direct_decision') or previous.get('direct_directions'))
         if check and direct:
             return dict(result, disposition='recheck_held')

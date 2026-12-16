@@ -260,7 +260,8 @@ def read_journal(issue, comments, venue):
 def receipt_followup(state):
     return {key: value for key, value in state.items()
             if key not in ('google_primary', 'google_reassessment', 'google_revalidation', 'google_material_hold',
-                           'pin_review', 'investigation', 'approval_basis', 'direct_decision', 'direct_directions')}
+                           'pin_review', 'investigation', 'approval_basis', 'direct_decision', 'direct_directions',
+                           'maps_ai_result')}
 
 
 def journal_comment(state, *, checkpoint=False):
@@ -338,6 +339,7 @@ def journal_comment(state, *, checkpoint=False):
             'keep-listing': 'The owner kept the published listing as displayed. Third-party business identity '
                             'and any unverified Maps link retain their existing verification status.',
             'keep-pin': 'The owner retained the saved pin. The public address, name and link were left as displayed.',
+            'keep-field': 'The owner retained the published ' + FIELD_NAMES.get(direct.get('field'), 'setting') + '.',
             'dismiss': 'The owner dismissed the discrepancy recorded on this issue. This decision applies to this evidence.',
             'keep-directions': 'The owner supplied the existing visitor directions address. It remains in place.',
             'maps-directions': 'The owner-approved visitor directions address passed rendered readback. '
@@ -346,7 +348,11 @@ def journal_comment(state, *, checkpoint=False):
         summary = messages[direct['action']]
         if direct['remaining']:
             summary += ' Still open: ' + ', '.join(FIELD_NAMES[field] for field in direct['remaining']) + '.'
-        else:
+            if direct.get('identity_check'):
+                summary += ' A technical failure left the separate Maps business identity check incomplete.'
+        elif direct.get('material_hold'):
+            summary += ' A recorded discrepancy still needs review.'
+        elif state['status'] == 'complete':
             summary += ' The recorded review is settled.'
     elif state.get('direct_directions'):
         summary = 'The owner supplied a visitor directions address. Publication requires independent evidence and public readback.'

@@ -383,6 +383,20 @@ def view(found, states, evidence):
     primary = state.get('google_primary') or {}
     outcome = primary.get('outcome')
     revalidation = state.get('google_revalidation')
+    from bass_maps_interpretation import blocks
+
+    if blocks(issue, comments, state):
+        return 'Investigating', 'review the owner reply', [
+            'The original reply and its recorded outcome or confirmation request are in the comments.']
+    if (question := state.get('question') or {}).get('maps_ai'):
+        introduction = question_introduction(comments, question)
+        if not introduction:
+            raise ValueError('missing original address proposal')
+        if reply and comment_order(reply) > comment_order(introduction):
+            return 'Investigating', 'check the visitor directions reply', [
+                'The confirmation and any publication readback are recorded in the comments.']
+        return 'Action required', 'confirm the proposed visitor directions address', [
+            'The exact current and proposed address and the confirmation question are in the comments.']
     if state.get('direct_directions'):
         pending = state['direct_directions']
         if reply and receipt_key(issue, reply) == pending['owner'] and 'ack' in receipt_stages(issue, comments, reply)[1]:
@@ -393,6 +407,13 @@ def view(found, states, evidence):
                              'Publication requires an evidence match and public readback.',
                              'The original address reply is recorded on this issue.')
     if direct := state.get('direct_decision'):
+        if direct.get('identity_check') and not state.get('question'):
+            pending = ', '.join(FIELD_NAMES[field] for field in direct['remaining'])
+            return investigating('review the remaining Maps details', f'Still open · {pending}.',
+                                 'A technical failure left the Maps business identity check incomplete.')
+        if direct.get('material_hold'):
+            return investigating('review the recorded discrepancy', 'The discrepancy still needs review.',
+                                 'The owner decision applies only to its recorded field.')
         if not direct['remaining']:
             return investigating('finish the Maps issue', 'The publisher will finish the issue.',
                                  'The owner decision is recorded.')
@@ -514,11 +535,9 @@ def present(issue, comments, bundle, registry):
             return None
         label, topic, lines = view((issue, state, comments, row, location, entry), states, evidence)
         if (not state.get('question') and not state.get('direct_directions')
-                and (not latest_owner(issue, comments) or (state.get('direct_decision') or {}).get('remaining'))
                 and state['status'] in ('scheduled', 'publisher_review', 'assessment', 'exhausted', 'postal_evidence_held')):
-            lines.append('**Optional replies on this issue.** `Everything is correct` keeps the listing and closes the review. '
-                         '`The pin is correct` keeps the pin. `Ignore this discrepancy` closes this review. '
-                         'For directions, type `Use this address instead:` followed by the street and full UK postcode.')
+            lines.append('You can reply here in your own words. Say which detail should stay or change. '
+                         'For a visitor address, include the street and full UK postcode.')
         new_title = f'{name}, {town}: {topic}'
         opening = '\n\n'.join(lines)
         if not safe_markdown(opening):

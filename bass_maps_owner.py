@@ -11,7 +11,7 @@ from bass_maps_assessment import (PIN_REVIEW_METRES, address_from_panel, address
 from bass_maps_case_evidence import link, linked_sources, literal, plain, references, source
 from bass_maps_case_intake import EVIDENCE, MARKER, RECORD, case_identity, issue_comment, issue_number
 from bass_maps_cases import HEX, MAX_RECHECKS, UUID, feature, signatures
-from bass_maps_direct import ADDRESS_QUALIFIER, intent as direct_intent, listing_snapshot, remaining
+from bass_maps_direct import ADDRESS_QUALIFIER, identity_check_pending, intent as direct_intent, listing_snapshot, remaining
 from bass_maps_followthrough import (JOURNAL, SETTLED, accepted_cid, actual_check, check_history, field_decisions,
                                     initial_state, journal_comment, journal_states, read_journal)
 from bass_maps_lifecycle import MAX_ATTEMPTS, advance, due, evidence_scope, journal_retry
@@ -146,6 +146,10 @@ def authenticated_reply(workflow, found):
     reply = latest_owner(issue, comments)
     if not reply or (reply['created_at'], reply['id']) <= comment_order(introduction):
         return None
+    from bass_maps_interpretation import mentions, newer_interpretation
+
+    if newer_interpretation(comments, introduction) and question['field'] not in mentions(reply['body']):
+        return False
     if state.get('direct_decision') and receipt_key(issue, reply) == (state.get('last_owner_disposition') or {}).get('owner'):
         return None
     return verified_original(workflow, issue, reply)
@@ -180,7 +184,7 @@ def same_event(event, issue, reply):
             and all((comment.get('user') or {}).get(key) == reply['user'].get(key) for key in ('id', 'login', 'type')))
 
 
-def direct_original(workflow, found, *, event=None):
+def named_original(workflow, found, *, event=None, captured=False):
     issue, state, comments, row, location, entry = found
     _, _, anchored, body_evidence = case_identity(issue, comments)
     if (MARKER.findall(issue['body']) != [(state['venue'], 'named-listing')]
@@ -189,15 +193,14 @@ def direct_original(workflow, found, *, event=None):
             or any(marker in issue['body'] for marker in (
                 '<!-- bass-pin-duplicate:', '<!-- bassbeermap-trading-review:', '<!-- bass-venue-review:'))
             or [item for item in workflow.bundle['rows'] if item['venue_id'] == state['venue']] != [row]):
-        return None, None
+        return None
     reply = latest_owner(issue, comments)
-    scope = direct_intent(reply['body']) if reply else None
-    if not scope or (event and not same_event(event, issue, reply)):
-        return None, None
+    if not reply or (event and not same_event(event, issue, reply)):
+        return None
     # An automated or malformed later owner-account message must not select an older reply.
     if any((comment.get('user') or {}).get('id') == reply['user']['id']
            for comment in comments if comment['id'] > reply['id']):
-        return None, None
+        return None
     key = receipt_key(issue, reply)
     pending = state.get('direct_directions') or {}
     consumed = state.get('direct_decision') and key == (state.get('last_owner_disposition') or {}).get('owner')
@@ -208,19 +211,26 @@ def direct_original(workflow, found, *, event=None):
     if not state['revision'] and re.findall(
             rf'^<!-- (?:bass-maps-audit-browser:{UUID} release:|bass-pin-panel-review:v1:)({HEX}) -->$',
             issue['body'], re.M) != [workflow.bundle['release_id']]:
-        return None, None
+        return None
     if not anchors:
-        return None, None
-    if not consumed and pending.get('owner') != key:
+        return None
+    if not captured and not consumed and pending.get('owner') != key:
         if comment_order(reply) <= max(map(comment_order, anchors)):
-            return None, None
+            return None
         _, basis, _, _ = field_decisions([state['venue'], state['binding'], None, 0, []], row, location, entry)
         current = (state.get('google_primary') or {}).get('current')
         snapshot = (state.get('direct_decision') or {}).get('listing')
         if (state['basis'] != basis or (snapshot and snapshot != listing_snapshot(row, location))
                 or (not snapshot and current and current != published_details(row, location))):
-            return None, None
-    return (reply, scope) if verified_original(workflow, issue, reply) else (None, None)
+            return None
+    return verified_original(workflow, issue, reply) or None
+
+
+def direct_original(workflow, found, *, event=None):
+    reply = latest_owner(found[0], found[2])
+    scope = direct_intent(reply['body']) if reply else None
+    verified = named_original(workflow, found, event=event) if scope else None
+    return (verified, scope) if verified else (None, None)
 
 
 def evidence_anchor(comments):
@@ -257,6 +267,10 @@ def keeps_postcode_without_number(body):
 
 
 def reply_scope(body, question, *, location=None):
+    if question.get('maps_ai'):
+        from bass_maps_interpretation import confirmation
+
+        return confirmation(body, question)
     if question['field'] == 'postal_directions' and keeps_postcode_without_number(body):
         if location is not None and not re.search(r'\d', (location.get('directions_address') or {}).get('street') or ''):
             return {'action': 'retain', 'field': 'postal_directions'}
@@ -361,7 +375,7 @@ def changes_field(scope, location):
     return True
 
 
-def update(workflow, found, *, checkpoint=False, **changes):
+def update(workflow, found, *, checkpoint=False, audit=None, **changes):
     issue, state, *_ = found
     workflow.assert_main()
     updated = dict(state, **changes, revision=state['revision'] + 1)
@@ -369,6 +383,11 @@ def update(workflow, found, *, checkpoint=False, **changes):
     question = changes.get('question')
     if question and question != state.get('question'):
         text += f'\n\n{question["text"]}\n\n<!-- bass-maps-owner-question:{question["id"]} -->'
+    if audit:
+        from bass_maps_interpretation import post
+
+        post(workflow, issue, f'{audit}\n\n{text}')
+        return updated
     response = workflow.api.request('POST', f'/{issue["number"]}/comments', {'body': text})
     if issue_comment(response) != issue['number'] or not bot(response.get('user')) or response['body'] != text:
         raise RuntimeError('Maps owner journal receipt did not match')
@@ -517,6 +536,8 @@ def mail_current(workflow, found, question, *, expected_pin=None):
 
 
 def mail(workflow, number, question, *, expected_pin=None):
+    if question.get('maps_ai'):
+        return 'no-owner-decision-needed'
     if (question.get('proposal') or {}).get('action') not in (
             'maps-directions', 'maps-link', 'maps-point', 'choose-maps-link'):
         return 'no-owner-decision-needed'
@@ -574,7 +595,7 @@ def observed_cids(state):
     return ids
 
 
-def dispose(workflow, found, fields, *, evidence=None, decision=None, close_case=True, **assessment):
+def dispose(workflow, found, fields, *, evidence=None, decision=None, close_case=True, audit=None, **assessment):
     _, state, _, row, location, entry = found
     binding = signatures(row, location)['binding_signature']
     _, basis, _, postcodes = field_decisions([row['venue_id'], binding, None, 0, []], row, location, entry)
@@ -593,10 +614,13 @@ def dispose(workflow, found, fields, *, evidence=None, decision=None, close_case
             outstanding = [field for field in state['direct_decision']['remaining'] if field != decision['field']]
             updates['direct_decision'] = dict(state['direct_decision'], listing=listing_snapshot(row, location),
                                              remaining=outstanding)
-            updates['status'] = 'complete' if close_case and not outstanding else 'publisher_review'
+            if decision['field'] == 'maps_name':
+                updates['direct_decision'].pop('identity_check', None)
+            updates['status'] = ('complete' if close_case and not outstanding and not state['direct_decision'].get('material_hold')
+                                 else 'publisher_review')
     updates.update(assessment)
     if updates['status'] == 'complete' or fields != state['fields'] or state.get('question') or assessment:
-        updated = update(workflow, found, **updates)
+        updated = update(workflow, found, audit=audit, **updates)
         if updates['status'] == 'complete':
             return close(workflow, found[0]['number'], updated)
     return updates['status']
@@ -609,7 +633,7 @@ def closure_current(current, workflow=None):
     owner = latest_owner(issue, comments)
     decision = state.get('last_owner_disposition') or {}
     if direct := state.get('direct_decision'):
-        if (direct['remaining'] or direct['listing'] != listing_snapshot(current[3], current[4])
+        if (direct['remaining'] or direct.get('material_hold') or direct['listing'] != listing_snapshot(current[3], current[4])
                 or not owner or receipt_key(issue, owner) != decision.get('owner')
                 or not workflow or not verified_original(workflow, issue, owner)
                 or any((item.get('user') or {}).get('id') == owner['user']['id'] and item['id'] > owner['id']
@@ -641,11 +665,24 @@ def close(workflow, number, state):
             return 'superseded'
     if not closure_current(current, workflow):
         return 'superseded'
+    if (state.get('maps_ai_result') and state['maps_ai_result'].get('owner') ==
+            (state.get('last_owner_disposition') or {}).get('owner')):
+        from bass_maps_interpretation import applied_receipt_current
+
+        if not applied_receipt_current(workflow, current):
+            return 'interpretation-readback-held'
     workflow.assert_main()
     response = workflow.api.request('PATCH', f'/{number}', {'state': 'closed', 'state_reason': 'completed'})
     if (issue_number(response) != number or response['id'] != current[0]['id']
             or (response['state'], response['state_reason']) != ('closed', 'completed')):
         raise RuntimeError('Maps owner closure receipt did not match')
+    if state.get('maps_ai_result'):
+        from bass_maps_interpretation import closure_receipt
+
+        exact = workflow.api.request('GET', f'/{number}')
+        if any(exact.get(key) != response.get(key) for key in ('id', 'state', 'state_reason')):
+            raise RuntimeError('Maps interpreted closure readback did not match')
+        closure_receipt(workflow, (exact, *current[1:]))
     return 'closed'
 
 
@@ -811,6 +848,11 @@ def authorize(workflow, payload, evidence=None):
                 and (issue.get('locked') or state.get('google_revalidation')))
             or reply['id'] != payload['comment'] or body_hash(reply['body']) != payload['hash']):
         return None
+    if question.get('maps_ai'):
+        from bass_maps_interpretation import proposal_current
+
+        if not proposal_current(workflow, found, reply):
+            return None
     scope = reply_scope(reply['body'], question, location=location)
     if not scope or scope['action'] == 'retain' or payload['intent'] != {'action': scope['action']}:
         return None
@@ -981,6 +1023,11 @@ def recover(workflow, number, *, today):
     key = receipt_key(issue, reply)
     staged = receipts(comments).get(('staged', key))
     question = state['question']
+    if question and question.get('maps_ai'):
+        from bass_maps_interpretation import proposal_current
+
+        if not proposal_current(workflow, found, reply, published=True):
+            return 'interpretation-publication-held'
     field = 'postal_directions' if pending else question['field']
     tag = ('maps-audit', row['venue_id'], None)
     if not staged or not workflow.effect_on_main(staged, tag, key):
@@ -1037,6 +1084,10 @@ def recover(workflow, number, *, today):
         if not latest or latest[1] != state or direct_pending(workflow, latest) != pending:
             return 'superseded'
         return settle_direct(workflow, latest, reply, 'maps-directions', fields=fields)
+    if question.get('maps_ai'):
+        from bass_maps_interpretation import published_review
+
+        return published_review(workflow, latest, reply, fields)
     return dispose(workflow, latest, fields, evidence=approval, decision={'owner': key, 'field': field, 'action': 'published',
                                                                         'url': reply['html_url']})
 
@@ -1060,6 +1111,9 @@ def settle_direct(workflow, found, reply, action, *, fields=None):
         fields[field] = 'owner_retained'
     settled = {name for name, value in fields.items() if value in {'owner_retained', 'directions_readback'}}
     outstanding = remaining(state, row, location, settled | {field}) if field else []
+    identity_check = bool(field and identity_check_pending(state, settled | {field}))
+    if identity_check and 'maps_name' not in outstanding:
+        outstanding.append('maps_name')
     question = state.get('question')
     if question and (question['field'] not in outstanding or not question_current(found, question)):
         question = None
@@ -1067,10 +1121,10 @@ def settle_direct(workflow, found, reply, action, *, fields=None):
                 'action': 'published' if action == 'maps-directions' else 'retained', 'url': reply['html_url']}
     return dispose(workflow, found, fields, decision=decision, direct_directions=None,
                    direct_decision={'action': action, 'listing': listing_snapshot(row, location),
-                                    'remaining': outstanding},
+                                    'remaining': outstanding, 'identity_check': identity_check},
                    status=('owner_question' if question else 'publisher_review') if outstanding else 'complete',
                    question=question,
-                   investigation=None)
+                   investigation=state.get('investigation') if identity_check else None)
 
 
 def handle_direct(workflow, found, reply, scope, evidence, publish, today):
@@ -1267,6 +1321,10 @@ def handle_reply(workflow, found, reply, evidence, publish, today, *, scheduled=
                    hash=body_hash(reply['body']), intent={'action': scope['action']})
     authority = authorize(workflow, payload, evidence)
     if not authority:
+        if question.get('maps_ai'):
+            workflow.record(number, 'ack', key, 'The address confirmation is held. The publisher could not '
+                            'reverify the exact proposal and its evidence. No publication was verified.', question['id'])
+            return 'interpretation-publication-held'
         if relies_on_postal_proposal(reply['body'], question, location, scope):
             address, error = assess_address(workflow, found, evidence)
             if error:
@@ -1276,6 +1334,8 @@ def handle_reply(workflow, found, reply, evidence, publish, today, *, scheduled=
             if not supported_proposal(question, address):
                 return replace_postal_question(workflow, found, address)
         return 'superseded'
+    if question.get('maps_ai') and not publish:
+        return 'directions-publication-held'
     scope = authority[2]
     from venue_owner_candidate import stage
 
@@ -1305,7 +1365,11 @@ def investigation(found, *, question=False):
 
 def scheduled_work(workflow, found, day, *, allow_mail, duplicates):
     issue, state, comments, row, location, entry = found
+    from bass_maps_interpretation import blocks
+
     status = state['status']
+    if blocks(issue, comments, state):
+        return 'interpretation-held'
     policy = entry.get('reviewed_postal_address') or {}
     if (issue['id'] == directions.ISSUE_ID and policy.get('policy') == directions.RULE
             and (state.get('directions_policy_readback') or {}).get('evidence') != digest(policy)
@@ -1368,6 +1432,8 @@ def scheduled_work(workflow, found, day, *, allow_mail, duplicates):
             return 'approval'
         if (not question_current(found, question) or not proposal or proposal.get('action') == 'retain'):
             return 'stale-or-obsolete-notice'
+        if question.get('maps_ai'):
+            return 'awaiting-original-owner-reply'
         if (proposal.get('pin_review') and state.get('google_revalidation')
                 or row['venue_id'] in duplicates and question['field'] in ('maps_link', 'maps_point')):
             return 'pin-notice-blocked'
@@ -1447,8 +1513,12 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
     event_body = (event['issue'].get('body') or '') if event else ''
     if '<!-- bass-pin-duplicate:v1:' in event_body:
         from bass_pin_review import pair_reply
+        from bass_maps_interpretation import capture_pair
 
-        return pair_reply(workflow, number, event)
+        result = pair_reply(workflow, number, event)
+        if result == 'duplicate-reply-held' and not direct_intent(event['comment'].get('body') or ''):
+            return capture_pair(workflow, number, event) or result
+        return result
     if notice_only and number in CLOSED_REASSESSMENT:
         found = reassessment_context(workflow, number)
         if not found:
@@ -1474,6 +1544,10 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
                 if reply and receipt_key(closed[0], reply) == (closed[1].get('last_owner_disposition') or {}).get('owner'):
                     return 'already-recorded'
             return 'direct-reply-held'
+        if event and event.get('action') == 'created' and MARKER.search(event_body):
+            from bass_maps_interpretation import recover_closed
+
+            return recover_closed(workflow, number, event) or 'ignored'
         return 'ignored'
     issue, state, _, row, location, entry = found
     if is_direct:
@@ -1482,6 +1556,14 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
             return 'direct-reply-held'
         return (recover(workflow, number, today=today) if state.get('direct_directions') else None) or handle_direct(
             workflow, found, reply, scope, evidence, publish, today)
+    from bass_maps_interpretation import blocks, capture_named, confirm_retention
+
+    if event and (result := confirm_retention(workflow, found, event)):
+        return result
+    if event and (result := capture_named(workflow, found, event)):
+        return result
+    if blocks(issue, found[2], state):
+        return 'interpretation-held'
     from bass_pin_review import duplicate_members
 
     duplicates = duplicate_members(workflow.api) if scheduled or not state.get('question') else set()
@@ -1525,6 +1607,8 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
         return 'direct-remaining-held'
     if state.get('question'):
         question = state['question']
+        if question.get('maps_ai'):
+            return 'awaiting-original-owner-reply'
         proposal = question.get('proposal') or {}
         if proposal.get('action') == 'retain':
             return 'obsolete-notice-held'

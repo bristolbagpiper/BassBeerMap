@@ -281,6 +281,10 @@ class Workflow:
         from venue_owner_candidate import stage
 
         check_payload(payload)
+        if payload['intent']['action'].startswith('maps-ai-'):
+            from bass_maps_interpretation import consume
+
+            return consume(self, payload, evidence)
         authorization = self.authorize(payload, require_public=False)
         if not authorization:
             return 'stale-or-superseded'
@@ -536,8 +540,16 @@ def main(env=os.environ):
                 or str(event.get('sender', {}).get('id')) != actor or str(env.get('GITHUB_ACTOR_ID')) != actor
                 or event.get('repository', {}).get('full_name') != REPOSITORY or len(raw) > 1000):
             raise ValueError('Rejecting dispatch outside the provisioned deterministic adapter')
-        result = workflow.consume(load_strict(raw), Evidence(),
-                                  lambda *values: production_publish(workflow, env, *values))
+        payload = load_strict(raw)
+        maps_interpretation = (isinstance(payload, dict) and isinstance(payload.get('intent'), dict)
+                               and str(payload['intent'].get('action', '')).startswith('maps-ai-'))
+        try:
+            result = workflow.consume(payload, Evidence(), lambda *values: production_publish(workflow, env, *values))
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            if not maps_interpretation:
+                raise
+            print('interpretation-verification-held')
+            return 1
         print(result)
     elif env['GITHUB_EVENT_NAME'] == 'issue_comment' and event.get('repository', {}).get('full_name') == REPOSITORY:
         from bass_maps_owner import review
@@ -547,8 +559,15 @@ def main(env=os.environ):
         if (event.get('action') == 'created' and owner_user(event.get('sender') or {}, api.owner, OWNER_ID)
                 and owner_user(event['comment'].get('user') or {}, api.owner, OWNER_ID)
                 and not event['issue'].get('pull_request')):
-            result = review(workflow, number, Evidence(), lambda *args: production_publish(workflow, env, *args),
-                            today(), event=event)
+            try:
+                result = review(workflow, number, Evidence(), lambda *args: production_publish(workflow, env, *args),
+                                today(), event=event)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                issue_body = event['issue'].get('body') or ''
+                if not any(tag in issue_body for tag in ('<!-- bass-maps-audit-case:', '<!-- bass-pin-duplicate:v1:')):
+                    raise
+                print('maps-verification-held')
+                return 1
         print(result if result != 'ignored' else workflow.intake(number, event))
     elif env['GITHUB_EVENT_NAME'] in ('schedule', 'workflow_dispatch') and not inputs.get('owner_decision'):
         scheduled = env['GITHUB_EVENT_NAME'] == 'schedule'

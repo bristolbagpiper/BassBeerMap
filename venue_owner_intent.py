@@ -265,6 +265,14 @@ def check_payload(payload):
                [('hash', DIGEST), ('head', SHA), ('evidence', DIGEST)]):
         raise ValueError('Invalid decision bindings')
     intent = payload['intent']
+    if isinstance(intent, dict) and str(intent.get('action', '')).startswith('maps-ai-'):
+        from hermes_owner_interpreter import check_maps_intent
+
+        canonical = {key: payload[key] for key in ('v', 'issue', 'comment', 'hash', 'head', 'evidence')}
+        canonical['intent'] = dict(sorted(check_maps_intent(intent).items()))
+        if len(json.dumps(canonical, separators=(',', ':'))) > 1000:
+            raise ValueError('Oversize Maps interpretation')
+        return canonical
     actions = {'clarify': set(), 'pin': {'postcode'}, 'postcode': {'postcode'}, 'address': {'postcode'}, 'trading-withdraw': set(),
                'trading-keep': {'review_by'}, 'trading-amend': {'review_by', 'status'}}
     if not isinstance(intent, dict) or not isinstance(intent.get('action'), str) or intent['action'] not in actions:

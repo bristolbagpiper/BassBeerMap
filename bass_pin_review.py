@@ -6,16 +6,17 @@ from itertools import combinations
 import re
 from time import sleep
 
-from bass_maps_assessment import (PIN_REVIEW_METRES, address_from_panel, checked_panel, observation_time,
+from bass_maps_assessment import (PIN_REVIEW_METRES, address_from_panel, checked_panel, different_directions, observation_time,
                                   published_details, visitor_approval)
 from bass_maps_case_evidence import RELEASE_LINK, link, literal, plain
 from bass_maps_case_intake import Intake, case_identity, issue_comment, issue_number
 from bass_maps_cases import HEX, VENUE, digest, signatures
+from bass_maps_direct import intent as direct_intent, listing_snapshot, new_point, panel_fact
 from bass_maps_followthrough import SETTLED, accepted_cid, field_decisions, initial_state, journal_states
 from bass_maps_lifecycle import MAX_ATTEMPTS, advance, due, evidence_scope, journal_retry, next_step, retry_record
-from bass_maps_owner import (CLOSED_REASSESSMENT, authenticated_reply, close, evidence_problem, mail, mail_current,
+from bass_maps_owner import (CLOSED_REASSESSMENT, authenticated_reply, close, comment_order, evidence_problem, mail, mail_current,
                              mail_slot, make_question, observed_cids, prior_proposal, reassessment_context, update,
-                             verified_original)
+                             same_event, verified_original)
 from directory_release import active_evidence, distance_metres, point_valid
 from google_listings import norm
 from request_pages_release import LIVE_URL
@@ -32,6 +33,9 @@ DUPLICATE_RECORD = re.compile(rf'^<!-- bass-pin-duplicate-record:v1:([1-9]\d*):(
 DUPLICATE_CHECK = re.compile(
     rf'^<!-- bass-pin-duplicate-check:v1:([1-9]\d*):({HEX}):(\d{{4}}-\d\d-\d\d):([1-3]):'
     r'(duplicate|technical|unavailable) -->$', re.M)
+DUPLICATE_OWNER = re.compile(
+    rf'^<!-- bass-pin-duplicate-owner:v1:([1-9]\d*):({HEX}):({HEX}):'
+    rf'(proposed|confirmed|dismissed):({VENUE}|none) -->$', re.M)
 DUPLICATE_LABEL = 'Investigating'
 RETRYABLE = {'technical', 'unavailable', 'unreached'}
 DELIVERY_RETRY = {'delivery-pending', 'delivery-readback-unconfirmed', 'failed-pre-send'}
@@ -137,6 +141,140 @@ def pair_claims(issues, threads):
     return claims
 
 
+def pair_receipts(issue, comments):
+    records = []
+    for comment in comments:
+        if not bot(comment.get('user')) or not DUPLICATE_OWNER.search(comment['body']):
+            continue
+        markers = DUPLICATE_OWNER.findall(comment['body'])
+        if (len(markers) != 1 or markers[0][0] != str(issue['id'])
+                or comment['created_at'] != comment['updated_at']):
+            raise ValueError('duplicate_owner_receipt_held')
+        records.append((comment, *markers[0][1:]))
+    if len({item[2] for item in records}) != len(records):
+        raise ValueError('duplicate_owner_receipt_conflict')
+    return sorted(records, key=lambda item: comment_order(item[0]))
+
+
+def pair_binding(bundle, pair, comments):
+    rows = {row['venue_id']: row for row in bundle['rows'] if row['venue_id'] in pair}
+    snapshots = [listing_snapshot(rows[venue], bundle['locations'][venue]) for venue in pair]
+    anchors = sorted({tag[3] for item in comments if bot(item.get('user'))
+                      for tag in DUPLICATE_RECORD.findall(item['body'])})
+    return digest([pair, snapshots, anchors])
+
+
+def pair_reply(workflow, number, event):
+    api = workflow.api
+
+    def fetch():
+        issue = api.request('GET', f'/{number}')
+        comments = list(api.pages(f'/{number}/comments'))
+        tags = DUPLICATE.findall(issue.get('body') or '')
+        if (issue_number(issue) != number or not bot(issue.get('user'))
+                or (issue['state'] != 'open' and not (issue['state'] == 'closed'
+                    and bot(issue.get('closed_by')) and issue.get('state_reason') == 'completed'))
+                or len(tags) != 1 or len(set(tags[0])) != 2 or tags[0] != tuple(sorted(tags[0]))
+                or case_identity(issue, comments)[0]
+                or any(tag in issue['body'] for tag in ('<!-- bass-venue-review:', '<!-- bassbeermap-trading-review:'))):
+            return None
+        pair, = tags
+        PinCases.check_pair_thread(issue, comments, pair)
+        issues = {item['number']: item for item in api.pages(query='state=all&') if issue_number(item)}
+        threads = defaultdict(list)
+        for item in api.pages('/comments'):
+            if issue_comment(item) in issues:
+                threads[issue_comment(item)].append(item)
+        if pair_claims(issues, threads).get(pair) != {number}:
+            return None
+        reply = latest_owner(issue, comments)
+        if (not reply or not same_event(event, issue, reply)
+                or any((item.get('user') or {}).get('id') == reply['user']['id'] and item['id'] > reply['id']
+                       for item in comments)
+                or not verified_original(workflow, issue, reply)):
+            return None
+        anchor = max(comment_order(item) for item in comments if
+                     bot(item.get('user')) and DUPLICATE_RECORD.search(item['body']))
+        if comment_order(reply) <= anchor:
+            return None
+        return issue, comments, pair, reply, pair_binding(workflow.bundle, pair, comments)
+
+    try:
+        found = fetch()
+        if not found:
+            return 'duplicate-reply-held'
+        issue, comments, pair, reply, binding = found
+        scope = direct_intent(reply['body'])
+        if not scope or scope['action'] not in ('duplicates', 'duplicate-survivor', 'dismiss'):
+            return 'duplicate-reply-held'
+        key = receipt_key(issue, reply)
+        prior = pair_receipts(issue, comments)
+        current = prior[-1] if prior and prior[-1][1] == binding else None
+        if issue['state'] == 'closed':
+            return 'already-recorded' if current and current[2:4] == (key, 'dismissed') else 'duplicate-reply-held'
+        if not workflow.public() or fetch() != found:
+            return 'duplicate-reply-held'
+        workflow.assert_main()
+        if current and current[2] == key:
+            if current[3] != 'dismissed':
+                return 'already-recorded'
+            outcome, selected, message = 'dismissed', 'none', None
+        elif any(item[2] == key for item in prior):
+            return 'duplicate-reply-held'
+        elif scope['action'] == 'dismiss':
+            outcome, selected = 'dismissed', 'none'
+            message = ('The owner dismissed the duplicate discrepancy recorded on this issue. '
+                       'Both listings remain as published.')
+        elif scope['action'] == 'duplicates':
+            if current and current[3] in ('proposed', 'confirmed'):
+                return 'already-recorded'
+            rows = {row['venue_id']: row for row in workflow.bundle['rows'] if row['venue_id'] in pair}
+            options = '\n'.join(f'- {literal(rows[venue]["pub_name"])}, {literal(rows[venue]["place_name"])}, '
+                                f'{literal(rows[venue]["postcode"])} · `{venue}`\n'
+                                f'  Reply `Keep listing {venue} as the survivor` to keep this ID and '
+                                'propose the other ID as an alias.'
+                                for venue in pair)
+            outcome, selected = 'proposed', 'none'
+            message = ('Choose which of these two directory records should survive the proposed consolidation. '
+                       'Both listings stay published while the choice is recorded and reviewed.\n\n' + options)
+        else:
+            selected = scope['venue']
+            if (not current or current[3] != 'proposed' or selected not in pair
+                    or comment_order(reply) <= comment_order(current[0])):
+                return 'duplicate-survivor-held'
+            first = next((item for item in comments if receipt_key(issue, item) == current[2]), None)
+            if (not first or latest_owner(issue, [first]) != first or direct_intent(first['body']) != {'action': 'duplicates'}
+                    or not verified_original(workflow, issue, first)):
+                return 'duplicate-survivor-held'
+            alias = next(venue for venue in pair if venue != selected)
+            outcome = 'confirmed'
+            message = (f'The owner chose survivor `{selected}` and proposed alias `{alias}`. '
+                       'The choice is recorded for directory review. Both listings remain published.')
+        if message:
+            if fetch() != found:
+                return 'superseded'
+            workflow.assert_main()
+            body = (f'{message}\n\n{link("Original owner reply", reply["html_url"])}\n\n'
+                    f'<!-- bass-pin-duplicate-owner:v1:{issue["id"]}:{binding}:{key}:{outcome}:{selected} -->')
+            posted = api.request('POST', f'/{number}/comments', {'body': body})
+            if issue_comment(posted) != number or not bot(posted.get('user')) or posted.get('body') != body:
+                raise RuntimeError('Duplicate decision receipt did not match')
+        if outcome != 'dismissed':
+            return 'duplicate-' + outcome
+        latest = fetch()
+        if not latest or latest[-1] != binding or pair_receipts(latest[0], latest[1])[-1][1:] != (
+                binding, key, outcome, selected):
+            return 'superseded'
+        workflow.assert_main()
+        closed = api.request('PATCH', f'/{number}', {'state': 'closed', 'state_reason': 'completed'})
+        if (issue_number(closed) != number or closed['id'] != issue['id']
+                or (closed['state'], closed['state_reason']) != ('closed', 'completed')):
+            raise RuntimeError('Duplicate closure receipt did not match')
+        return 'closed'
+    except (KeyError, TypeError, ValueError):
+        return 'duplicate-reply-held'
+
+
 def proposal_for(workflow, row, location, panel):
     # Only one field can be authorised on the original issue at a time.
     from venue_owner_maps import NamedPlace
@@ -204,6 +342,9 @@ class PinCases(Intake):
                 try:
                     comments = self.comments.get(number, [])
                     self.check_pair_thread(issue, comments, pair)
+                    if (owner := pair_receipts(issue, comments)) and owner[-1][1] == pair_binding(self.bundle, pair, comments):
+                        pairs[number] = (pair, 'owner-decision-recorded', None)
+                        continue
                     leads = static_leads.get(pair, set())
                     scope = self.pair_scope(pair, leads)
                     record = self.pair_retry(issue, comments, scope)
@@ -226,6 +367,9 @@ class PinCases(Intake):
                 states = journal_states(issue, comments, venue)
                 state = states[-1] if states else {}
                 if state.get('status') in ('scheduled', 'retained_readback', 'complete'):
+                    held.add(venue)
+                    continue
+                if state.get('direct_directions') or state.get('direct_decision'):
                     held.add(venue)
                     continue
                 revalidating = bool(state.get('question') and state.get('google_revalidation')
@@ -418,6 +562,26 @@ class PinCases(Intake):
         question = (previous or {}).get('question')
         found = (issue, previous, comments, row, location, entry)
         closed = issue['state'] == 'closed'
+        if (previous or {}).get('direct_directions'):
+            return number, 'readback-preserved'
+        if direct := (previous or {}).get('direct_decision'):
+            prior_panels = [panel_fact(item) for item in (previous.get('google_primary') or {}).get('panels', [])]
+            fact = panel_fact(panel) if panel else None
+            new_panel = bool(fact and fact not in prior_panels and not any(
+                item[1] == fact[0] and item[2] == fact[1] and item[3:5] == fact[4:]
+                and (not item[5] or item[5] == fact[3]) for item in previous['material']))
+            if new_panel:
+                saved = location.get('google_listing') or {}
+                new_panel = (material(result) or bool(panel.get('postcode') and different_directions(row, location, panel))
+                             or bool(saved and panel.get('link') != saved.get('maps_url')
+                                     and (not saved.get('place_id') or panel.get('place_id') != saved['place_id'])))
+            live = listing_snapshot(row, location)
+            if direct['listing'] == live and not new_panel:
+                return number, 'closed-preserved' if closed else 'unchanged'
+            if (field == 'maps_point' and previous['fields']['maps_point'] == 'owner_retained'
+                    and direct['listing'][4] == live[4]
+                    and (not new_panel or not new_point(previous, fact[4:]))):
+                field, kwargs = None, {}
         if duplicate:
             return number, 'duplicate-investigation'
         if (previous and not closed and (previous['status'] == 'complete'
@@ -597,6 +761,8 @@ class PinCases(Intake):
                        google_primary=report, google_material_hold=bool(material(result) or
                            assessment == 'publisher_review' and state.get('google_material_hold')), google_revalidation=None,
                        due=None, reopen=issue['state'] == 'closed', evidence_failure=None, evidence_retention=None)
+        if state.get('direct_decision'):
+            changes['direct_decision'] = None
         if archive:
             changes['google_reassessment'] = archive
         if day is not None:
@@ -668,6 +834,8 @@ class PinCases(Intake):
                 or not bot(issue.get('user')) or issue['state'] != 'open' or self.pair_claims[pair] != {number}):
             return 'duplicate-case-identity-held'
         self.check_pair_thread(issue, comments, pair)
+        if (owner := pair_receipts(issue, comments)) and owner[-1][1] == pair_binding(self.bundle, pair, comments):
+            return 'duplicate-already-recorded'
         scope = self.pair_scope(pair, duplicate_leads(self.bundle, self.registry, {}).get(pair, set()))
         prior = self.pair_retry(issue, comments, scope)
         statuses = {results[venue]['status'] for venue in pair}

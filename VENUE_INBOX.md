@@ -24,3 +24,7 @@ python -B venue_inbox.py --issues .audit-fixture/issues.json --comments .audit-f
 ```
 
 Append `--issue NUMBER` for one case. Use the GitHub preview’s digest for a GitHub apply because it also incorporates the current repository label definitions.
+
+## Direct Maps replies
+
+An open, original named Maps issue can show optional reply formats even when no owner action is requested. A direct decision is recorded on the issue and any remaining field conflicts are named in its receipt. Pair consolidation choices are recorded in the original pair thread. See [Reply directly on a Maps investigation](BASS_MAPS_CASES.md#reply-directly-on-a-maps-investigation).

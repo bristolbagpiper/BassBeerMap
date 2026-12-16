@@ -432,6 +432,16 @@ def replay_maps(workflow, number, comment, evidence, publish, day):
     workflow.assert_main()
     if number == RAMS_HEAD[0]:
         return 'use-restricted-maps-replay'
+    from bass_maps_direct import intent as direct_intent
+    from bass_maps_case_intake import issue_number
+    from venue_owner_intent import latest_owner
+
+    issue = workflow.api.request('GET', f'/{number}')
+    if not issue_number(issue):
+        return 'ineligible-maps-reply'
+    original = latest_owner(issue, list(workflow.api.pages(f'/{number}/comments')))
+    if original and original['id'] == comment and direct_intent(original['body']):
+        return review(workflow, number, evidence, publish, day, event={'issue': issue, 'comment': original})
     found = context(workflow, number)
     if not found:
         return 'ineligible-maps-reply'
@@ -471,8 +481,9 @@ def main(env=os.environ):
         result = replay_maps(workflow, number, comment, Evidence(),
                              lambda *values: production_publish(workflow, env, *values), today())
         print(json.dumps({'maps_issue': number, 'result': result}))
-        return int(result not in ('closed', 'publisher_review', 'retained-awaiting-readback',
-                                  'awaiting-readback', 'awaiting-exact-release-assets', 'awaiting-rendered-readback'))
+        return int(result not in ('closed', 'publisher_review', 'owner_question', 'retained-awaiting-readback',
+                                  'awaiting-readback', 'awaiting-exact-release-assets', 'awaiting-rendered-readback',
+                                  'already-recorded', 'clarification-recorded', 'duplicate-proposed', 'duplicate-confirmed'))
     if inputs.get('replay_replies') or inputs.get('replay_kind') not in (None, '', 'none'):
         raise ValueError('Replay inputs cannot run ordinary workflow modes')
     comment_id = inputs.get('maps_reply_comment') or ''

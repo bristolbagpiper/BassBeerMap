@@ -79,7 +79,11 @@ class ReplyReplayTests(unittest.TestCase):
 
     def test_original_maps_records_reach_event_route_with_mail_disabled(self):
         workflow, evidence, publish = Mock(spec=Workflow), Mock(), Mock()
-        issue = {'number': 100, 'id': 300, 'body': 'Original case'}
+        issue = {'number': 100, 'id': 300, 'body': 'Original case',
+                 'html_url': f'https://github.com/{REPOSITORY}/issues/100'}
+        workflow.api = Mock()
+        workflow.api.request.return_value = issue
+        workflow.api.pages.return_value = []
         reply = {'id': 200, 'body': 'Approve'}
         state = {'status': 'owner_question', 'question': {'field': 'maps_link'}}
         found = (issue, state, [], {}, {}, {})

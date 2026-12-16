@@ -8,6 +8,7 @@ from urllib.parse import unquote_plus, urlsplit
 from bass_maps_case_evidence import link, linked_sources, literal, references
 from bass_maps_cases import (IDENTITY, MAX_RECHECKS, PIN, TRIAGE_ONLY, digest, encode, feature, load_strict,
                              named_marker, parse_utc)
+from bass_maps_direct import FIELD_NAMES, listing_snapshot, new_point, observed_delta
 from bass_maps_lifecycle import MAX_ATTEMPTS, next_step
 from bass_maps_recheck import on_demand_start, target
 from directory_release import distance_metres
@@ -122,14 +123,27 @@ def request_for(state):
 
 def initial_state(issue, case, row, location, entry, previous):
     fields, basis, material, postcodes = field_decisions(case, row, location, entry)
-    if previous and (previous.get('question') or previous.get('retained_readback')) and previous['basis'] == basis and (
+    direct = (previous or {}).get('direct_decision')
+    pending = (previous or {}).get('direct_directions')
+    if pending:
+        return previous
+    if direct:
+        same_listing = direct['listing'] == listing_snapshot(row, location)
+        new_material = observed_delta(previous, material)
+        if same_listing and not new_material and postcodes['references'] == previous['postcodes']['references']:
+            return previous
+        if (previous['fields']['maps_point'] == 'owner_retained'
+                and direct['listing'][4] == listing_snapshot(row, location)[4]
+                and not any(item[0] & PIN and new_point(previous, item[3:5]) for item in new_material)):
+            fields['maps_point'] = 'owner_retained'
+    if previous and not direct and (previous.get('question') or previous.get('retained_readback')) and previous['basis'] == basis and (
             not material or all(item in previous['material'] for item in material)):
         return previous
-    if previous and previous['basis'] == basis:
+    if previous and not direct and previous['basis'] == basis:
         known = previous['material']
         if not material or all(item in known for item in material):
             return previous
-    generation = digest([basis, material])
+    generation = digest([basis, material, listing_snapshot(row, location)] if direct else [basis, material])
     if previous and generation in previous['generations']:
         return previous
     state = dict(issue=issue['number'], issue_id=issue['id'], venue=case[0], binding=case[1],
@@ -139,7 +153,7 @@ def initial_state(issue, case, row, location, entry, previous):
                 last_owner_disposition=previous.get('last_owner_disposition') if previous else None,
                 postcodes=postcodes, attempts=0, visits=0, due=None, result=None,
                 status='assessment', event=None, revision=(previous['revision'] + 1 if previous else 1))
-    if previous and previous['basis'] == basis:
+    if previous and not direct and previous['basis'] == basis:
         for field in ('postal_directions', 'maps_point'):
             if previous['fields'][field] in SETTLED - {'evidence_retained'}:
                 fields[field] = previous['fields'][field]
@@ -246,7 +260,7 @@ def read_journal(issue, comments, venue):
 def receipt_followup(state):
     return {key: value for key, value in state.items()
             if key not in ('google_primary', 'google_reassessment', 'google_revalidation', 'google_material_hold',
-                           'pin_review', 'investigation', 'approval_basis')}
+                           'pin_review', 'investigation', 'approval_basis', 'direct_decision', 'direct_directions')}
 
 
 def journal_comment(state, *, checkpoint=False):
@@ -318,7 +332,29 @@ def journal_comment(state, *, checkpoint=False):
             report.extend(literal(reason, 500) for reason in primary['supplementary'])
             if links := linked_sources(primary.get('supplementary_urls', []), limit=6):
                 report.append(links)
-    if state['status'] == 'scheduled':
+    direct = state.get('direct_decision') if not state.get('direct_directions') else None
+    if direct:
+        messages = {
+            'keep-listing': 'The owner kept the published listing as displayed. Third-party business identity '
+                            'and any unverified Maps link retain their existing verification status.',
+            'keep-pin': 'The owner retained the saved pin. The public address, name and link were left as displayed.',
+            'dismiss': 'The owner dismissed the discrepancy recorded on this issue. This decision applies to this evidence.',
+            'keep-directions': 'The owner supplied the existing visitor directions address. It remains in place.',
+            'maps-directions': 'The owner-approved visitor directions address passed rendered readback. '
+                              'The PDF directory listing remains in place.',
+        }
+        summary = messages[direct['action']]
+        if direct['remaining']:
+            summary += ' Still open: ' + ', '.join(FIELD_NAMES[field] for field in direct['remaining']) + '.'
+        else:
+            summary += ' The recorded review is settled.'
+    elif state.get('direct_directions'):
+        summary = 'The owner supplied a visitor directions address. Publication requires independent evidence and public readback.'
+    else:
+        summary = None
+    if direct or state.get('direct_directions'):
+        pass
+    elif state['status'] == 'scheduled':
         report.append(f"Targeted browser check {state['attempts'] + 1} of {MAX_RECHECKS} eligible from {state['due']}.")
     elif state['status'] == 'publisher_review' and state.get('investigation'):
         report.append(next_step(state['investigation']))
@@ -326,7 +362,7 @@ def journal_comment(state, *, checkpoint=False):
         report.append(f"Assessment held · {state['google_primary']['outcome'].removeprefix('google_primary_')}.")
     elif state['status'] in ('exhausted', 'publisher_review') and state['visits'] >= MAX_RECHECKS:
         report.append('Both targeted evidence checks are recorded. The publisher will assess the remaining fields.')
-    elif state['status'] == 'complete':
+    elif state['status'] == 'complete' and not direct:
         outcome = (state.get('google_primary') or {}).get('outcome')
         if outcome == 'google_primary_inconclusive':
             report.append('Evidence review complete. The checks established no supported correction.')
@@ -372,10 +408,10 @@ def journal_comment(state, *, checkpoint=False):
         else:
             report.append(f"Public readback is pending. The next check is due {readback['retry_on']} UTC.")
     status = state['status']
-    if status == 'scheduled':
+    if not summary and status == 'scheduled':
         due = parse_utc(state['due'])
         summary = f'No owner action yet. The next Maps check is eligible from {due:%d %b %Y at %H:%M} UTC.'
-    elif status == 'owner_question':
+    elif not summary and status == 'owner_question':
         summary = 'See the top of this issue for any current owner decision.'
         if state.get('readback_failure'):
             summary = f'Publication verification is pending. {summary}'
@@ -383,12 +419,12 @@ def journal_comment(state, *, checkpoint=False):
             summary = f'Independent evidence is still needed. {summary}'
         elif state.get('google_revalidation'):
             summary = f'The earlier question is on hold for a fresh Maps check. {summary}'
-    elif status == 'complete':
+    elif not summary and status == 'complete':
         summary = {
             'google_primary_inconclusive': 'Evidence review complete. The checks found no supported correction.',
             'google_primary_partial_agreement': 'Evidence review complete. The partial match supports keeping the visitor details.',
         }.get(outcome, 'Evidence review complete for the recorded fields.')
-    else:
+    elif not summary:
         summary = {
             'assessment': 'Maps evidence is under assessment.',
             'exhausted': 'Targeted Maps checks have ended. Publisher review remains open.',

@@ -9,6 +9,7 @@ from bass_maps_assessment import same_street, visitor_approval
 from bass_maps_case_evidence import RELEASE_LINK, link, literal, linked_sources, plain, references, source
 from bass_maps_case_intake import EVIDENCE, MARKER, PRESENTATION, RECORD, case_identity, issue_comment, issue_number
 from bass_maps_cases import HEX, MAX_RECHECKS, REPO, SHA, UUID, parse_utc, signatures
+from bass_maps_direct import FIELD_NAMES, intent as direct_intent
 from bass_maps_followthrough import JOURNAL, SETTLED, accepted_cid, actual_check, journal_states
 from bass_maps_lifecycle import next_step
 from bass_maps_owner import (CLOSED_REASSESSMENT, ELIGIBLE, approval_failure, changes_field, closed_reassessment_token,
@@ -382,6 +383,30 @@ def view(found, states, evidence):
     primary = state.get('google_primary') or {}
     outcome = primary.get('outcome')
     revalidation = state.get('google_revalidation')
+    if state.get('direct_directions'):
+        pending = state['direct_directions']
+        if reply and receipt_key(issue, reply) == pending['owner'] and 'ack' in receipt_stages(issue, comments, reply)[1]:
+            return blocked('verify the visitor directions address',
+                           'The latest reply and clarification are on this issue.',
+                           'The supplied street and postcode still require independent confirmation.')
+        return investigating('verify the visitor directions address',
+                             'Publication requires an evidence match and public readback.',
+                             'The original address reply is recorded on this issue.')
+    if direct := state.get('direct_decision'):
+        if not direct['remaining']:
+            return investigating('finish the Maps issue', 'The publisher will finish the issue.',
+                                 'The owner decision is recorded.')
+        pending = ', '.join(FIELD_NAMES[field] for field in direct['remaining'])
+        if not state.get('question'):
+            return investigating('review the remaining Maps details', f'Still open · {pending}.',
+                                 'The owner decision already recorded on this issue still applies.')
+        if reply and receipt_key(issue, reply) == (state.get('last_owner_disposition') or {}).get('owner'):
+            reply = None
+    if (reply and direct_intent(reply['body']) and original(reply)
+            and receipt_key(issue, reply) != (state.get('last_owner_disposition') or {}).get('owner')
+            and status != 'complete'):
+        return investigating('review the original Maps reply', 'See the original reply on this issue.',
+                             'The workflow checks the reply and records its scoped outcome here.')
     if status == 'complete':
         if not all(value in SETTLED for value in state['fields'].values()):
             return investigating('checking remaining Maps details', 'The publisher will review the remaining fields.',
@@ -488,6 +513,12 @@ def present(issue, comments, bundle, registry):
         if not name or not town:
             return None
         label, topic, lines = view((issue, state, comments, row, location, entry), states, evidence)
+        if (not state.get('question') and not state.get('direct_directions')
+                and (not latest_owner(issue, comments) or (state.get('direct_decision') or {}).get('remaining'))
+                and state['status'] in ('scheduled', 'publisher_review', 'assessment', 'exhausted', 'postal_evidence_held')):
+            lines.append('**Optional replies on this issue.** `Everything is correct` keeps the listing and closes the review. '
+                         '`The pin is correct` keeps the pin. `Ignore this discrepancy` closes this review. '
+                         'For directions, type `Use this address instead:` followed by the street and full UK postcode.')
         new_title = f'{name}, {town}: {topic}'
         opening = '\n\n'.join(lines)
         if not safe_markdown(opening):

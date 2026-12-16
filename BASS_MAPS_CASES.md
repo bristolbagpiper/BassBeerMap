@@ -109,3 +109,19 @@ uv run --offline --no-project --python 3.12 --with-requirements requirements.txt
 The diagnostic reports publisher order, queue protections, pin and pair eligibility, and selection for an already-processed PDF and an empty cache. It assumes publisher email is enabled. Pass `--no-mail` to match a disabled email setting. The projected clocks assume each selected investigation is reached and its existing unresolved outcome persists. The diagnostic reads the exported arrays and checked-in release only. REST captures can identify apparent original replies. Production also requires GitHub edit metadata, and the diagnostic reports the batch supported by captured edit attestations separately.
 
 The Windows pin clock pins `bass_pin_review_run.py` by blob. Restage that gate against the reviewed revision before relying on production daily dispatch. Follow the existing staging and release procedures.
+
+## Reply directly on a Maps investigation
+
+The repository owner can post a new comment on the original open GitHub Maps issue even when the issue has no question. Ordinary capitalization and spacing, plus a final period or exclamation mark, are accepted. Use one decision in the comment. Quoted replies, edited comments and ambiguous instructions are held. Existing proposal-specific reply formats still work.
+
+| Reply | Effect |
+| --- | --- |
+| `Everything is correct` | Keeps the listing as published and closes the issue with an owner receipt. Any unverified business identity or link keeps its existing verification status. |
+| `The pin is correct` | Keeps the saved pin. The issue closes if the remaining fields have no distinct recorded conflict. Otherwise the receipt names the fields still open. |
+| `Use this address instead: <street>, <postcode>` | Checks the street and full UK postcode against the venue’s existing Maps evidence route. A matching address may be published for visitor directions after protected validation. The issue records a correction only after exact public and rendered readback. The PDF is preserved. The street and postcode can also appear on separate lines. A reply without the address gets one clarification on the issue. |
+| `These are duplicates` | On a pair issue, lists both records and gives an exact reply for choosing either survivor. On a single-listing issue, asks for the second listing’s ID or link. |
+| `Ignore this discrepancy` | Closes the recorded discrepancy on that issue while keeping the current public listing or pair. Materially changed evidence may be reviewed again. |
+
+On a pair issue, reply `Keep listing <venue-id> as the survivor` using the ID from the posted options. The receipt records the survivor and proposed alias on the same issue. Both listings stay published pending directory review.
+
+A consumed direct decision retires a queued browser recheck for that issue. For a partial decision, the issue can remain open after the browser request has ended.

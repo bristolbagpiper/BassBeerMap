@@ -9,8 +9,9 @@ import tempfile
 from bass_maps_assessment import (PIN_REVIEW_METRES, address_from_panel, address_street, checked_panel, different_directions,
                                   observation_time, published_details, published_postcode, same_street, visitor_approval)
 from bass_maps_case_evidence import link, linked_sources, literal, plain, references, source
-from bass_maps_case_intake import EVIDENCE, RECORD, case_identity, issue_comment, issue_number
-from bass_maps_cases import HEX, MAX_RECHECKS, feature, signatures
+from bass_maps_case_intake import EVIDENCE, MARKER, RECORD, case_identity, issue_comment, issue_number
+from bass_maps_cases import HEX, MAX_RECHECKS, UUID, feature, signatures
+from bass_maps_direct import ADDRESS_QUALIFIER, intent as direct_intent, listing_snapshot, remaining
 from bass_maps_followthrough import (JOURNAL, SETTLED, accepted_cid, actual_check, check_history, field_decisions,
                                     initial_state, journal_comment, journal_states, read_journal)
 from bass_maps_lifecycle import MAX_ATTEMPTS, advance, due, evidence_scope, journal_retry
@@ -18,7 +19,7 @@ from directory_release import distance_metres, point_valid, venue_key
 import directions_policy as directions
 from request_pages_release import LIVE_URL
 from venue_owner_evidence import Evidence, EvidenceHold, ProviderHTTP, pc_in
-from venue_owner_intent import (GOOGLE_CID, POSTCODE, RECEIPT, body_hash, bot, digest, google_cid, latest_owner, original,
+from venue_owner_intent import (GOOGLE_CID, POSTCODE, RECEIPT, automation, body_hash, bot, digest, google_cid, latest_owner, original,
                                postcode, receipt_key, receipts, words)
 from venue_owner_maps import MapsHold, cid_url, listing_cid, publishable_maps_point
 
@@ -94,7 +95,8 @@ def bound_context(workflow, number, venue, *, expected_issue_id=None, allow_clos
             or len({comment['id'] for comment in comments}) != len(comments)
             or any(issue_comment(comment) != number or
                    (bot(comment.get('user')) and comment.get('created_at') != comment.get('updated_at')
-                    and any(marker.search(comment.get('body') or '') for marker in (JOURNAL, RECORD, EVIDENCE)))
+                    and (any(marker.search(comment.get('body') or '') for marker in (JOURNAL, RECORD, EVIDENCE))
+                         or '<!-- bass-pin-panel-lead:' in (comment.get('body') or '')))
                    for comment in comments)):
         return None
     keys, valid, anchored, _ = case_identity(issue, comments)
@@ -144,6 +146,8 @@ def authenticated_reply(workflow, found):
     reply = latest_owner(issue, comments)
     if not reply or (reply['created_at'], reply['id']) <= comment_order(introduction):
         return None
+    if state.get('direct_decision') and receipt_key(issue, reply) == (state.get('last_owner_disposition') or {}).get('owner'):
+        return None
     return verified_original(workflow, issue, reply)
 
 
@@ -159,12 +163,93 @@ def question_introduction(comments, question):
 
 
 def verified_original(workflow, issue, reply):
-    if not original(reply):
+    if not original(reply) or automation(reply):
         return False
     direct = workflow.api.request('GET', f'/comments/{reply["id"]}')
     fields = ('id', 'node_id', 'created_at', 'updated_at', 'body', 'html_url', 'user', 'performed_via_github_app')
     return reply if (all(direct.get(key) == reply.get(key) for key in fields)
                      and issue_comment(direct) == issue['number'] and workflow.api.unedited(direct)) else False
+
+
+def same_event(event, issue, reply):
+    comment = event['comment']
+    return (event['issue'].get('id') == issue['id'] and issue_number(event['issue']) == issue['number']
+            and not event['issue'].get('locked') and issue_comment(comment) == issue['number']
+            and all(comment.get(key) == reply.get(key)
+                    for key in ('id', 'node_id', 'body', 'created_at', 'updated_at', 'performed_via_github_app'))
+            and all((comment.get('user') or {}).get(key) == reply['user'].get(key) for key in ('id', 'login', 'type')))
+
+
+def direct_original(workflow, found, *, event=None):
+    issue, state, comments, row, location, entry = found
+    _, _, anchored, body_evidence = case_identity(issue, comments)
+    if (MARKER.findall(issue['body']) != [(state['venue'], 'named-listing')]
+            or not body_evidence or not body_evidence <= anchored
+            or state['binding'] != signatures(row, location)['binding_signature']
+            or any(marker in issue['body'] for marker in (
+                '<!-- bass-pin-duplicate:', '<!-- bassbeermap-trading-review:', '<!-- bass-venue-review:'))
+            or [item for item in workflow.bundle['rows'] if item['venue_id'] == state['venue']] != [row]):
+        return None, None
+    reply = latest_owner(issue, comments)
+    scope = direct_intent(reply['body']) if reply else None
+    if not scope or (event and not same_event(event, issue, reply)):
+        return None, None
+    # An automated or malformed later owner-account message must not select an older reply.
+    if any((comment.get('user') or {}).get('id') == reply['user']['id']
+           for comment in comments if comment['id'] > reply['id']):
+        return None, None
+    key = receipt_key(issue, reply)
+    pending = state.get('direct_directions') or {}
+    consumed = state.get('direct_decision') and key == (state.get('last_owner_disposition') or {}).get('owner')
+    anchors = [item for item in comments if bot(item.get('user')) and (
+        JOURNAL.search(item['body']) or EVIDENCE.search(item['body']) or '<!-- bass-pin-panel-lead:' in item['body'])]
+    # Before the first journal revision, the original bot trailer must bind
+    # the entire public release. Later revisions carry their own field binding.
+    if not state['revision'] and re.findall(
+            rf'^<!-- (?:bass-maps-audit-browser:{UUID} release:|bass-pin-panel-review:v1:)({HEX}) -->$',
+            issue['body'], re.M) != [workflow.bundle['release_id']]:
+        return None, None
+    if not anchors:
+        return None, None
+    if not consumed and pending.get('owner') != key:
+        if comment_order(reply) <= max(map(comment_order, anchors)):
+            return None, None
+        _, basis, _, _ = field_decisions([state['venue'], state['binding'], None, 0, []], row, location, entry)
+        current = (state.get('google_primary') or {}).get('current')
+        snapshot = (state.get('direct_decision') or {}).get('listing')
+        if (state['basis'] != basis or (snapshot and snapshot != listing_snapshot(row, location))
+                or (not snapshot and current and current != published_details(row, location))):
+            return None, None
+    return (reply, scope) if verified_original(workflow, issue, reply) else (None, None)
+
+
+def evidence_anchor(comments):
+    return digest([(item['id'], body_hash(item['body'])) for item in sorted(comments, key=comment_order)
+                   if bot(item.get('user')) and (EVIDENCE.search(item['body']) or
+                                                '<!-- bass-pin-panel-lead:' in item['body'])])
+
+
+def direct_pending(workflow, found, payload=None):
+    """Bind publication and recovery to the same author, listing and journal."""
+    issue, state, comments, row, location, entry = found
+    pending = state.get('direct_directions')
+    if not pending:
+        return None
+    reply, scope = direct_original(workflow, found)
+    if (not reply or scope['action'] != 'maps-directions' or pending['owner'] != receipt_key(issue, reply)
+            or state['generation'] != pending['generation'] or pending['anchor'] != evidence_anchor(comments)):
+        return None
+    current, previous = listing_snapshot(row, location), pending['listing']
+    if payload:
+        _, basis, _, _ = field_decisions([state['venue'], state['binding'], None, 0, []], row, location, entry)
+        if (current != previous or basis != state['basis']
+                or payload['comment'] != reply['id'] or payload['hash'] != body_hash(reply['body'])
+                or payload['evidence'] != digest(pending) or payload['intent'] != {'action': 'maps-directions'}):
+            return None
+    elif (current[:3] + current[4:] != previous[:3] + previous[4:]
+          or changes_field(scope, location) or not released_effect('postal_directions', entry, location, reply['html_url'])):
+        return None
+    return reply, scope
 
 
 def keeps_postcode_without_number(body):
@@ -194,7 +279,9 @@ def reply_scope(body, question, *, location=None):
         return None
     if field == 'postal_directions':
         address = re.fullmatch(rf'Use directions address: ({ADDRESS})', first, re.I)
-        return dict(action='maps-directions', address=address[1], fsa_id=fsa_id) if address else None
+        if address and not ADDRESS_QUALIFIER.search(address[1]):
+            return dict(action='maps-directions', address=address[1], fsa_id=fsa_id)
+        return None
     verb = 'Use Maps CID' if field == 'maps_link' else 'Replace the saved pin with the exact marker for Maps CID'
     match = re.fullmatch(rf'{verb} ({GOOGLE_CID})', first, re.I)
     if match and google_cid(match[1]) and (match[1] in question['cids'] or field == 'maps_link'):
@@ -230,9 +317,9 @@ def scoped_reply(body, question):
             return None
         address = correction[1].strip()
         codes = list(re.finditer(rf'\b{POSTCODE}\b', address, re.I))
-        if len(codes) != 1 or codes[0].end() != len(address) or re.search(
+        if len(codes) != 1 or codes[0].end() != len(address) or ADDRESS_QUALIFIER.search(address) or re.search(
                 r'\b(?:and (?:also |please )?(?:move|change|update|replace|set|use|keep|rename)|'
-                r'pdf|\bmaps (?:link|pin)|directory postcode|instead of|not|or)\b', address, re.I):
+                r'pdf|\bmaps (?:link|pin)|directory postcode|instead of)\b', address, re.I):
             return None
         street = address[:codes[0].start()].strip(' ,').split(',')[0]
         if not street:
@@ -279,7 +366,8 @@ def update(workflow, found, *, checkpoint=False, **changes):
     workflow.assert_main()
     updated = dict(state, **changes, revision=state['revision'] + 1)
     text = journal_comment(updated, checkpoint=checkpoint)
-    if question := changes.get('question'):
+    question = changes.get('question')
+    if question and question != state.get('question'):
         text += f'\n\n{question["text"]}\n\n<!-- bass-maps-owner-question:{question["id"]} -->'
     response = workflow.api.request('POST', f'/{issue["number"]}/comments', {'body': text})
     if issue_comment(response) != issue['number'] or not bot(response.get('user')) or response['body'] != text:
@@ -501,20 +589,32 @@ def dispose(workflow, found, fields, *, evidence=None, decision=None, close_case
     if decision:
         updates['last_owner_disposition'] = decision
         updates['evidence_retention'] = None
+        if state.get('direct_decision') and 'direct_decision' not in assessment:
+            outstanding = [field for field in state['direct_decision']['remaining'] if field != decision['field']]
+            updates['direct_decision'] = dict(state['direct_decision'], listing=listing_snapshot(row, location),
+                                             remaining=outstanding)
+            updates['status'] = 'complete' if close_case and not outstanding else 'publisher_review'
     updates.update(assessment)
-    if updates['status'] == 'complete' or fields != state['fields'] or state.get('question'):
+    if updates['status'] == 'complete' or fields != state['fields'] or state.get('question') or assessment:
         updated = update(workflow, found, **updates)
         if updates['status'] == 'complete':
             return close(workflow, found[0]['number'], updated)
     return updates['status']
 
 
-def closure_current(current):
+def closure_current(current, workflow=None):
     issue, state, comments, *_ = current
     if state.get('reconciled_notice') and not same_reconciliation_snapshot(current, state['reconciled_notice']):
         return False
     owner = latest_owner(issue, comments)
     decision = state.get('last_owner_disposition') or {}
+    if direct := state.get('direct_decision'):
+        if (direct['remaining'] or direct['listing'] != listing_snapshot(current[3], current[4])
+                or not owner or receipt_key(issue, owner) != decision.get('owner')
+                or not workflow or not verified_original(workflow, issue, owner)
+                or any((item.get('user') or {}).get('id') == owner['user']['id'] and item['id'] > owner['id']
+                       for item in comments)):
+            return False
     assessment = state.get('evidence_retention') or {}
     if (assessment and owner and receipt_key(issue, owner) not in
             (assessment.get('owner_seen'), decision.get('owner'))):
@@ -535,7 +635,11 @@ def close(workflow, number, state):
         return 'superseded'
     if not workflow.public():
         return 'awaiting-readback'
-    if not closure_current(current):
+    if state.get('direct_decision'):
+        current = context(workflow, number)
+        if not current or current[1] != state:
+            return 'superseded'
+    if not closure_current(current, workflow):
         return 'superseded'
     workflow.assert_main()
     response = workflow.api.request('PATCH', f'/{number}', {'state': 'closed', 'state_reason': 'completed'})
@@ -694,6 +798,11 @@ def authorize(workflow, payload, evidence=None):
     if not found or payload['head'] != workflow.head:
         return None
     issue, state, _, row, location, _ = found
+    if state.get('direct_directions'):
+        pending = direct_pending(workflow, found, payload)
+        if pending and not (location.get('directions_address') or {}).get('policy_verified') and changes_field(pending[1], location):
+            return found, row, pending[1]
+        return None
     question = state.get('question')
     reply = authenticated_reply(workflow, found)
     if (not question or not reply or payload['evidence'] != question['id']
@@ -795,7 +904,8 @@ def pending_readback(workflow, found, key, field, today, reason):
     attempts = count + 1
     failure = {'owner': key, 'field': field, 'attempts': attempts, 'reason': reason,
                'retry_on': (today + timedelta(days=1)).isoformat()}
-    reply = authenticated_reply(workflow, found)
+    pending = direct_pending(workflow, found)
+    reply = (pending and pending[0]) if state.get('direct_directions') else authenticated_reply(workflow, found)
     if not reply or receipt_key(found[0], reply) != key:
         return 'superseded'
     failure['publication_reply_url'] = reply['html_url']
@@ -864,13 +974,14 @@ def recover(workflow, number, *, today):
     if not found:
         return None
     issue, state, comments, row, location, entry = found
-    reply = authenticated_reply(workflow, found)
+    pending = direct_pending(workflow, found)
+    reply = (pending and pending[0]) if state.get('direct_directions') else authenticated_reply(workflow, found)
     if not reply:
         return None
     key = receipt_key(issue, reply)
     staged = receipts(comments).get(('staged', key))
     question = state['question']
-    field = question['field']
+    field = 'postal_directions' if pending else question['field']
     tag = ('maps-audit', row['venue_id'], None)
     if not staged or not workflow.effect_on_main(staged, tag, key):
         return None
@@ -914,12 +1025,18 @@ def recover(workflow, number, *, today):
         else:
             mark_point_disagreement(fields, location, approval)
     latest = context(workflow, number)
-    confirmed = authenticated_reply(workflow, latest) if latest else None
+    refreshed = direct_pending(workflow, latest) if latest and pending else None
+    confirmed = refreshed[0] if refreshed else authenticated_reply(workflow, latest) if latest and not pending else None
     if not confirmed or receipt_key(latest[0], confirmed) != key or latest[1] != state:
         return 'superseded'
     workflow.assert_main()
     workflow.record(number, 'public', key, f'The scoped Maps change was read back from the public release at `{workflow.head}`.',
                     workflow.head)
+    if pending:
+        latest = context(workflow, number)
+        if not latest or latest[1] != state or direct_pending(workflow, latest) != pending:
+            return 'superseded'
+        return settle_direct(workflow, latest, reply, 'maps-directions', fields=fields)
     return dispose(workflow, latest, fields, evidence=approval, decision={'owner': key, 'field': field, 'action': 'published',
                                                                         'url': reply['html_url']})
 
@@ -929,6 +1046,109 @@ def retain_field(workflow, found, reply, field, *, close_case=True):
     decision = {'owner': receipt_key(found[0], reply), 'field': field, 'action': 'retained', 'url': reply['html_url']}
     fields = dict(state['fields'], **{field: 'owner_retained'})
     return dispose(workflow, found, fields, decision=decision, close_case=close_case)
+
+
+def settle_direct(workflow, found, reply, action, *, fields=None):
+    issue, state, _, row, location, _ = found
+    fields = dict(state['fields']) if fields is None else fields
+    field = {'keep-pin': 'maps_point', 'keep-directions': 'postal_directions',
+             'maps-directions': 'postal_directions'}.get(action)
+    if action == 'keep-listing':
+        fields = {name: (value if value in SETTLED else 'owner_retained')
+                  for name, value in fields.items()}
+    elif action == 'keep-pin':
+        fields[field] = 'owner_retained'
+    settled = {name for name, value in fields.items() if value in {'owner_retained', 'directions_readback'}}
+    outstanding = remaining(state, row, location, settled | {field}) if field else []
+    question = state.get('question')
+    if question and (question['field'] not in outstanding or not question_current(found, question)):
+        question = None
+    decision = {'owner': receipt_key(issue, reply), 'field': field or 'listing',
+                'action': 'published' if action == 'maps-directions' else 'retained', 'url': reply['html_url']}
+    return dispose(workflow, found, fields, decision=decision, direct_directions=None,
+                   direct_decision={'action': action, 'listing': listing_snapshot(row, location),
+                                    'remaining': outstanding},
+                   status=('owner_question' if question else 'publisher_review') if outstanding else 'complete',
+                   question=question,
+                   investigation=None)
+
+
+def handle_direct(workflow, found, reply, scope, evidence, publish, today):
+    issue, state, _, row, location, _ = found
+    number, key, action = issue['number'], receipt_key(issue, reply), scope['action']
+    if key == (state.get('last_owner_disposition') or {}).get('owner'):
+        return close(workflow, number, state) if state['status'] == 'complete' else 'already-recorded'
+    if (state.get('readback_failure') or state.get('retained_readback')) and (
+            (state.get('direct_directions') or {}).get('owner') != key):
+        return 'publication-readback-held'
+    if not workflow.public():
+        return 'awaiting-readback'
+    current = context(workflow, number)
+    if not current or current != found or direct_original(workflow, current) != (reply, scope):
+        return 'superseded'
+    workflow.assert_main()
+    prompts = {
+        'missing-address': 'Please reply with the street and full UK postcode, using `Use this address instead: <street>, <postcode>`.',
+        'invalid-address': 'Please give one street and full UK postcode for visitor directions, with no other instructions.',
+        'duplicates': 'Please identify the second directory listing by its venue ID or directory link. This issue covers one listing.',
+    }
+    if action in prompts:
+        if any(bot(item.get('user')) and item['body'].startswith(prompts[action] + '\n\n')
+               and RECEIPT.search(item['body']) for item in current[2]):
+            return 'already-recorded'
+        workflow.record(number, 'ack', key, prompts[action], state['generation'])
+        return 'clarification-recorded'
+    if action in ('keep-listing', 'keep-pin', 'dismiss'):
+        return settle_direct(workflow, current, reply, action)
+    if action != 'maps-directions':
+        return 'direct-reply-held'
+    snapshot = listing_snapshot(row, location)
+    pending = state.get('direct_directions') or {}
+    if (('public', key) in receipts(current[2])
+            or (pending.get('owner') == key and pending['listing'] != snapshot)):
+        return 'superseded'
+    if (location.get('directions_address') or {}).get('policy_verified'):
+        workflow.record(number, 'ack', key, 'The published directions use a separately approved policy. '
+                        'The address is held for that policy review.', state['generation'])
+        return 'directions-policy-held'
+    if not changes_field(scope, location):
+        fields = dict(state['fields'], postal_directions='owner_retained')
+        return settle_direct(workflow, current, reply, 'keep-directions', fields=fields)
+    if not publish:
+        return 'directions-publication-held'
+    if pending.get('owner') != key:
+        pending = {'owner': key, 'generation': state['generation'], 'listing': snapshot,
+                   'anchor': evidence_anchor(current[2])}
+        question = state.get('question')
+        update(workflow, current, direct_directions=pending, status='publisher_review', due=None,
+               question=question if (question or {}).get('field') != 'postal_directions' else None)
+    payload = dict(v=1, issue=number, head=workflow.head, evidence=digest(pending), comment=reply['id'],
+                   hash=body_hash(reply['body']), intent={'action': action})
+    if not authorize(workflow, payload, evidence):
+        return 'superseded'
+    from venue_owner_candidate import stage
+
+    tag = ('maps-audit', row['venue_id'], None)
+    try:
+        with tempfile.TemporaryDirectory(prefix='bass-maps-owner-') as temporary:
+            target = Path(temporary)
+            effect = stage(workflow.root, target, tag, None, row, scope, evidence, reply, workflow.api.owner, today)
+            if not authorize(workflow, payload, evidence):
+                return 'superseded'
+            return publish(target, key, number, payload, tag, None, row, scope, reply, evidence, effect)
+    except EvidenceHold as error:
+        latest = context(workflow, number)
+        if not latest or not direct_pending(workflow, latest, payload):
+            return 'superseded'
+        workflow.assert_main()
+        if str(error) == 'maps-directions-reply-differs-from-checked-panel':
+            message = ('The submitted street and postcode differ from the checked Maps business address. '
+                       'Please reply with the confirmed visitor street and full UK postcode.')
+        else:
+            message = ('The publisher could not verify a full street and postcode against a bound Maps business '
+                       'for this listing. The original reply is held for independent evidence.')
+        workflow.record(number, 'ack', key, message, state['generation'])
+        return 'directions-evidence-held'
 
 
 def replay_rams_head_reply(workflow):
@@ -1097,8 +1317,16 @@ def scheduled_work(workflow, found, day, *, allow_mail, duplicates):
     if status == 'scheduled':
         return 'windows-reserved'
     if status == 'complete':
-        return ('closure' if all(value in SETTLED for value in state['fields'].values()) and closure_current(found)
+        return ('closure' if (state.get('direct_decision') or all(value in SETTLED for value in state['fields'].values()))
+                and closure_current(found, workflow)
                 else 'closure-held')
+    if pending := state.get('direct_directions'):
+        if ('staged', pending['owner']) in receipts(comments) and direct_pending(workflow, found):
+            failure = state.get('readback_failure') or {}
+            return 'readback-not-due' if day.isoformat() < failure.get('retry_on', '') else 'readback'
+        return 'direct-address-held'
+    if state.get('direct_decision') and not state.get('question'):
+        return 'direct-remaining-held'
     if status == 'retained_readback':
         retained = state['retained_readback']
         reply = latest_owner(issue, comments)
@@ -1216,13 +1444,20 @@ def publisher_order(cohorts, day):
 
 
 def review(workflow, number, evidence, publish, today, *, event=None, allow_mail=False, notice_only=False, scheduled=False):
+    event_body = (event['issue'].get('body') or '') if event else ''
+    if '<!-- bass-pin-duplicate:v1:' in event_body:
+        from bass_pin_review import pair_reply
+
+        return pair_reply(workflow, number, event)
     if notice_only and number in CLOSED_REASSESSMENT:
         found = reassessment_context(workflow, number)
         if not found:
             return 'reassessment-held'
         if found[0]['state'] == 'closed':
             return reassess_closed(workflow, found, evidence, allow_mail=allow_mail)
-    if number == directions.ISSUE and not notice_only:
+    is_direct = (event and any(kind == 'named-listing' for _, kind in MARKER.findall(event_body))
+                 and direct_intent(event['comment'].get('body') or ''))
+    if number == directions.ISSUE and not notice_only and not is_direct:
         found = directions_context(workflow)
         if found and (found[5].get('reviewed_postal_address') or {}).get('policy') == directions.RULE:
             result = recover_directions(workflow, found)
@@ -1230,8 +1465,23 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
                 return result
     found = context(workflow, number)
     if not found:
+        if is_direct:
+            venue = candidates(workflow.api, include_closed=True).get(number)
+            closed = bound_context(workflow, number, venue, allow_closed=True)
+            if (closed and closed[0]['state'] == 'closed' and bot(closed[0].get('closed_by'))
+                    and closed[0].get('state_reason') == 'completed' and closed[1].get('direct_decision')):
+                reply, _ = direct_original(workflow, closed, event=event)
+                if reply and receipt_key(closed[0], reply) == (closed[1].get('last_owner_disposition') or {}).get('owner'):
+                    return 'already-recorded'
+            return 'direct-reply-held'
         return 'ignored'
     issue, state, _, row, location, entry = found
+    if is_direct:
+        reply, scope = direct_original(workflow, found, event=event)
+        if not reply:
+            return 'direct-reply-held'
+        return (recover(workflow, number, today=today) if state.get('direct_directions') else None) or handle_direct(
+            workflow, found, reply, scope, evidence, publish, today)
     from bass_pin_review import duplicate_members
 
     duplicates = duplicate_members(workflow.api) if scheduled or not state.get('question') else set()
@@ -1239,6 +1489,8 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
         cohort = scheduled_work(workflow, found, today, allow_mail=allow_mail, duplicates=duplicates)
         if cohort not in SCHEDULE_PRIORITY:
             return cohort
+    if state.get('direct_directions'):
+        return recover(workflow, number, today=today) or 'direct-address-held'
     if ((location.get('directions_address') or {}).get('policy_verified')
             and (state.get('question') or {}).get('field') == 'postal_directions'):
         if notice_only:
@@ -1258,7 +1510,7 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
                         (state.get('google_reassessment') and latest_owner(issue, found[2]))):
         return 'existing-disposition-or-reply-held'
     if state['status'] == 'complete':
-        if any(value not in SETTLED for value in state['fields'].values()):
+        if not state.get('direct_decision') and any(value not in SETTLED for value in state['fields'].values()):
             update(workflow, found, status='publisher_review')
             return 'publisher_review'
         return close(workflow, number, state)
@@ -1269,6 +1521,8 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
             workflow, found, reply, evidence, publish, today, scheduled=scheduled)
     if state['status'] == 'scheduled':
         return 'evidence-check-scheduled'
+    if state.get('direct_decision') and not state.get('question'):
+        return 'direct-remaining-held'
     if state.get('question'):
         question = state['question']
         proposal = question.get('proposal') or {}

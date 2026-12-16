@@ -213,7 +213,7 @@ class Intake:
                 self.evidence_comment(issue, key, f'Audit evidence recorded for this case.\n\n{evidence_tag}\n{review_tag}')
                 return dict(decision, disposition='recovered')
             if key[1] == 'named-listing' and (previous := read_journal(issue, comments, key[0])):
-                if previous.get('pin_review') and previous['binding'] == case[1]:
+                if previous.get('pin_review') and not previous.get('direct_decision') and previous['binding'] == case[1]:
                     panels = (previous.get('google_primary') or {}).get('panels', [])
                     named = [(feature(url), named_marker(url)) for _, _, url in case[4]]
                     if all(not cid or any(panel['cid'] == cid and panel['marker'] == point for panel in panels)
@@ -252,7 +252,15 @@ class Intake:
         may_reopen = not owner or (original(owner) and accepted_owner.get('owner') == receipt_key(issue, owner))
         if not anchored:
             raise ValueError('followup_requires_immutable_issue_anchor')
-        if previous and previous.get('pin_review') and previous['binding'] == case[1]:
+        direct = previous and (previous.get('direct_decision') or previous.get('direct_directions'))
+        if check and direct:
+            return dict(result, disposition='recheck_held')
+        if direct and issue['state'] == 'closed':
+            may_reopen = (may_reopen and owner and accepted_owner.get('owner') == receipt_key(issue, owner)
+                          and self.api.unedited(owner))
+        if previous and previous.get('direct_directions') and previous['binding'] != case[1]:
+            return result
+        if previous and previous.get('pin_review') and not direct and previous['binding'] == case[1]:
             if check:
                 return dict(result, disposition='recheck_held')
             followup = receipt_followup(previous)
@@ -266,7 +274,8 @@ class Intake:
         if issue['state'] != 'open' and not check and previous and bot(issue.get('closed_by')):
             assessed = initial_state(issue, case, self.rows[key[0]], self.bundle['locations'][key[0]],
                                      self.registry['venues'][key[0]], previous)
-            reopening = (previous['status'] == 'complete' and assessed != previous and bool(assessed['material'])
+            reopening = (previous['status'] == 'complete' and assessed != previous and
+                         (bool(assessed['material']) or bool(previous.get('direct_decision')))
                          and may_reopen)
             if previous.get('reopen') and previous['binding'] == case[1] and may_reopen:
                 assessed, reopening = previous, True
@@ -352,24 +361,30 @@ class Intake:
                 issue = self.issues[number]
                 comments = self.comments.get(number, [])
                 _, valid, anchored, _ = case_identity(issue, comments)
-                if issue['state'] != 'closed' or issue.get('state_reason') != 'completed' or not valid or not anchored:
+                if not valid or not anchored:
                     continue
                 try:
                     latest = read_journal(issue, comments, key[0])
                 except (ValueError, KeyError, TypeError):
                     continue
-                if not latest or latest['status'] != 'complete' or not latest.get('evidence_retention'):
+                direct = latest and (latest.get('direct_decision') or latest.get('direct_directions'))
+                if not latest or (not direct and (
+                        latest['status'] != 'complete' or not latest.get('evidence_retention'))):
                     continue
                 try:
                     issue, comments, anchored, _ = self.live_thread(number, key)
-                    if (issue['state'] != 'closed' or issue.get('state_reason') != 'completed'
-                            or not bot(issue.get('closed_by')) or not anchored
-                            or read_journal(issue, comments, key[0]) != latest):
+                    if (not anchored or issue.get('locked') or read_journal(issue, comments, key[0]) != latest
+                            or (not direct and (issue['state'] != 'closed' or issue.get('state_reason') != 'completed'
+                                                or not bot(issue.get('closed_by'))))):
                         continue
                 except (OSError, ValueError, KeyError, TypeError):
                     continue
                 completed.append({field: latest[field] for field in ('venue', 'binding', 'issue', 'issue_id', 'revision',
                                                                      'status', 'due', 'attempts', 'visits', 'result')})
+                # V4 acknowledges the end of the browser request separately from
+                # any remaining publisher work on the original issue.
+                if direct:
+                    completed[-1].update(status='complete', due=None)
             if completed:
                 receipt['completed_followups'] = completed
         for case in self.payload['cases']:

@@ -54,7 +54,8 @@ jobs:
        github.event.comment.user.id == 85064083 && github.event.sender.id == 85064083 &&
        (contains(github.event.issue.body, '<!-- bassbeermap-trading-review:v1:') ||
         contains(github.event.issue.body, '<!-- bass-venue-review:') ||
-        contains(github.event.issue.body, '<!-- bass-maps-audit-case:')))
+        contains(github.event.issue.body, '<!-- bass-maps-audit-case:') ||
+        contains(github.event.issue.body, '<!-- bass-pin-duplicate:v1:')))
     concurrency:
       group: directory-data
       queue: max
@@ -91,7 +92,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python venue_owner_workflow.py intake
       - name: Process repository owner trading replies in JavaScript
-        if: github.event_name == 'issue_comment' && !contains(github.event.issue.body, '<!-- bass-maps-audit-case:')
+        if: github.event_name == 'issue_comment' && !contains(github.event.issue.body, '<!-- bass-maps-audit-case:') && !contains(github.event.issue.body, '<!-- bass-pin-duplicate:v1:')
         env:
           GH_TOKEN: ${{ github.token }}
           BASS_OWNER_DECISION_WORKER: '1'

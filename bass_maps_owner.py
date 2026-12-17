@@ -11,7 +11,8 @@ from bass_maps_assessment import (PIN_REVIEW_METRES, address_from_panel, address
 from bass_maps_case_evidence import link, linked_sources, literal, plain, references, source
 from bass_maps_case_intake import EVIDENCE, MARKER, RECORD, case_identity, issue_comment, issue_number
 from bass_maps_cases import HEX, MAX_RECHECKS, UUID, feature, signatures
-from bass_maps_direct import ADDRESS_QUALIFIER, identity_check_pending, intent as direct_intent, listing_snapshot, remaining
+from bass_maps_direct import (ADDRESS_QUALIFIER, identity_check_pending, intent as direct_intent, listing_snapshot,
+                              remaining, same_published_name)
 from bass_maps_followthrough import (JOURNAL, SETTLED, accepted_cid, actual_check, check_history, field_decisions,
                                     initial_state, journal_comment, journal_states, read_journal)
 from bass_maps_lifecycle import MAX_ATTEMPTS, advance, due, evidence_scope, journal_retry
@@ -21,7 +22,7 @@ from request_pages_release import LIVE_URL
 from venue_owner_evidence import Evidence, EvidenceHold, ProviderHTTP, pc_in
 from venue_owner_intent import (GOOGLE_CID, POSTCODE, RECEIPT, automation, body_hash, bot, digest, google_cid, latest_owner, original,
                                postcode, receipt_key, receipts, words)
-from venue_owner_maps import MapsHold, cid_url, listing_cid, publishable_maps_point
+from venue_owner_maps import MapsHold, NamedPlace, cid_url, listing_cid, publishable_maps_point
 
 
 ELIGIBLE = {'assessment', 'scheduled', 'exhausted', 'postal_evidence_held', 'owner_reply_preserved',
@@ -317,7 +318,7 @@ def scoped_reply(body, question):
         return retain
     if APPROVAL.fullmatch(reply):
         proposal = question['proposal']
-        return None if proposal['action'] == 'choose-maps-link' else dict(proposal)
+        return None if proposal['action'] in ('choose-maps-link', 'compare') else dict(proposal)
     reply = re.sub(r'^(?:actually|no),\s*', '', reply, count=1, flags=re.I)
 
     if field == 'postal_directions':
@@ -342,6 +343,8 @@ def scoped_reply(body, question):
             return None
         return dict(action='maps-directions', street=street, postcode=postcode(codes[0][0]))
 
+    if question['proposal']['action'] == 'compare':
+        return None
     value = rf'({GOOGLE_CID}|https://(?:www\.)?google\.com/maps(?:\?cid={GOOGLE_CID}|/place/[^\s<>]+))'
     if field == 'maps_link':
         match = re.fullmatch(rf'(?:(?:please )?(?:use|set|change|replace) (?:(?:the )?(?:Google )?Maps '
@@ -408,7 +411,7 @@ def assess_address(workflow, found, evidence):
         return None, error
 
 
-def make_question(found, field, *, address=None, checked=None, point=None, pin_review=False):
+def make_question(found, field, *, address=None, checked=None, point=None, pin_review=False, observation=None):
     issue, state, _, row, location, entry = found
     current_cid = accepted_cid(location)
     listing = location.get('google_listing') or {}
@@ -422,7 +425,15 @@ def make_question(found, field, *, address=None, checked=None, point=None, pin_r
              f'Pin `{location["lat"]}, {location["lng"]}`. Maps link {public_link}.')
     sources = []
     street = published.get('street') or (address or {}).get('street')
-    if field == 'postal_directions':
+    if observation and (field == 'maps_point' and not point or field == 'postal_directions' and not address):
+        label = FIELD_NAMES_FOR_QUESTION[field]
+        keep = 'Keep the published pin' if field == 'maps_point' else 'Keep the published directions'
+        call = ('Is the saved pin in the right spot for visitors?' if field == 'maps_point'
+                else 'Which street and postcode should visitors use?')
+        proposal = dict(action='compare', evidence=digest(observation['panel']))
+        text = f'{call} Reply **keep existing** or describe what needs correcting on this issue.'
+        alternative = ''
+    elif field == 'postal_directions':
         keep = 'Keep the published directions' if published else 'Leave the directions address blank'
         if not address or not address['street'] or not address['postcode']:
             return None
@@ -431,6 +442,8 @@ def make_question(found, field, *, address=None, checked=None, point=None, pin_r
             return None
         if address.get('named_place'):
             proposal.update(cid=address['cid'], named_place=address['named_place'])
+        if observation:
+            proposal['observed'] = True
         sources = [address.get('link')]
         text = f"Show **{literal(address['street'])}, {address['postcode']}** as the directions address."
         if published:
@@ -483,28 +496,59 @@ def make_question(found, field, *, address=None, checked=None, point=None, pin_r
         text += f' Sources: {source_links}.'
     if pin_review:
         proposal['pin_review'] = True
-    prompt = ('Reply **approve** or **keep existing** on this issue.' if pin_review else
+    prompt = ('' if proposal['action'] == 'compare' else
+              'Which postcode should visitors use? Reply with the postcode or **keep existing**.' if
+              observation and field == 'postal_directions' and street and same_street(street, address['street']) else
+              'Reply **approve** or **keep existing** on this issue.' if pin_review else
               'Which Maps listing should the directory link to? Reply with one Maps CID or **keep existing**.'
               if proposal['action'] == 'choose-maps-link' else
               f'**Should I follow this recommendation for the {label.lower()}?** '
               f'Reply **approve**, **keep existing**, or {alternative}.')
-    text = f'### Owner decision — {label}\n\n{facts}\n\n{text}\n\n{prompt}'
+    if observation:
+        panel = observation['panel']
+        marker = panel['marker']
+        current_address = ', '.join(filter(None, [published.get('street') or row['place_name'],
+                                                  published_postcode(row, location)]))
+        observed = (f'**Published visitor directions:** {literal(current_address)}.\n\n'
+                    f'**Google Maps, {literal(observation["at"])}:** '
+                    f'{link(literal(panel["name"]), panel["link"])} at {literal(panel["address"])}. '
+                    f'Marker `{marker["lat"]}, {marker["lng"]}` '
+                    f'({distance_metres(location, marker):.2f} m from the saved pin).')
+        if field == 'postal_directions':
+            observed += '\n\nThis decision covers visitor directions only. The PDF listing, pin and Maps link stay as published.'
+        elif field == 'maps_point':
+            observed += '\n\nThe PDF listing, visitor directions and Maps link stay as published.'
+        facts = f'{facts}\n\n{observed}'
+    text = f'### Owner decision — {label}\n\n{facts}\n\n{text}\n\n{prompt}'.rstrip()
     identifier = digest([issue['id'], state['revision'] + 1, field, scope, proposal, text])
     return dict(id=identifier, scope=scope, field=field, retain=keep, proposal=proposal,
                 street=street, current_cid=current_cid, text=text)
+
+
+FIELD_NAMES_FOR_QUESTION = {'postal_directions': 'Directions address', 'maps_point': 'Saved BassBeerMap pin'}
 
 
 def mail_slot(found, question):
     # Preserve historical reservations. Exact pin review decisions have their
     # own evidence binding, including when the proposal materially changes.
     key = digest([found[0]['id'], question['field']])
+    reconciled = any(state.get('reconciled_field') == question['field']
+                     for state in journal_states(found[0], found[2], found[1]['venue']))
+    slot = delivery_slot(found[2], key)
+    if not reconciled and slot[0] in ('already-accepted', 'uncertain'):
+        return slot
     if question['proposal'].get('pin_review'):
         key = digest([key, question['proposal'], question['scope']])
-    if any(state.get('reconciled_field') == question['field']
-           for state in journal_states(found[0], found[2], found[1]['venue'])):
+    elif question['proposal'].get('observed') or question['proposal']['action'] == 'compare':
+        key = digest([key, question['proposal'], question['scope']])
+    if reconciled:
         # Delivery of the retired retention notice used the legacy slot.
         key = digest([key, 'actionable-after-reconciliation'])
-    stages = receipts(found[2])
+    return delivery_slot(found[2], key)
+
+
+def delivery_slot(comments, key):
+    stages = receipts(comments)
     for ordinal in range(3):
         delivery = digest([key, ordinal])
         outcome = stages.get(('mail', delivery))
@@ -539,37 +583,36 @@ def mail(workflow, number, question, *, expected_pin=None):
     if question.get('maps_ai'):
         return 'no-owner-decision-needed'
     if (question.get('proposal') or {}).get('action') not in (
-            'maps-directions', 'maps-link', 'maps-point', 'choose-maps-link'):
+            'maps-directions', 'maps-link', 'maps-point', 'choose-maps-link', 'compare'):
         return 'no-owner-decision-needed'
     found = context(workflow, number)
-    pin_review = question['proposal'].get('pin_review')
     if not mail_current(workflow, found, question, expected_pin=expected_pin):
         return 'superseded'
     if not workflow.public():
         return 'awaiting-public-readback'
-    status, key, delivery = mail_slot(found, question)
+    return deliver_question(workflow, number, question['text'], mail_slot(found, question),
+                            lambda: ((current[2] if mail_current(workflow, current, question, expected_pin=expected_pin)
+                                      else None) if (current := context(workflow, number)) else None))
+
+
+def deliver_question(workflow, number, question_text, slot, read_current):
+    status, key, delivery = slot
     if not delivery:
         return status
-    if pin_review:
-        workflow.assert_main()
+    workflow.assert_main()
     reserved = workflow.record(number, 'reserved', delivery, 'One owner question email reserved.')
-    if pin_review and not reserved:
+    if not reserved:
         return 'uncertain'
-    current = context(workflow, number)
-    if pin_review:
-        # From the moment a reservation may exist, a failed readback must
-        # never put this delivery back into the unsent retry path.
-        if not mail_current(workflow, current, question, expected_pin=expected_pin):
-            return 'uncertain'
-        stages = receipts(current[2])
-        if ('reserved', delivery) not in stages or ('mail', delivery) in stages:
-            return 'uncertain'
-    elif (not current or current[1].get('question') != question or authenticated_reply(workflow, current) is not None
-          or not question_current(current, question)):
-        return 'superseded'
+    try:
+        comments = read_current()
+    except (OSError, ValueError, RuntimeError, LookupError):
+        return 'uncertain'
+    stages = receipts(comments) if comments is not None else {}
+    if ('reserved', delivery) not in stages or ('mail', delivery) in stages:
+        return 'uncertain'
     workflow.assert_main()
     try:
-        message = re.sub(r'\[([^]]+)\]\(<([^>]+)>\)', r'\1 (\2)', question['text'])
+        message = re.sub(r'\[([^]]+)\]\(<([^>]+)>\)', r'\1 (\2)', question_text)
         message = unescape(message.replace('### ', '').replace('**', '').replace('`', ''))
         result = workflow.send({'subject': f'BassBeerMap case #{number} needs a decision',
                                 'body': f'{message}\n\n{workflow.api.url(number)}\n',
@@ -623,6 +666,16 @@ def dispose(workflow, found, fields, *, evidence=None, decision=None, close_case
         updated = update(workflow, found, audit=audit, **updates)
         if updates['status'] == 'complete':
             return close(workflow, found[0]['number'], updated)
+        previous = (state.get('question') or {}).get('proposal') or {}
+        if (decision and decision['field'] == 'postal_directions' and not updated.get('question')
+                and (previous.get('observed') or previous.get('action') == 'compare')):
+            from bass_pin_review import duplicate_members
+
+            current = context(workflow, found[0]['number'])
+            if current and current[1] == updated:
+                next_work = recorded_work(current, duplicate_members(workflow.api))
+                if next_work and next_work[1]:
+                    resolve_recorded(workflow, current, next_work, allow_mail=False, notice_only=False)
     return updates['status']
 
 
@@ -865,9 +918,19 @@ def authorize(workflow, payload, evidence=None):
             return None
     if not changes_field(scope, location):
         return None
-    if relies_on_postal_proposal(reply['body'], question, location, scope):
+    observed_postal = (scope['action'] == 'maps-directions' and not question.get('maps_ai')
+                       and ((question.get('proposal') or {}).get('observed') or
+                            (question.get('proposal') or {}).get('action') == 'compare'))
+    if observed_postal or relies_on_postal_proposal(reply['body'], question, location, scope):
         address = checked_address(workflow, found, evidence if evidence is not None else Evidence())
-        if not supported_proposal(question, address):
+        if observed_postal:
+            if (not address or scope.get('postcode') != address['postcode']
+                    or words(scope.get('street') or '') != words(address['street'])
+                    or (question['proposal'].get('named_place') and
+                        question['proposal']['named_place'] != address['named_place'])):
+                return None
+            scope = dict(scope, street=address['street'], postcode=address['postcode'])
+        elif not supported_proposal(question, address):
             return None
         scope = dict(scope, cid=address['cid'], named_place=address['named_place'])
     return found, row, scope
@@ -1288,7 +1351,9 @@ def handle_reply(workflow, found, reply, evidence, publish, today, *, scheduled=
     if not scope:
         label = {'postal_directions': 'directions street and postcode', 'maps_link': 'Maps visitor link',
                  'maps_point': 'saved pin'}[question['field']]
-        prompt = ('Please reply with one of the listed Maps CIDs or keep the current setting.'
+        prompt = ('Please describe what differs or reply keep existing.'
+                  if (question.get('proposal') or {}).get('action') == 'compare' else
+                  'Please reply with one of the listed Maps CIDs or keep the current setting.'
                   if (question.get('proposal') or {}).get('action') == 'choose-maps-link' else
                   'Please reply approve or keep existing on this issue.'
                   if (question.get('proposal') or {}).get('pin_review') else
@@ -1344,6 +1409,8 @@ def handle_reply(workflow, found, reply, evidence, publish, today, *, scheduled=
         with tempfile.TemporaryDirectory(prefix='bass-maps-owner-') as temporary:
             target = Path(temporary)
             effect = stage(workflow.root, target, tag, None, row, scope, evidence, reply, workflow.api.owner, today)
+            if not publish:
+                return 'directions-publication-held'
             return publish(target, key, number, payload, tag, None, row, scope, reply, evidence, effect)
     except EvidenceHold as error:
         return record_approval_failure(workflow, found, key, today, error, scheduled=scheduled)
@@ -1379,7 +1446,8 @@ def scheduled_work(workflow, found, day, *, allow_mail, duplicates):
             and (state.get('question') or {}).get('field') == 'postal_directions'):
         return 'readback'
     if status == 'scheduled':
-        return 'windows-reserved'
+        return ('decision' if not latest_owner(issue, comments) and (work := recorded_work(found, duplicates))
+                and work[1] else 'windows-reserved')
     if status == 'complete':
         return ('closure' if (state.get('direct_decision') or all(value in SETTLED for value in state['fields'].values()))
                 and closure_current(found, workflow)
@@ -1389,7 +1457,7 @@ def scheduled_work(workflow, found, day, *, allow_mail, duplicates):
             failure = state.get('readback_failure') or {}
             return 'readback-not-due' if day.isoformat() < failure.get('retry_on', '') else 'readback'
         return 'direct-address-held'
-    if state.get('direct_decision') and not state.get('question'):
+    if state.get('direct_decision') and not state.get('question') and not recorded_work(found, duplicates):
         return 'direct-remaining-held'
     if status == 'retained_readback':
         retained = state['retained_readback']
@@ -1439,14 +1507,12 @@ def scheduled_work(workflow, found, day, *, allow_mail, duplicates):
             return 'pin-notice-blocked'
         if not allow_mail or not mail_slot(found, question)[2]:
             return 'awaiting-owner-or-delivery-held'
+        if proposal.get('observed') or proposal.get('action') == 'compare':
+            return 'decision'
         _, record = investigation(found, question=True)
         if not due(record, day):
             return 'notice-evidence-held' if record['attempts'] >= MAX_ATTEMPTS else 'notice-not-due'
         return 'notice'
-    if row['venue_id'] in duplicates:
-        return 'duplicate-evidence-held'
-    if state.get('pin_review'):
-        return 'pin-review-owned'
     if status == 'owner_reply_preserved':
         return 'unbound-reply-preserved'
     if (reply := latest_owner(issue, comments)) and not (
@@ -1454,16 +1520,28 @@ def scheduled_work(workflow, found, day, *, allow_mail, duplicates):
                 (state.get('last_owner_disposition') or {}).get('owner'),
                 (state.get('evidence_retention') or {}).get('owner_seen'))):
         return 'unbound-reply-preserved'
+    if work := recorded_work(found, duplicates):
+        return 'decision' if work[1] else 'no-change'
+    if row['venue_id'] in duplicates:
+        return 'duplicate-evidence-held'
+    if state.get('pin_review'):
+        return 'pin-review-owned'
     _, record = investigation(found)
+    report = state.get('google_primary') or {}
+    if (record and record == state.get('investigation') and record['outcome'] == 'conflict'
+            and report.get('outcome') == 'google_primary_conflict' and not report.get('problems')
+            and any(panel.get('postcode') for panel in report.get('panels', []))
+            and report.get('current') == published_details(row, location)):
+        return 'checked-conflict-held'
     if not due(record, day):
         return 'investigation-exhausted' if record['attempts'] >= MAX_ATTEMPTS else 'investigation-not-due'
-    outcome = (state.get('google_primary') or {}).get('outcome')
+    outcome = report.get('outcome')
     return 'technical' if outcome in ASSESSMENT_PRIORITY else 'assessment'
 
 
 def publisher_batch(workflow, day, *, allow_mail):
     """Classify the full conflict-checked census before spending review slots."""
-    from bass_pin_review import duplicate_members
+    from bass_pin_review import DUPLICATE, duplicate_members, pair_notice_work
 
     duplicates = duplicate_members(workflow.api)
     cohorts = {}
@@ -1474,6 +1552,14 @@ def publisher_batch(workflow, day, *, allow_mail):
                                if found else 'case-binding-held')
         except (OSError, ValueError, RuntimeError, LookupError, TypeError):
             cohorts[number] = 'case-read-held'
+    for issue in workflow.api.pages(query='state=open&'):
+        if issue_number(issue) and DUPLICATE.search(issue.get('body') or ''):
+            try:
+                work = pair_notice_work(workflow, issue['number'], allow_mail=allow_mail)
+                pending = work and (not work[3] or 'Action required' not in work[5] or work[6])
+                cohorts[issue['number']] = 'decision' if pending else 'pair-held-or-settled'
+            except (OSError, ValueError, RuntimeError, LookupError, TypeError):
+                cohorts[issue['number']] = 'case-read-held'
     return publisher_order(cohorts, day), cohorts
 
 
@@ -1510,6 +1596,10 @@ def publisher_order(cohorts, day):
 
 
 def review(workflow, number, evidence, publish, today, *, event=None, allow_mail=False, notice_only=False, scheduled=False):
+    if notice_only:
+        if event:
+            return 'ignored'
+        publish = None
     event_body = (event['issue'].get('body') or '') if event else ''
     if '<!-- bass-pin-duplicate:v1:' in event_body:
         from bass_pin_review import pair_reply
@@ -1519,6 +1609,12 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
         if result == 'duplicate-reply-held' and not direct_intent(event['comment'].get('body') or ''):
             return capture_pair(workflow, number, event) or result
         return result
+    if notice_only or scheduled:
+        from bass_pin_review import DUPLICATE, pair_notice
+
+        issue = workflow.api.request('GET', f'/{number}')
+        if DUPLICATE.search(issue.get('body') or ''):
+            return pair_notice(workflow, number, allow_mail=allow_mail, notice_only=notice_only)
     if notice_only and number in CLOSED_REASSESSMENT:
         found = reassessment_context(workflow, number)
         if not found:
@@ -1569,9 +1665,11 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
     duplicates = duplicate_members(workflow.api) if scheduled or not state.get('question') else set()
     if scheduled:
         cohort = scheduled_work(workflow, found, today, allow_mail=allow_mail, duplicates=duplicates)
-        if cohort not in SCHEDULE_PRIORITY:
+        if cohort not in SCHEDULE_PRIORITY and cohort not in ('decision', 'no-change'):
             return cohort
     if state.get('direct_directions'):
+        if notice_only:
+            return 'existing-disposition-or-reply-held'
         return recover(workflow, number, today=today) or 'direct-address-held'
     if ((location.get('directions_address') or {}).get('policy_verified')
             and (state.get('question') or {}).get('field') == 'postal_directions'):
@@ -1601,9 +1699,7 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
     if reply:
         return recover(workflow, number, today=today) or handle_reply(
             workflow, found, reply, evidence, publish, today, scheduled=scheduled)
-    if state['status'] == 'scheduled':
-        return 'evidence-check-scheduled'
-    if state.get('direct_decision') and not state.get('question'):
+    if state.get('direct_decision') and not state.get('question') and not recorded_work(found, duplicates):
         return 'direct-remaining-held'
     if state.get('question'):
         question = state['question']
@@ -1616,7 +1712,8 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
             update(workflow, found, status='publisher_review', question=None)
             return 'superseded'
         if proposal:
-            if question['field'] == 'postal_directions':
+            recorded = proposal.get('observed') or proposal['action'] == 'compare'
+            if question['field'] == 'postal_directions' and not recorded:
                 address, error = assess_address(workflow, found, evidence)
                 if error:
                     return held_revalidation(workflow, found, error, day=today)
@@ -1626,7 +1723,7 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
                     return replace_postal_question(workflow, found, address)
             elif proposal.get('pin_review') and state.get('google_revalidation'):
                 return 'pin-review-awaiting-fresh-check'
-            elif allow_mail:
+            elif allow_mail and not recorded and mail_slot(found, question)[2]:
                 if hold := revalidate_visitor_question(workflow, found, evidence, proposal, day=today):
                     return hold
             if allow_mail:
@@ -1634,6 +1731,17 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
                 if notice_only:
                     return f'notice-{result}'
             return 'awaiting-original-owner-reply'
+    if state['status'] == 'owner_reply_preserved':
+        return 'unbound-reply-preserved'
+    owner = latest_owner(issue, found[2])
+    if not owner or (receipt_key(issue, owner) == (state.get('last_owner_disposition') or {}).get('owner')
+                     and verified_original(workflow, issue, owner)):
+        if work := recorded_work(found, duplicates):
+            return resolve_recorded(workflow, found, work, allow_mail=allow_mail, notice_only=notice_only)
+    if state['status'] == 'scheduled':
+        return 'evidence-check-scheduled'
+    if owner and notice_only:
+        return 'existing-disposition-or-reply-held'
     if state.get('pin_review'):
         return 'pin-review-awaiting-fresh-check'
     if row['venue_id'] in duplicates:
@@ -1919,10 +2027,7 @@ def ambiguous_assessment(found, problems, fields, reasons):
     if not any(item['kind'] == 'ambiguous' for item in problems):
         reasons.append('The exact business panel was unavailable. The comparison can be retried.')
         return 'google_primary_unavailable', None
-    if differences := secondary_disagreements(row, location, entry):
-        reasons.extend(differences)
-        reasons.append('Google did not resolve the recorded visitor-details discrepancy. Further review is needed.')
-        return 'google_primary_conflict', None
+    reasons.extend(secondary_disagreements(row, location, entry))
     checks = check_history(state)
     if (prior_material_hold(state) or state['material']
             or any(category in ('identity_conflict', 'pin_conflict') for check in checks
@@ -1950,6 +2055,134 @@ def panels_disagree(left, right):
             or distance_metres(left['marker'], right['marker']) > 50)
 
 
+def panel_question(found, panel, at, fields):
+    """Compare an exact business panel, independently of lookup and retry status."""
+    _, state, _, row, location, entry = found
+    if not panel.get('postcode'):
+        return None
+    marker = panel['marker']
+    place = NamedPlace(panel['cid'], panel['name'], panel['address'], marker['lat'], marker['lng'], panel['place_id'])
+    approval = visitor_approval(place)
+    observation = dict(panel=panel, at=at)
+    directions = location.get('directions_address') or {}
+    point = {key: location[key] for key in ('lat', 'lng')}
+    postal = different_directions(row, location, panel) and not (
+        directions.get('policy_verified') or fields['postal_directions'] in
+        {'owner_retained', 'directions_readback', 'reviewed_directions'} or
+        (directions.get('owner_reviewed') and (entry.get('reviewed_postal_address') or {}).get('review_url')))
+    gap = distance_metres(location, marker) > PIN_REVIEW_METRES and not (
+        fields['maps_point'] in {'owner_retained', 'approved_saved_point', 'retained_reviewed_point', 'exact_visitor_readback'} or
+        any(item.get('google_point') == point for item in entry.get('maps_point_approvals', [])))
+    if gap:
+        fields['maps_point'] = 'checked_marker_disagreement'
+    elif fields['maps_point'] not in SETTLED and not state['material']:
+        fields['maps_point'] = 'primary_agrees'
+    if not state['material'] and not fields['maps_name'].startswith('checked_') and fields['maps_name'] != 'owner_retained':
+        fields['maps_name'] = 'primary_agrees'  # The panel reader bound the business.
+    if postal:
+        fields['postal_directions'] = 'checked_directions_change'
+        address = (dict(address_from_panel(panel), named_place=digest(approval)) if panel['street'] else None)
+        if fields['maps_link'] == 'no_verified_public_link' and not location.get('google_listing'):
+            fields['maps_link'] = 'evidence_retained'
+        return make_question(found, 'postal_directions', address=address, observation=observation)
+    if not gap:
+        return None
+    if fields['postal_directions'] not in SETTLED:
+        fields['postal_directions'] = 'primary_agrees'
+    listing = location.get('google_listing') or {}
+    if fields['maps_link'] in ('no_verified_public_link', 'check_saved_link') and (
+            not listing or listing == approval['google_link']):
+        fields['maps_link'] = 'evidence_retained'
+    return make_question(found, 'maps_point', observation=observation)
+
+
+def recorded_panel(found):
+    _, state, _, row, location, _ = found
+    report = state.get('google_primary') or {}
+    panels = report.get('panels', [])
+    current = published_details(row, location)
+    observed = report.get('current') or {}
+    if (len(panels) != 1 or not panels[0].get('postcode') or
+            report.get('outcome') in ('google_primary_technical', 'google_primary_unavailable',
+                                      'google_primary_ambiguous', 'google_primary_inconclusive') or
+            observed_cids(state) - {panels[0]['cid']}):
+        return None
+    if current != observed:
+        if ((state.get('last_owner_disposition') or {}).get('field') != 'postal_directions'
+                or any(current[key] != observed.get(key) for key in current if key not in ('street', 'postcode'))):
+            return None
+    return panels[0], report['at']
+
+
+def unsupported_comparison(found):
+    issue, state, comments, row, location, _ = found
+    report = state.get('google_primary') or {}
+    outcome = report.get('outcome')
+    history = journal_states(issue, comments, state['venue'])
+    checked_conflict = any((prior.get('google_primary') or {}).get('panels') or prior.get('question')
+                           for prior in history)
+    return (outcome in ('google_primary_ambiguous', 'google_primary_unavailable')
+            and not report.get('panels') and report.get('current') == published_details(row, location)
+            and not any(problem.get('kind') == 'technical' for problem in report.get('problems', []))
+            and not checked_conflict and not state.get('direct_decision')
+            and not state.get('last_owner_disposition') and not state.get('question')
+            and not state['material'] and not observed_cids(state)
+            and not any(value.startswith('checked_') for field, value in state['fields'].items() if field != 'maps_point')
+            and not any(category == 'trading_conflict' for check in check_history(state)
+                        for category, _ in check['observations']))
+
+
+def recorded_work(found, duplicates):
+    issue, state, comments, row, location, _ = found
+    fields = dict(state['fields'])
+    if panel := recorded_panel(found):
+        history = journal_states(issue, comments, state['venue'])
+        question = panel_question(found, *panel, fields)
+        if question and not (row['venue_id'] in duplicates and question['field'] != 'postal_directions'):
+            if not prior_proposal(history, state['binding'], question):
+                return fields, question
+        details = panel[0]
+        if (not question and row['venue_id'] not in duplicates and state.get('pin_review')
+                and not state['material'] and not different_directions(row, location, details)
+                and same_published_name(row, location, details)
+                and not any(report.get('panels') and report.get('outcome') == 'google_primary_conflict'
+                            for prior in history[:-1] if (report := prior.get('google_primary')))
+                and not any(value.startswith('checked_') for field, value in fields.items() if field != 'maps_point')
+                and not location.get('google_listing') and distance_metres(location, details['marker']) <= PIN_REVIEW_METRES):
+            return {field: value if value in SETTLED else 'evidence_retained' for field, value in fields.items()}, None
+    if row['venue_id'] not in duplicates and unsupported_comparison(found):
+        return {field: value if value in SETTLED else 'evidence_retained' for field, value in fields.items()}, None
+    return None
+
+
+def resolve_recorded(workflow, found, work, *, allow_mail, notice_only):
+    issue, state, *_ = found
+    number = issue['number']
+    if not workflow.public():
+        return 'awaiting-readback'
+    if context(workflow, number) != found:
+        return 'superseded'
+    fields, question = work
+    if not question:
+        exact = recorded_panel(found)
+        reasons = [(
+            'The checked business and marker agree with the published visitor settings.'
+            if exact else 'The recorded lookup did not establish a match for this business or a supported correction.'
+        ) + ' The published listing and visitor settings stay as they are.']
+        report = dict(state['google_primary'], outcome='complete' if exact else 'google_primary_inconclusive',
+                      reasons=reasons)
+        updated = update(workflow, found, status='complete', fields=fields, due=None, google_primary=report,
+                         google_material_hold=False, investigation=None, evidence_retention=retention(found, reasons))
+        return close(workflow, number, updated)
+    update(workflow, found, status='owner_question', fields=fields, question=question, due=None,
+           google_material_hold=True, google_revalidation=None, investigation=None)
+    if allow_mail:
+        result = mail(workflow, number, question)
+        if notice_only:
+            return f'notice-{result}'
+    return 'awaiting-original-owner-reply'
+
+
 def primary_decision(workflow, found, checked, problems, fields, reasons):
     _, state, _, row, location, entry = found
     if any(item['kind'] == 'technical' for item in problems):
@@ -1967,6 +2200,9 @@ def primary_decision(workflow, found, checked, problems, fields, reasons):
         return 'google_primary_conflict', None
 
     if not panel['postcode']:
+        if len(checked) > 1:
+            reasons.append('The partial panel leaves distinct Maps listings unresolved.')
+            return 'google_primary_conflict', None
         reasons.append('The saved CID, numbered street and nearby building marker agree. '
                        f'Google displays outward postcode {panel["outward_postcode"]} only.')
         if prior_material_hold(state):
@@ -1996,9 +2232,13 @@ def primary_decision(workflow, found, checked, problems, fields, reasons):
             fields['postal_directions'] = 'reviewed_directions'
         reasons.append('The owner-reviewed directions remain in place.')
     elif different_directions(row, location, panel):
+        if not owner_pin and distance_metres(location, panel['marker']) > PIN_REVIEW_METRES:
+            fields['maps_point'] = 'checked_marker_disagreement'
         if not address['street']:
             reasons.append('The checked postcode differs from visitor directions and the panel lacks a usable street.')
-            return 'google_primary_conflict', None
+            fields['postal_directions'] = 'checked_directions_change'
+            return 'owner_question', make_question(found, 'postal_directions',
+                                                    observation=dict(panel=panel, at=observation_time()))
         reasons.append('The checked panel has a materially different postcode or street for visitor directions.')
         fields['postal_directions'] = 'checked_directions_change'
         return 'owner_question', make_question(found, 'postal_directions', address=address)
@@ -2008,8 +2248,8 @@ def primary_decision(workflow, found, checked, problems, fields, reasons):
                        if panel['street'] else
                        'The panel confirms the postcode and supplies no usable street. The published street is retained.')
     approval = visitor_approval(place)
-    if not current and not owner_link:
-        reasons.append('The panel establishes a checked visitor destination distinct from the published link or directory search.')
+    if not current and (saved or saved_id) and not owner_link:
+        reasons.append('The panel establishes a checked visitor destination distinct from the published link.')
         fields['maps_link'] = 'checked_destination_change'
         return 'owner_question', make_question(found, 'maps_link', address=address,
                                                  checked={cid: item[0] for cid, item in checked.items()})
@@ -2027,8 +2267,7 @@ def primary_decision(workflow, found, checked, problems, fields, reasons):
         reasons.append('The published Place ID matches the checked Google business.')
     else:
         if fields['maps_link'] not in SETTLED:
-            fields['maps_link'] = 'owner_retained'
-        reasons.append('The owner-reviewed Maps link remains in place.')
+            fields['maps_link'] = 'evidence_retained'
 
     delta = distance_metres(location, panel['marker'])
     reasons.append(f'The checked marker is {delta:.0f} metres from the saved point.')
@@ -2036,14 +2275,18 @@ def primary_decision(workflow, found, checked, problems, fields, reasons):
         if fields['maps_point'] not in SETTLED:
             fields['maps_point'] = 'approved_saved_point'
         reasons.append('The reviewed or owner-retained point remains in place.')
-    elif delta > 50:
+    elif delta > PIN_REVIEW_METRES:
         fields['maps_point'] = 'checked_marker_disagreement'
-        if current and saved and publishable_maps_point(workflow.root, row, panel['marker']):
+        if delta > 50 and current and saved and publishable_maps_point(workflow.root, row, panel['marker']):
             return 'owner_question', make_question(found, 'maps_point', address=address, point=approval)
-        reasons.append('The checked marker differs materially and cannot be proposed under the current link and pin rules.')
-        return 'google_primary_conflict', None
+        reasons.append('The checked marker differs from the saved point.')
+        return 'owner_question', make_question(found, 'maps_point', observation=dict(panel=panel, at=observation_time()))
     else:
         fields['maps_point'] = 'primary_agrees'
+    if len(checked) > 1 and not owner_link:
+        fields['maps_name'] = 'checked_identity_disagreement'
+        reasons.append('The checked panels still identify different Maps listings.')
+        return 'google_primary_conflict', None
     return 'complete', None
 
 

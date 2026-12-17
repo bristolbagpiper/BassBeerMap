@@ -19,6 +19,7 @@ import unittest
 import bass_maps_owner as owner
 from bass_maps_case_intake import Intake
 from bass_maps_cases import RECEIPT_VERSION, digest
+from bass_pin_review import DUPLICATE
 from hermes_bass_maps_cases import keep_followups, verify_receipt
 from venue_review_cases import BOT
 
@@ -66,13 +67,26 @@ class OfflineInventoryApi:
             return copy.deepcopy(next(c for group in self.comments.values() for c in group if c["id"] == wanted))
         if method == "PATCH" and match:
             number = int(match[1])
-            if number != self.target or payload != {"state": "closed", "state_reason": "completed"}:
+            issue = self.issues[number]
+            closure = {"state": "closed", "state_reason": "completed"}
+            if DUPLICATE.search(issue["body"]) and owner.bot(issue.get("user")):
+                labels = {label["name"] for label in issue.get("labels", [])}
+                unmanaged = labels - {"Action required", "Investigating", "Blocked", "Approved"}
+                allowed = (closure, dict(closure, labels=sorted(unmanaged)))
+                if "Action required" in labels:
+                    allowed += ({"labels": sorted(unmanaged | {"Blocked"})},)
+            else:
+                allowed = (closure,)
+            if number != self.target or payload not in allowed:
                 raise AssertionError("Only the selected issue may be closed")
-            if self.fail_close:
+            if self.fail_close and payload.get("state") == "closed":
                 raise OSError("Simulated interruption before closure")
             self.mutations.append((method, number, copy.deepcopy(payload)))
-            self.issues[number].update(payload, closed_by=BOT)
-            return copy.deepcopy(self.issues[number])
+            if "labels" in payload:
+                issue["labels"] = [{"name": name} for name in payload["labels"]]
+            if payload.get("state") == "closed":
+                issue.update(closure, closed_by=BOT)
+            return copy.deepcopy(issue)
         if method == "POST" and endpoint == f"/{self.target}/comments":
             number = self.target
             comment_id = max(c["id"] for group in self.comments.values() for c in group) + 1

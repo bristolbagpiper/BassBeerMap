@@ -470,7 +470,8 @@ class MapsOwnerTests(unittest.TestCase):
         for kind in ('ambiguous', 'technical', 'unavailable'):
             with self.subTest(kind=kind):
                 self.evidence.primary = lambda *_: (_ for _ in ()).throw(MapsHold(f'google-primary-{kind}-test'))
-                expected = 'google-primary-conflict' if kind == 'ambiguous' else f'google-primary-{kind}'
+                # Supplementary records remain visible, even when Google establishes no comparison.
+                expected = f'google-primary-{kind}'
                 self.assertEqual(self.review(mail=True), expected)
                 writes = list(self.api.writes)
                 self.assertEqual(self.review(mail=True), expected)

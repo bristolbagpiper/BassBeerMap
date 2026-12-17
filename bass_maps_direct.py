@@ -92,6 +92,23 @@ def identity_check_pending(state, settled):
             and (state.get('google_primary') or {}).get('outcome') == 'google_primary_technical')
 
 
+def same_published_name(row, location, panel):
+    current, observed = row['pub_name'], panel.get('name') or ''
+    if norm(current) == norm(observed):
+        return True
+    street = words((location.get('directions_address') or {}).get('street') or '')
+    saved = listing_cid((location.get('google_listing') or {}).get('maps_url'))
+    if (not street or words(panel.get('street') or '') != street
+            or not saved or panel.get('cid') != saved
+            or (panel.get('marker') or {}) != {axis: location.get(axis) for axis in ('lat', 'lng')}
+            or panel.get('postcode') != published_postcode(row, location)):
+        return False
+    # Expand only a terminal legal suffix, with the public CID and premises unchanged.
+    legal_suffix = r'(?i)\s+ltd\.?$'
+    return norm(re.sub(legal_suffix, ' limited', current.strip())) == norm(
+        re.sub(legal_suffix, ' limited', observed.strip()))
+
+
 def remaining(state, row, location, settled):
     """Use recorded conflicts and proposals. An absent link alone is inconclusive."""
     pending = set()
@@ -110,14 +127,16 @@ def remaining(state, row, location, settled):
     listing = location.get('google_listing') or {}
     saved = listing_cid(listing.get('maps_url'))
     observed_cids = {item[1] for item in material} | {panel['cid'] for panel in panels}
-    if (any(panel.get('link') != listing.get('maps_url')
+    if ((saved or listing.get('place_id')) and any(panel.get('link') != listing.get('maps_url')
             and (not listing.get('place_id') or panel.get('place_id') != listing['place_id'])
             for panel in panels)
             or (saved and observed_cids - {saved}) or len(observed_cids) > 1):
         pending.add('maps_link')
     name = norm(row['pub_name'])
-    if (len({panel['cid'] for panel in panels}) > 1
-            or any(panel.get('name') and norm(panel['name']) != name for panel in panels)
-            or any(item[2] and item[2] != name for item in material)):
+    corroborated_names = {(panel['cid'], norm(panel.get('name') or '')) for panel in panels
+                          if same_published_name(row, location, panel)}
+    if (len({panel['cid'] for panel in panels}) > 1 or
+            any(not same_published_name(row, location, panel) for panel in panels) or
+            any(item[2] and item[2] != name and (item[1], item[2]) not in corroborated_names for item in material)):
         pending.add('maps_name')
     return [field for field in FIELD_NAMES if field in pending and field not in settled]

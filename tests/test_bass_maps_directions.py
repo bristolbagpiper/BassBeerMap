@@ -1,5 +1,6 @@
 """Offline acceptance of the scoped directions policy and publisher readback."""
 
+from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from email.message import Message
 from email.utils import format_datetime
@@ -9,7 +10,7 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from bass_maps_cases import signatures
@@ -215,16 +216,36 @@ class DirectionsPolicyTests(unittest.TestCase):
         self.assertEqual(state['fields']['postal_directions'], 'directions_readback')
         self.assertEqual(state['directions_policy_readback'], after['directions_policy_readback'])
         location = published.bundle['locations'][policy.VENUE]
-        panel = NamedPlace('123456789', policy.NAME, '132-134 Bridge Road, NR33 9JT',
+        self.assertFalse(location.get('google_listing'))
+        postal = published.registry['venues'][policy.VENUE]['reviewed_postal_address']
+        before_policy = deepcopy((location, postal))
+        panel = NamedPlace('123456789', policy.NAME, f'{policy.STREET}, {policy.POSTCODE}',
                            location['lat'], location['lng'])
-        result = review(published, 55, Evidence(primary=lambda *_: panel),
-                        lambda *_: self.fail('Unexpected publication'), self.day)
-        self.assertEqual(result, 'awaiting-original-owner-reply')
+        lookup = Mock(return_value=panel)
+        evidence = Evidence(primary=lookup)
+
+        def check_agreement():
+            return review(published, policy.ISSUE, evidence,
+                          lambda *_: self.fail('Unexpected publication'), self.day, allow_mail=True)
+
+        self.assertEqual(location['directions_address']['street'], policy.STREET)
+        self.assertEqual(location['directions_address']['postcode'], policy.POSTCODE)
+        self.assertEqual(check_agreement(), 'closed')
         state = read_journal(self.issue, self.api.comments, policy.VENUE)
-        self.assertEqual(state['question']['field'], 'maps_link')
+        self.assertEqual(state['status'], 'complete')
+        self.assertIsNone(state['question'])
+        self.assertEqual(state['fields']['maps_link'], 'evidence_retained')
         self.assertEqual(state['fields']['postal_directions'], 'directions_readback')
         self.assertEqual(state['directions_policy_readback'], after['directions_policy_readback'])
-        self.assertTrue(all(method == 'POST' and route == '/55/comments' for method, route in self.api.writes))
+        self.assertEqual((location, postal), before_policy)
+        closed = self.api.request('GET', f'/{policy.ISSUE}')
+        self.assertEqual((closed['id'], closed['state'], closed['state_reason'], closed['closed_by']),
+                         (policy.ISSUE_ID, 'closed', 'completed', BOT))
+        self.assertEqual(self.api.writes[-2:], [('POST', f'/{policy.ISSUE}/comments'), ('PATCH', f'/{policy.ISSUE}')])
+        writes = list(self.api.writes)
+        self.assertEqual(check_agreement(), 'ignored')
+        self.assertEqual(self.api.writes, writes)
+        lookup.assert_called_once()
 
     def test_contact_fallback_is_only_for_stale_homepage(self):
         scenarios = (

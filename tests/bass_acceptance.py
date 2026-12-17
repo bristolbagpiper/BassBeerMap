@@ -47,7 +47,7 @@ BUSINESS = (
         ('An approved link and its follow-up pin decision share the original issue',
          'test_bass_pin_review.PinReviewTests.test_link_readback_prioritizes_pin_on_the_same_issue'),
         ('The 34 highlights report ambiguous and unavailable results and deduplicate likely premises',
-         'test_bass_pin_review.PinReviewTests.test_ambiguous_duplicate_and_unavailable_results_have_no_owner_question'),
+         'test_bass_pin_review.PinReviewTests.test_unverified_results_stay_in_coverage_and_the_bound_pair_gets_one_question'),
         ('Co-location alone does not trigger a duplicate investigation',
          'test_bass_pin_review.PinReviewTests.test_duplicate_detection_requires_business_evidence_beyond_colocation'),
         ('The boundary is strictly over 10 metres and missing evidence holds the original question',

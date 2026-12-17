@@ -7,7 +7,7 @@ import re
 
 from bass_maps_cases import (APP_ACTOR, APP_LOGIN, HEX, INPUT_LIMIT, MAX_RECHECKS, MAX_RECHECK_AGE, MAX_SNAPSHOT_AGE,
                              RECEIPT_VERSION, REPO, TRADING, UUID, VENUE, baseline,
-                             case_key, digest, feature, load_strict, matches, named_marker, parse_utc, read_bytes, signatures, utc_now,
+                             case_key, digest, load_strict, matches, parse_utc, read_bytes, signatures, utc_now,
                              validate_payload)
 from bass_maps_case_evidence import describe
 from bass_maps_followthrough import (SETTLED, initial_state, journal_comment, next_due, read_journal,
@@ -213,12 +213,6 @@ class Intake:
                 self.evidence_comment(issue, key, f'Audit evidence recorded for this case.\n\n{evidence_tag}\n{review_tag}')
                 return dict(decision, disposition='recovered')
             if key[1] == 'named-listing' and (previous := read_journal(issue, comments, key[0])):
-                if previous.get('pin_review') and not previous.get('direct_decision') and previous['binding'] == case[1]:
-                    panels = (previous.get('google_primary') or {}).get('panels', [])
-                    named = [(feature(url), named_marker(url)) for _, _, url in case[4]]
-                    if all(not cid or any(panel['cid'] == cid and panel['marker'] == point for panel in panels)
-                           for cid, point in named):
-                        return dict(decision, disposition='closed_identical' if closed else 'reused')
                 current = initial_state(issue, case, self.rows[identifier], self.bundle['locations'][identifier],
                                         self.registry['venues'][identifier], previous)
                 if current == previous:
@@ -271,10 +265,13 @@ class Intake:
         if previous and previous.get('pin_review') and not direct and previous['binding'] == case[1]:
             if check:
                 return dict(result, disposition='recheck_held')
-            followup = receipt_followup(previous)
-            if issue['state'] == 'closed' and previous['status'] != 'complete':
-                followup.update(status='closed_externally', due=None)
-            return dict(result, followup=followup)
+            assessed = initial_state(issue, case, self.rows[key[0]], self.bundle['locations'][key[0]],
+                                     self.registry['venues'][key[0]], previous)
+            if assessed == previous or owner and not may_reopen:
+                followup = receipt_followup(previous)
+                if issue['state'] == 'closed' and previous['status'] != 'complete':
+                    followup.update(status='closed_externally', due=None)
+                return dict(result, followup=followup)
         if check and (not previous or previous['binding'] != case[1] or case[2] not in anchored
                       or issue['id'] != check['issue_id']):
             return dict(result, disposition='recheck_held')

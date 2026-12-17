@@ -8,7 +8,8 @@ from bass_maps_case_evidence import literal
 from bass_maps_case_intake import EVIDENCE, RECORD, issue_comment, issue_number
 from bass_maps_direct import FIELD_NAMES, identity_check_pending, intent as direct_intent, listing_snapshot, remaining
 from hermes_owner_interpreter import MAPS_FIELDS, MAPS_VERSION, MODEL, maps_prompt
-from venue_owner_intent import OWNER_ID, POSTCODE, body_hash, bot, digest, google_cid, latest_owner, postcode, receipt_key, receipts
+from venue_owner_intent import (OWNER_ID, POSTCODE, body_hash, bot, digest, google_cid, latest_owner, postcode,
+                               receipt_key, receipts, words)
 from venue_review_cases import owner_user
 
 
@@ -235,7 +236,10 @@ def capture_named(workflow, found, event):
         in_readback = question.get('maps_ai') and ('staged', receipt_key(issue, reply)) in receipts(comments)
         if scope and (in_readback or owner.question_current(found, question)):
             text = reply['body'].strip().rstrip('.!').strip()
-            if (scope['action'] != 'maps-directions' or question.get('maps_ai') or owner.APPROVAL.fullmatch(text)
+            proposal = question.get('proposal') or {}
+            exact_postcode = (proposal.get('observed') and scope.get('postcode') == proposal.get('postcode')
+                              and words(scope.get('street') or '') == words(proposal['street']))
+            if (scope['action'] != 'maps-directions' or exact_postcode or question.get('maps_ai') or owner.APPROVAL.fullmatch(text)
                     or re.match(r'^(?:please )?use directions address:', text, re.I)
                     or (re.match(r'^(?:please )?use \d', text, re.I) and ADDRESS.fullmatch(text))):
                 return None

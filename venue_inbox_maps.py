@@ -185,6 +185,10 @@ def action_view(found, question, *, retry=False):
     issue, state, _, row, location, entry = found
     field, proposal = question['field'], question['proposal']
     action = proposal['action']
+    if action == 'compare' or proposal.get('observed'):
+        title = ('which postcode should visitors use?' if field == 'postal_directions'
+                 else 'is the saved pin in the right place?')
+        return 'Action required', title, question['text'].split('\n\n')[1:]
     current = current_setting(field, location, row)
     choices = ['approve', 'keep existing']
     alternative = ''
@@ -281,7 +285,7 @@ def question_view(found, states, question, reply, revalidation):
             digest([issue['id'], initial['revision'], field, question['scope'], proposal, question['text']])):
         raise ValueError('invalid original Maps question')
     if proposal['action'] not in ({'maps-link', 'choose-maps-link'} if field == 'maps_link' else
-                                  {'maps-directions' if field == 'postal_directions' else 'maps-point'}):
+                                  {'compare', 'maps-directions' if field == 'postal_directions' else 'maps-point'}):
         raise ValueError('cross-field Maps question')
     title = f'checking the {FIELDS[field]}'
     if field == 'postal_directions' and (location.get('directions_address') or {}).get('policy_verified'):

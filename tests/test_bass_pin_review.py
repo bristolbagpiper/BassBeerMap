@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from bass_maps_assessment import visitor_approval
 from bass_maps_cases import payloads, project
-from bass_maps_followthrough import journal_comment, journal_states, read_journal, receipt_followup
+from bass_maps_followthrough import journal_comment, journal_states, read_journal
 from bass_maps_owner import context, publisher_batch, review, update
 from bass_pin_review import PinCases, compare, duplicate_leads
 from bass_pin_review_run import (IMPORT, MAIN, REVIEW, DailyPinGitHub, checkpoint, empty_progress, load_progress,
@@ -229,8 +229,8 @@ class CaseApi(OwnerApi):
 
     def request(self, method, endpoint, payload=None):
         issue = super().request(method, endpoint, payload)
-        if method == 'POST' and not endpoint and payload.get('labels'):
-            labels = [{'name': name, 'color': self.labels[name]} for name in payload['labels']]
+        if payload and 'labels' in payload and (method == 'PATCH' or method == 'POST' and not endpoint):
+            labels = [{'name': name, 'color': self.labels.get(name, 'd73a4a')} for name in payload['labels']]
             self.issues[issue['number']]['labels'] = issue['labels'] = labels
         return issue
 
@@ -546,7 +546,7 @@ class PinReviewTests(unittest.TestCase):
         self.assertEqual(len(self.api.issues), 1)
         self.assertEqual(len(self.sent), 2)
 
-    def test_ambiguous_duplicate_and_unavailable_results_have_no_owner_question(self):
+    def test_unverified_results_stay_in_coverage_and_the_bound_pair_gets_one_question(self):
         selected, _ = select(self.bundle, empty_progress('f' * 64), 'retrospective', '', DAY)
         self.assertEqual(len(selected), 34)
         results, pairs = self.perform(selected, mode='retrospective')
@@ -560,16 +560,11 @@ class PinReviewTests(unittest.TestCase):
         for row in ('Bridge House', 'Mid Boldon Club (PMC)'):
             venue = next(i for i in selected if self.ids[i]['pub_name'] == row)
             self.assertEqual(results[venue]['status'], 'ambiguous')
-            issue = results[venue]['issue']
-            self.assertIsNone(context(self.work, issue)[1]['question'])
-            shown = present(self.api.issues[issue], self.api.thread_comments(issue), self.bundle, self.registry)
-            self.assertEqual(shown['label'], 'Investigating')
-            metres = f'{results[venue]["metres"]:.2f}'.rstrip('0').rstrip('.')
-            self.assertIn(f'unverified Maps marker ({metres} m)', shown['title'])
-            self.assertIn(f'An unverified Maps marker is {metres} m from the saved pin.', shown['body'])
-            self.assertIn('Google Maps did not confirm that the marker belongs to this pub.', shown['body'])
+            self.assertIsNone(results[venue]['issue'])
+            self.assertGreater(results[venue]['metres'], 10)
         self.assertEqual([v for v in self.roebucks if v in results and results[v]['issue']], [])
-        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(sum('two separate venues' in message['body'] for message in self.sent), 1)
+        self.assertEqual({label['name'] for label in self.api.issues[duplicates[0]['issue']]['labels']}, {'Action required'})
         self.api.writes.clear()
         self.perform(selected, mode='retrospective')
         self.assertFalse(self.api.writes)
@@ -577,52 +572,26 @@ class PinReviewTests(unittest.TestCase):
     def test_same_pdf_adopts_a_legacy_highlight_without_recreating_the_case(self):
         venue = next(venue for venue, row in self.ids.items() if row['pub_name'] == 'Bridge House'
                      and self.bundle['locations'][venue].get('new_or_returning'))
-        number = self.perform([venue])[0][venue]['issue']
+        current, observations, status = build_projection(self.public, ids=[(venue, 'ambiguous')])
+        payload = next(payloads(current, status, project(current, observations, status, self.public)))
+        number = legacy_intake(self.api, payload, self.public)['cases'][0]['issue']
         original = self.journal(number, venue)
-        self.assertTrue(original['pin_review'] and original['google_material_hold'])
-        self.assertNotIn('investigation', original)
-
-        def daily(day, *, unreached=False):
-            progress = empty_progress('f' * 64)
-            progress['priority'] = [venue]  # The PDF highlight pass already ran.
-            cases = PinCases(self.work, self.public[0], write=True, allow_mail=True)
-            inventory = cases.investigations(day)
-            selected, rotated = select(self.bundle, progress, 'daily', '', day, investigations=inventory)
-            self.assertNotIn(venue, rotated)
-            if venue in selected:
-                if unreached:
-                    with patch('bass_pin_review_run.scan', return_value={venue: {'status': 'unreached', 'metres': None}}):
-                        run(self.work, self.public[0], [venue], mode='daily', evidence=self.evidence,
-                            investigations=inventory, cases=cases, day=day)
-                else:
-                    run(self.work, self.public[0], [venue], mode='daily', evidence=self.evidence,
-                        investigations=inventory, cases=cases, day=day)
-            return venue in selected
-
-        self.assertTrue(daily(DAY, unreached=True))
+        for _ in range(2):
+            comparison = self.perform([venue])[0][venue]
+            self.assertEqual(comparison['issue'], number)
+            self.assertEqual(comparison['status'], 'ambiguous')
         self.assertEqual(self.journal(number, venue), original)
-        for attempt in range(1, 4):
-            day = DAY + timedelta(days=attempt - 1)
-            self.assertTrue(daily(day))
-            current = self.journal(number, venue)
-            self.assertEqual(current['investigation']['attempts'], attempt)
-            self.assertEqual(current['google_primary'], original['google_primary'])
-            self.assertFalse(daily(day))
-            self.assertEqual(self.journal(number, venue), current)
-        self.assertFalse(daily(DAY + timedelta(days=3)))
         self.assertEqual(self.api.issues[number]['state'], 'open')
         self.assertEqual(len(self.api.issues), 1)
         self.assertFalse(self.sent)
-        self.assertNotIn('investigation', receipt_followup(current))
-        self.assertNotIn('pin_review', receipt_followup(current))
 
-    def test_duplicate_pair_consumes_a_slot_only_with_both_results(self):
+    def test_established_duplicate_pair_does_not_consume_another_recheck_slot(self):
         _, reports = self.perform(list(self.roebucks))
         number = next(report['issue'] for report in reports if tuple(report['venues']) == self.roebucks)
         cases = PinCases(self.work, self.public[0], write=True, allow_mail=True)
         held, _, pairs = cases.investigations(DAY)
         self.assertTrue(set(self.roebucks) <= held)
-        self.assertEqual(pairs[number], (self.roebucks, 'due', None))
+        self.assertEqual(pairs[number], (self.roebucks, 'owner-decision-ready', None))
         first, second = self.roebucks
         incomplete = {first: {'status': 'ambiguous'}, second: {'status': 'unreached'}}
         self.api.writes.clear()
@@ -634,16 +603,16 @@ class PinReviewTests(unittest.TestCase):
             cases.recheck_pair(number, self.roebucks, completed, day)
             cases.recheck_pair(number, self.roebucks, completed, day)
         cases = PinCases(self.work, self.public[0], write=True, allow_mail=True)
-        self.assertEqual(cases.investigations(DAY + timedelta(days=3))[2][number][1], 'exhausted')
-        self.assertEqual(self.api.writes, [('POST', f'/{number}/comments')] * 3)
+        self.assertEqual(cases.investigations(DAY + timedelta(days=3))[2][number][1], 'owner-decision-ready')
+        self.assertEqual(self.api.writes, [])
         self.assertEqual(len(self.api.issues), 1)
-        self.assertFalse(self.sent)
+        self.assertEqual(len(self.sent), 1)
 
     def test_fresh_exact_visitor_check_can_close_only_the_settled_pin_case(self):
         self.work.visitor = Mock(side_effect=MapsHold('fixture visitor readback unavailable'))
         number = self.perform()[0][NEWHALL]['issue']
         self.assertEqual(self.api.issues[number]['state'], 'open')
-        self.assertIsNone(self.journal(number)['question'])
+        self.assertEqual(self.journal(number)['question']['proposal']['action'], 'compare')
         location = self.bundle['locations'][NEWHALL]
         self.panel = NamedPlace(PANEL.cid, PANEL.title, PANEL.address, location['lat'], location['lng'])
         self.perform()
@@ -652,7 +621,7 @@ class PinReviewTests(unittest.TestCase):
         self.assertEqual(self.perform()[0][NEWHALL]['disposition'], 'closed')
         self.work.visitor.assert_called_once()
         self.assertEqual(self.journal(number)['fields']['maps_point'], 'primary_agrees')
-        self.assertFalse(self.sent)
+        self.assertEqual(len(self.sent), 1)
 
     def test_scheduled_publisher_prioritizes_only_due_authenticated_pin_approvals(self):
         number = self.perform()[0][NEWHALL]['issue']

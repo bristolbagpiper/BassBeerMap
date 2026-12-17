@@ -578,9 +578,11 @@ def main(env=os.environ):
 
             day = today()
             allow_mail = env.get('BASS_MAPS_OWNER_EMAIL') == '1'
-            numbers, _ = publisher_batch(workflow, day, allow_mail=allow_mail)
+            numbers, cohorts = publisher_batch(workflow, day, allow_mail=allow_mail)
             results = {}
-            for number in numbers[:MAX_CASES]:
+            decisions = sorted(number for number, cohort in cohorts.items() if cohort == 'decision')
+            closures = sorted(number for number, cohort in cohorts.items() if cohort == 'no-change')
+            for number in decisions + numbers[:MAX_CASES] + closures[:1]:
                 try:
                     results[number] = review(workflow, number, Evidence(),
                         lambda *args: production_publish(workflow, env, *args), day,

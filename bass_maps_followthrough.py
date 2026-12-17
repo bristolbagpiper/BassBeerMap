@@ -143,6 +143,8 @@ def initial_state(issue, case, row, location, entry, previous):
         known = previous['material']
         if not material or all(item in known for item in material):
             return previous
+        if previous.get('pin_review') and not observed_delta(previous, material):
+            return previous
     generation = digest([basis, material, listing_snapshot(row, location)] if direct else [basis, material])
     if previous and generation in previous['generations']:
         return previous

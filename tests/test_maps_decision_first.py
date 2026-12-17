@@ -13,7 +13,7 @@ from bass_maps_cases import PIN, digest
 from bass_maps_followthrough import initial_state
 from bass_maps_lifecycle import evidence_scope
 from bass_maps_owner import context, publisher_batch, recover, review, update
-from bass_pin_review import PAIR_FINDING, compare, proposal_for
+from bass_pin_review import PAIR_FINDING, PAIR_OPENING, PAIR_PREVIOUS_OPENING, PAIR_QUESTION, PinCases, compare, proposal_for
 from tests.rehearse_maps_decisions import Inventory, forbidden, unavailable, workflow
 from venue_owner_evidence import Evidence
 from venue_owner_intent import OWNER_ID, REPOSITORY
@@ -267,7 +267,7 @@ class DecisionFirst(unittest.TestCase):
         self.assertTrue(reassessed['material'])
         self.assertNotEqual(reassessed['generation'], closed['generation'])
 
-    def pair(self):
+    def pair(self, *, legacy=False):
         issue = self.api.issues[NUMBER]
         issue['body'] = f'Original pair\n\n<!-- bass-pin-duplicate:v1:{VENUE}:{OTHER} -->'
         self.api.comments[NUMBER].clear()
@@ -276,10 +276,160 @@ class DecisionFirst(unittest.TestCase):
         self.work.bundle['locations'][OTHER] = deepcopy(LOCATION)
         self.work.registry['venues'][OTHER] = {'listing': other_row}
         finding = '- ' + PAIR_FINDING
+        if legacy:
+            finding += f'\n- The directory or a bound Google business panel associates CID {PLACE.cid} with both IDs.'
+            issue['title'] = 'Check possible duplicate Bass directory listings'
+            issue['body'] = (
+                '**Next actor: directory publisher.** Compare the two PDF listings and their premises evidence. '
+                'No owner reply is requested. Keep both listings and their current links pending review.\n\n'
+                f'- Lantern Arms, AB1 2AE · `{VENUE}`\n- The Lantern Arms, AB1 2AE · `{OTHER}`\n\n'
+                f'{finding}\n\n<!-- bass-pin-duplicate:v1:{VENUE}:{OTHER} -->')
         anchor = digest([(VENUE, OTHER), finding])
         self.api.add_comment(NUMBER, f'### Duplicate evidence recorded\n\n{finding}\n\n'
                              f'<!-- bass-pin-duplicate-record:v1:{ISSUE_ID}:{VENUE}:{OTHER}:{anchor} -->', BOT)
+        if legacy:
+            self.api.add_comment(NUMBER, f'Historical check.\n\n'
+                                 f'<!-- bass-pin-duplicate-check:v1:{ISSUE_ID}:{"c" * 64}:{DAY}:1:duplicate -->', BOT)
         return issue
+
+    def accepted_legacy_pair(self):
+        issue = self.pair(legacy=True)
+        original = issue['body']
+        self.assertEqual(self.notice(), 'notice-accepted')
+        self.assertEqual(issue['body'], original)
+        self.assertEqual(issue['labels'], [{'name': 'Action required'}])
+        self.assertEqual(len(self.api.comments[NUMBER]), 5)
+        self.assertEqual(len(self.sent), 1)
+        return issue
+
+    def test_already_emailed_legacy_pair_repairs_only_header_and_replay_is_quiet(self):
+        issue = self.accepted_legacy_pair()
+        original = deepcopy(issue)
+        comments = deepcopy(self.api.comments[NUMBER])
+        question, = [item for item in comments if PAIR_QUESTION.search(item['body'])]
+        suffix = issue['body'].partition('\n\n')[2]
+        writes = list(self.api.writes)
+        self.assertEqual(publisher_batch(self.work, DAY, allow_mail=True), ([], {NUMBER: 'decision'}))
+        request = self.api.request
+
+        def unexpected_patch_response(method, endpoint, payload=None):
+            result = request(method, endpoint, payload)
+            return {} if method == 'PATCH' and set(payload) == {'body'} else result
+
+        event = dict(repository={'full_name': REPOSITORY}, sender=OWNER, inputs={'maps_issue': str(NUMBER)})
+        env = dict(GITHUB_EVENT_PATH='fixture', GITHUB_REPOSITORY=REPOSITORY, GITHUB_REF='refs/heads/main',
+                   GITHUB_REPOSITORY_OWNER_ID=str(OWNER_ID), GITHUB_EVENT_NAME='workflow_dispatch',
+                   GITHUB_RUN_ATTEMPT='1', GITHUB_ACTOR_ID=str(OWNER_ID), GH_TOKEN='')
+        with (patch.object(self.api, 'request', side_effect=unexpected_patch_response),
+              patch('sys.argv', ['venue_owner_workflow.py', 'maps-notice']),
+              patch('venue_owner_workflow.Path') as event_path,
+              patch('venue_owner_workflow.Evidence', return_value=self.offline),
+              patch('venue_owner_workflow.BassGitHub', return_value=self.api),
+              patch('venue_owner_workflow.git', return_value=self.work.head),
+              patch('venue_owner_workflow.workflow_at', return_value=self.work),
+              patch('builtins.print') as output):
+            event_path.return_value.read_text.return_value = json.dumps(event)
+            self.assertEqual(main(env), 0)
+            self.assertEqual(main(env), 0)
+        self.assertEqual([json.loads(call.args[0])['result'] for call in output.call_args_list],
+                         ['notice-already-accepted', 'notice-already-accepted'])
+        self.assertEqual(issue['body'], (
+            f'These listings may describe the same venue. See the [owner question](<{question["html_url"]}>) '
+            f'and the latest decision below. Both listings remain published.\n\n{suffix}'))
+        self.assertEqual(dict(issue, body=original['body']), original)
+        self.assertEqual(self.api.comments[NUMBER], comments)
+        self.assertEqual(self.api.writes, writes + ['pair-body'])
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(publisher_batch(self.work, DAY, allow_mail=True), ([], {NUMBER: 'pair-held-or-settled'}))
+        event = self.reply('Keep separate')
+        self.assertEqual(review(self.work, NUMBER, self.offline, forbidden, DAY, event=event), 'closed')
+        self.assertEqual(review(self.work, NUMBER, self.offline, forbidden, DAY, event=event), 'already-recorded')
+        self.assertEqual(issue['body'].partition('\n\n')[2], suffix)
+
+    def test_scheduled_publisher_preserves_edited_pair_text_and_title(self):
+        issue = self.accepted_legacy_pair()
+        original = deepcopy(issue)
+        writes = list(self.api.writes)
+        for edit in ({'body': original['body'].replace('No owner reply', 'My note: no owner reply')},
+                     {'body': original['body'].replace('with both IDs.', 'with both IDs (edited).')},
+                     {'title': 'Manually titled pair'}):
+            with self.subTest(edit=edit):
+                issue.update(original)
+                issue.update(edit)
+                before = deepcopy(issue)
+                self.assertEqual(publisher_batch(self.work, DAY, allow_mail=True),
+                                 ([], {NUMBER: 'pair-held-or-settled'}))
+                self.assertEqual(self.notice(), 'notice-already-accepted')
+                self.assertEqual(issue, before)
+        self.assertEqual(self.api.writes, writes)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_missing_pair_presentation_readback_never_resends_or_rewrites(self):
+        issue = self.accepted_legacy_pair()
+        original = issue['body']
+        writes = list(self.api.writes)
+        request = self.api.request
+        missed = False
+
+        def lose_readback(method, endpoint, payload=None):
+            nonlocal missed
+            if method == 'GET' and endpoint == f'/{NUMBER}' and issue['body'] != original and not missed:
+                missed = True
+                raise OSError('Fixture missed issue readback')
+            return request(method, endpoint, payload)
+
+        with patch.object(self.api, 'request', side_effect=lose_readback):
+            self.assertEqual(self.notice(), 'pair-presentation-readback-held')
+        self.assertTrue(missed)
+        self.assertEqual(self.notice(), 'notice-already-accepted')
+        self.assertEqual(self.api.writes, writes + ['pair-body'])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_new_owner_reply_prevents_pair_body_edit(self):
+        issue = self.accepted_legacy_pair()
+        original = issue['body']
+        writes = list(self.api.writes)
+        events = []
+
+        def arrive_at_preflight():
+            events.append(self.reply('Keep separate'))
+
+        with patch.object(self.work, 'assert_main', side_effect=arrive_at_preflight):
+            self.assertEqual(review(self.work, NUMBER, self.offline, forbidden, DAY, allow_mail=True, scheduled=True),
+                             'pair-presentation-readback-held')
+        self.assertEqual(issue['body'], original)
+        self.assertEqual(self.api.writes, writes)
+        event, = events
+        self.assertEqual(review(self.work, NUMBER, self.offline, forbidden, DAY, event=event), 'closed')
+        self.assertEqual(len(self.sent), 1)
+
+    def test_lost_pair_create_recovers_exact_opening_templates(self):
+        for template in ('legacy', 'previous', 'current'):
+            with self.subTest(template=template):
+                self.setUp()
+                issue = self.pair(legacy=True)
+                _, _, suffix = issue['body'].partition('\n\n')
+                if template != 'legacy':
+                    issue['title'] = 'Lantern Arms and The Lantern Arms (Exampleford) — possible duplicate'
+                    intro = PAIR_PREVIOUS_OPENING if template == 'previous' else PAIR_OPENING
+                    issue['body'] = f'{intro}\n\n{suffix}'
+                self.api.comments[NUMBER].clear()
+                issue['comments'] = 0
+                body = issue['body']
+                identity = {'release_id': self.work.bundle['release_id'], 'source_commit': self.work.head}
+                cases = PinCases(self.work, identity, write=True, allow_mail=True)
+                finding = {PAIR_FINDING,
+                           f'The directory or a bound Google business panel associates CID {PLACE.cid} with both IDs.'}
+                self.assertEqual(cases.duplicate((VENUE, OTHER), finding), (NUMBER, 'accepted'))
+                self.assertEqual(issue['body'], body)
+                self.assertEqual(self.notice(), 'notice-already-accepted')
+                self.assertEqual(issue['body'].partition('\n\n')[2], suffix)
+                if template == 'current':
+                    self.assertEqual(issue['body'], body)
+                else:
+                    self.assertIn('[owner question](<', issue['body'].partition('\n\n')[0])
+                self.assertEqual(self.api.writes.count('pair-body'), int(template != 'current'))
+                self.assertEqual(len(self.sent), 1)
 
     def test_pair_notice_and_natural_keep_separate_keep_listings_and_body(self):
         issue = self.pair()

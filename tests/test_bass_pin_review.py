@@ -555,6 +555,8 @@ class PinReviewTests(unittest.TestCase):
         self.assertEqual(len(duplicates), 1)
         self.assertIsNotNone(duplicates[0]['issue'])
         title = self.api.issues[duplicates[0]['issue']]['title']
+        self.assertTrue(self.api.issues[duplicates[0]['issue']]['body'].startswith(
+            'These listings may describe the same venue. See the latest review below. Both listings remain published.\n\n'))
         self.assertIn('Roebuck Inn', title)
         self.assertIn('Forsbrook', title)
         for row in ('Bridge House', 'Mid Boldon Club (PMC)'):

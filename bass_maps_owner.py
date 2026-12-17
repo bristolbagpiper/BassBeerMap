@@ -1556,7 +1556,7 @@ def publisher_batch(workflow, day, *, allow_mail):
         if issue_number(issue) and DUPLICATE.search(issue.get('body') or ''):
             try:
                 work = pair_notice_work(workflow, issue['number'], allow_mail=allow_mail)
-                pending = work and (not work[3] or 'Action required' not in work[5] or work[6])
+                pending = work and (not work[3] or 'Action required' not in work[5] or work[6] or work[7])
                 cohorts[issue['number']] = 'decision' if pending else 'pair-held-or-settled'
             except (OSError, ValueError, RuntimeError, LookupError, TypeError):
                 cohorts[issue['number']] = 'case-read-held'
@@ -1614,7 +1614,7 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
 
         issue = workflow.api.request('GET', f'/{number}')
         if DUPLICATE.search(issue.get('body') or ''):
-            return pair_notice(workflow, number, allow_mail=allow_mail, notice_only=notice_only)
+            return pair_notice(workflow, number, allow_mail=allow_mail, notice_only=notice_only, allow_presentation=True)
     if notice_only and number in CLOSED_REASSESSMENT:
         found = reassessment_context(workflow, number)
         if not found:

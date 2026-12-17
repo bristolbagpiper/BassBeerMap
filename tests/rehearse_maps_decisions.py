@@ -7,15 +7,15 @@ import json
 from pathlib import Path
 import re
 
-from bass_maps_case_intake import case_identity, issue_number
+from bass_maps_case_intake import case_identity, issue_comment, issue_number
 from bass_maps_followthrough import read_journal
 from bass_maps_owner import review
-from bass_pin_review import DUPLICATE
+from bass_pin_review import DUPLICATE, PAIR_LEGACY_OPENING, PAIR_PREVIOUS_OPENING, PAIR_QUESTION
 from directory_release import read_json
 from tests.rehearse_maps_inventory import load_fixture, public_snapshot
 from venue_inbox_maps import present
 from venue_owner_evidence import Evidence
-from venue_owner_intent import REPOSITORY
+from venue_owner_intent import REPOSITORY, bot
 from venue_owner_maps import MapsHold
 from venue_owner_workflow import Workflow
 from venue_review_cases import BOT
@@ -75,6 +75,24 @@ class Inventory:
         if method == 'POST' and endpoint == f'/{self.target}/comments':
             self.writes.append('comment')
             return self.add_comment(self.target, payload['body'], BOT)
+        if method == 'PATCH' and endpoint == f'/{self.target}' and set(payload) == {'body'}:
+            issue = self.issues[self.target]
+            opening, separator, suffix = issue['body'].partition('\n\n')
+            questions = [item for item in self.comments[self.target] if bot(item.get('user'))
+                         and issue_comment(item) == self.target and item['created_at'] == item['updated_at']
+                         and any(issue_id == str(issue['id']) for issue_id, _ in PAIR_QUESTION.findall(item['body']))]
+            if (not bot(issue.get('user')) or issue['state'] != 'open' or issue.get('locked') is not False
+                    or not DUPLICATE.search(suffix) or not separator or len(questions) != 1
+                    or opening not in (PAIR_LEGACY_OPENING, PAIR_PREVIOUS_OPENING)):
+                raise AssertionError('Only an exact duplicate presentation may be updated')
+            url = f'{self.url(self.target)}#issuecomment-{questions[0]["id"]}'
+            expected = (f'These listings may describe the same venue. See the [owner question](<{url}>) and the latest '
+                        f'decision below. Both listings remain published.\n\n{suffix}')
+            if payload['body'] != expected:
+                raise AssertionError('Duplicate presentation edit changed the question link or evidence')
+            self.writes.append('pair-body')
+            issue['body'] = payload['body']
+            return deepcopy(issue)
         if method == 'PATCH' and endpoint == f'/{self.target}' and set(payload) <= {'state', 'state_reason', 'labels'}:
             self.writes.append('issue')
             issue = self.issues[self.target]
@@ -130,6 +148,7 @@ def rehearse(issues, comments, number, bundle, registry, day):
     result = run()
     counts = len(api.writes), len(sent)
     repeat = run()
+    repaired = 'pair-body' in api.writes
     labels = [label['name'] for label in issue.get('labels', [])]
     question = sent[0]['body'] if sent else None
     unresolved = inbox_label = None
@@ -155,6 +174,9 @@ def rehearse(issues, comments, number, bundle, registry, day):
                 unresolved_fields=unresolved, action=result, subject=sent[0]['subject'] if sent else None,
                 question=question, repeat=repeat, repeat_writes=len(api.writes) - counts[0],
                 repeat_emails=len(sent) - counts[1], original_body_unchanged=issue['body'] == original_body,
+                duplicate_presentation_repaired=repaired,
+                duplicate_evidence_unchanged=(issue['body'].partition('\n\n')[2] ==
+                                              original_body.partition('\n\n')[2]) if repaired else None,
                 release_unchanged=(work.bundle, work.registry) == (bundle, registry),
                 verification='Recorded evidence only. Live Maps, GitHub and Pages were unavailable in this rehearsal.')
 

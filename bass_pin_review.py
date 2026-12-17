@@ -22,7 +22,7 @@ from directory_release import active_evidence, distance_metres, point_valid
 from google_listings import norm
 from request_pages_release import LIVE_URL
 from venue_owner_evidence import EvidenceHold
-from venue_owner_intent import bot, latest_owner, receipt_key, words
+from venue_owner_intent import OWNER_ID, REPOSITORY, bot, latest_owner, receipt_key, words
 from venue_owner_maps import MapsHold, cid_url, listing_cid, publishable_maps_point
 
 
@@ -41,6 +41,13 @@ DUPLICATE_LABEL = 'Investigating'
 PAIR_QUESTION = re.compile(rf'^<!-- bass-pin-pair-question:v1:([1-9]\d*):({HEX}) -->$', re.M)
 PAIR_CID = re.compile(r'The directory or a bound Google business panel associates CID ([1-9]\d{0,19}) with both IDs\.')
 PAIR_FINDING = 'Same saved venue point and street, with matching business evidence.'
+PAIR_LEGACY_TITLE = 'Check possible duplicate Bass directory listings'
+PAIR_LEGACY_OPENING = ('**Next actor: directory publisher.** Compare the two PDF listings and their premises evidence. '
+                       'No owner reply is requested. Keep both listings and their current links pending review.')
+PAIR_PREVIOUS_OPENING = ('**Next actor: directory publisher.** Compare the two PDF listings and their premises evidence. '
+                         'You can reply here if you recognise whether they are the same venue. '
+                         'Both listings stay published during review.')
+PAIR_OPENING = 'These listings may describe the same venue. See the latest review below. Both listings remain published.'
 RETRYABLE = {'technical', 'unavailable', 'unreached'}
 DELIVERY_RETRY = {'delivery-pending', 'delivery-readback-unconfirmed', 'failed-pre-send'}
 VISITOR_HOLD = 'The current rendered visitor link could not be verified against this panel.'
@@ -255,6 +262,53 @@ def pair_question(workflow, found):
               'or use **these are duplicates** or **keep separate**. Both listings stay published.')
 
 
+def pair_listing_text(rows, pair):
+    pubs = ' and '.join(plain(rows[venue]['pub_name'], 55) for venue in pair)
+    towns = ' / '.join(dict.fromkeys(plain(rows[venue]['place_name'], 40) for venue in pair))
+    venues = '\n'.join(f'- {literal(rows[venue]["pub_name"], 75)}, {literal(rows[venue]["postcode"])} · `{venue}`'
+                       for venue in pair)
+    marker = f'<!-- bass-pin-duplicate:v1:{pair[0]}:{pair[1]} -->'
+    return f'{pubs} ({towns}) — possible duplicate', venues, marker
+
+
+def pair_openings(title, generated_title):
+    if title == PAIR_LEGACY_TITLE:
+        return (PAIR_LEGACY_OPENING, PAIR_PREVIOUS_OPENING)
+    if title == generated_title:
+        return (PAIR_PREVIOUS_OPENING, PAIR_OPENING)
+    return ()
+
+
+def pair_presentation(bundle, found, question):
+    issue, comments, pair, _ = found
+    opening, separator, suffix = issue['body'].partition('\n\n')
+    if (opening not in (PAIR_LEGACY_OPENING, PAIR_PREVIOUS_OPENING) or not separator
+            or any((item.get('user') or {}).get('id') == OWNER_ID for item in comments)):
+        return None
+    rows = {row['venue_id']: row for row in bundle['rows'] if row['venue_id'] in pair}
+    title, venues, marker = pair_listing_text(rows, pair)
+    if opening not in pair_openings(issue['title'], title):
+        return None
+    anchors = [item for item in comments if bot(item.get('user')) and DUPLICATE_RECORD.search(item['body'])]
+    if len(anchors) != 1 or comment_order(question) <= comment_order(anchors[0]):
+        return None
+    venue_text, _, evidence = suffix.partition('\n\n')
+    finding, _, tail = evidence.partition('\n\n')
+    facts = finding.splitlines()
+    if (venue_text != venues or tail != marker or not facts or facts != sorted(set(facts))
+            or any(fact != f'- {PAIR_FINDING}' and not (fact.startswith('- ') and PAIR_CID.fullmatch(fact[2:]))
+                   for fact in facts)):
+        return None
+    fingerprint = digest([pair, finding])
+    anchor = f'<!-- bass-pin-duplicate-record:v1:{issue["id"]}:{pair[0]}:{pair[1]}:{fingerprint} -->'
+    if (anchors[0]['body'] != f'### Duplicate evidence recorded\n\n{finding}\n\n{anchor}'
+            or issue_comment(question) != issue['number']):
+        return None
+    url = f'https://github.com/{REPOSITORY}/issues/{issue["number"]}#issuecomment-{question["id"]}'
+    return (f'These listings may describe the same venue. See the {link("owner question", url)} and the latest '
+            f'decision below. Both listings remain published.\n\n{suffix}')
+
+
 def pair_notice_work(workflow, number, *, allow_mail):
     found = bound_pair(workflow, number)
     if not found:
@@ -276,16 +330,53 @@ def pair_notice_work(workflow, number, *, allow_mail):
         return None
     slot = delivery_slot(comments, digest([issue['id'], 'duplicate', binding]))
     labels = {label['name'] for label in issue.get('labels', [])}
-    return found, question, body, prior, slot, labels, bool(allow_mail and slot[2])
+    presentation = None
+    if (prior and not settled and issue.get('locked') is False and type(issue.get('comments')) is int
+            and 'Action required' in labels and not labels & {'Investigating', 'Blocked', 'Approved'}
+            and type(issue.get('labels')) is list and len(labels) == len(issue['labels'])
+            and all(isinstance(name, str) and name for name in labels)):
+        presentation = pair_presentation(workflow.bundle, found, prior[0])
+    return found, question, body, prior, slot, labels, bool(allow_mail and slot[2]), presentation
 
 
-def pair_notice(workflow, number, *, allow_mail, notice_only=False):
+def repair_pair_presentation(workflow, found, body):
+    issue = found[0]
+    number = issue['number']
+    try:
+        if bound_pair(workflow, number) != found:
+            return False
+        workflow.assert_main()
+        if (list(workflow.api.pages(f'/{number}/comments')) != found[1]
+                or workflow.api.request('GET', f'/{number}') != issue):
+            return False
+        try:
+            workflow.api.request('PATCH', f'/{number}', {'body': body})
+        except OSError:
+            # A lost response may still have applied the edit.
+            pass
+        actual = bound_pair(workflow, number)
+    except (OSError, ValueError, RuntimeError, LookupError, TypeError):
+        return False
+    if not actual or actual[1:] != found[1:] or actual[0]['body'] != body:
+        return False
+    unchanged = (issue.keys() | actual[0].keys()) - {'body', 'updated_at'}
+    return all(issue.get(key) == actual[0].get(key) for key in unchanged)
+
+
+def pair_notice(workflow, number, *, allow_mail, notice_only=False, allow_presentation=False):
     work = pair_notice_work(workflow, number, allow_mail=allow_mail)
     if not work:
         return 'no-owner-decision-needed'
-    found, question, body, prior, slot, labels, send = work
+    found, question, body, prior, slot, labels, _, presentation = work
     issue = found[0]
-    if not workflow.public() or bound_pair(workflow, number) != found:
+    if not workflow.public():
+        return 'superseded'
+    if (notice_only or allow_presentation) and presentation:
+        if not repair_pair_presentation(workflow, found, presentation):
+            return 'pair-presentation-readback-held'
+        status = slot[0] if not slot[2] else 'awaiting-original-owner-reply'
+        return f'notice-{status}' if notice_only and not slot[2] else status
+    if bound_pair(workflow, number) != found:
         return 'superseded'
     if not prior:
         workflow.assert_main()
@@ -1067,19 +1158,10 @@ class PinCases(Intake):
         return 'duplicate-investigating'
 
     def duplicate(self, pair, evidence):
-        marker = f'<!-- bass-pin-duplicate:v1:{pair[0]}:{pair[1]} -->'
-        legacy_title = 'Check possible duplicate Bass directory listings'
-        pubs = ' and '.join(plain(self.rows[venue]['pub_name'], 55) for venue in pair)
-        towns = ' / '.join(dict.fromkeys(plain(self.rows[venue]['place_name'], 40) for venue in pair))
-        title = f'{pubs} ({towns}) — possible duplicate'
-        names = [literal(self.rows[venue]['pub_name'], 75) for venue in pair]
-        venues = '\n'.join(f'- {name}, {literal(self.rows[venue]["postcode"])} · `{venue}`'
-                           for name, venue in zip(names, pair))
+        title, venues, marker = pair_listing_text(self.rows, pair)
         finding = '\n'.join(f'- {item}' for item in sorted(evidence))
-        body = ('**Next actor: directory publisher.** Compare the two PDF listings and their premises evidence. '
-                'You can reply here if you recognise whether they are the same venue. '
-                'Both listings stay published during review.\n\n'
-                f'{venues}\n\n{finding}\n\n{marker}')
+        suffix = f'{venues}\n\n{finding}\n\n{marker}'
+        body = f'{PAIR_OPENING}\n\n{suffix}'
 
         def anchors(comments):
             return {tag for comment in comments if bot(comment.get('user'))
@@ -1102,7 +1184,8 @@ class PinCases(Intake):
                            (bot(comment.get('user')) and DUPLICATE_RECORD.search(comment['body'])
                             and comment['created_at'] != comment['updated_at']) for comment in comments)
                     or any(item[:3] != (str(issue['id']), *pair) for item in records)
-                    or not records and (issue['title'] not in (legacy_title, title) or issue['body'] != body)):
+                    or not records and issue['body'] not in
+                    {f'{opening}\n\n{suffix}' for opening in pair_openings(issue['title'], title)}):
                 raise ValueError('duplicate_case_binding_changed')
             if (str(issue['id']), *pair, fingerprint) in records:
                 return number, 'duplicate-already-recorded'

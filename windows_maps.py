@@ -729,7 +729,8 @@ def consumer_run(config):
     with redirect_stdout(StringIO()) as output:
         code = consumer.scheduled(directory(Path(config['audit_state'])), directory(Path(config['state_dir'])),
                                   Path(config['home']), config['app_id'], Path(config['key_file']),
-                                  Path(config['packages']) if config['packages'] else None, Path(config['repo']))
+                                  Path(config['packages']) if config['packages'] else None, Path(config['repo']),
+                                  discrepancies_only=True)
     result = json.loads(output.getvalue())
     parts = result.get('receipts', [])
     failed = 0
@@ -750,6 +751,8 @@ def consumer_run(config):
                'pending_parts': sum(part['state'] == 'pending' for part in parts),
                'attention': len(result.get('needs_attention', [])),
                'actions_run_ids': sorted({part['run_id'] for part in parts if type(part['run_id']) is int})}
+    if 'audit_only' in result:
+        details['audit_only_count'] = result['audit_only']['count']
     pending_deadline = min(deadlines) if deadlines else None
     if pending_deadline is not None:
         details['pending_deadline'] = pending_deadline.isoformat()

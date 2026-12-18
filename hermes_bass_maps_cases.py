@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 import uuid
 from zipfile import BadZipFile, ZipFile
 
-from bass_maps_cases import (APP_ACTOR, APP_LOGIN, DISPATCH_LIMIT, HEX, MAX_RECHECKS, MAX_RECHECK_AGE, PAYLOAD_VERSION,
+from bass_maps_cases import (AMBIGUOUS, APP_ACTOR, APP_LOGIN, DISPATCH_LIMIT, HEX, MAX_RECHECKS, MAX_RECHECK_AGE, PAYLOAD_VERSION,
                              RECEIPT_VERSION, REPO, UUID, VENUE, WORKFLOW, case_key, digest, encode, google_result, load_strict,
                              matches, parse_utc, payloads, project_live, read_bytes, sha256, utc_now, validate_payload)
 from bass_maps_recheck import MAX_QUEUE, REQUESTS, claimed_tokens, demand_runs, on_demand_start, outcome_file, target
@@ -388,18 +388,35 @@ def reconcile(record, actions, now, save, *, current):
     save()
 
 
-def consume(audit_state, state, get_actions, *, now=None, lookup=project_live, authorized=None):
+def audit_admission(current, status, cases):
+    # Validate every projected row with the existing V4 rules before omitting
+    # anything. A URL (even a named place or marker) can still be ambiguous.
+    original = list(payloads(current, status, cases))
+    ignored = [case[0] for case in cases if case[3] == AMBIGUOUS]
+    return original, [case for case in cases if case[3] != AMBIGUOUS], dict(
+        count=len(ignored), venue_ids=ignored, reason='ambiguous_only')
+
+
+def consume(audit_state, state, get_actions, *, now=None, lookup=project_live, authorized=None,
+            discrepancies_only=False):
     now = now or utc_now()
     lock = acquire_file_lock(state / 'consumer.lock')
     if lock is None:
         return {'state': 'already_running'}
     try:
         followups, gaps = read_followups(state), []
-        plans, error = {}, None
+        plans, legacy, error, audit_only = {}, {}, None, None
         if authorized is None:
             try:
                 current, status, cases = lookup(audit_state, now=now)
-                plans = {digest(payload): payload for payload in payloads(current, status, cases)}
+                if discrepancies_only:
+                    original, cases, audit_only = audit_admission(current, status, cases)
+                    if audit_only['count']:
+                        legacy = {digest(payload): payload for payload in original}
+                    batches = payloads(current, status, cases) if legacy else original
+                else:
+                    batches = payloads(current, status, cases)
+                plans = {digest(payload): payload for payload in batches}
             except (OSError, ValueError, KeyError, TypeError) as failure:
                 error = str(failure) if re.fullmatch(r'[a-z_]{1,80}', str(failure)) else type(failure).__name__
         # Targeted receipts are independent of the rotating snapshot. An
@@ -416,9 +433,10 @@ def consume(audit_state, state, get_actions, *, now=None, lookup=project_live, a
         plans = {**follow_plans, **plans}
         active = {}
         candidates = list(state.glob('receipt-*.json'))
+        known = plans.keys() | legacy.keys()
         for path in candidates:
             if (authorized is None and path.stat().st_mtime < (now - timedelta(days=3)).timestamp()
-                    and path.stem.removeprefix('receipt-') not in plans):
+                    and path.stem.removeprefix('receipt-') not in known):
                 continue
             if path.is_symlink():
                 raise ValueError('invalid_local_receipt_path')
@@ -434,17 +452,18 @@ def consume(audit_state, state, get_actions, *, now=None, lookup=project_live, a
             key = digest(validate_payload(record['payload']))
             if path.name != f'receipt-{key}.json':
                 raise ValueError('invalid_local_receipt_path')
-            if key in plans or record['state'] not in TERMINAL or authorized is not None:
+            if key in plans or key in legacy or record['state'] not in TERMINAL or authorized is not None:
                 active[key] = record
-        for key, payload in plans.items():
-            active.setdefault(key, dict(payload=payload, attempts=[], state='pending'))
         actions = None
-        for key, record in active.items():
+
+        def advance(key, record, *, current):
+            nonlocal actions
             if record['state'] in TERMINAL:
-                continue
+                return
             if actions is None:
                 actions = get_actions()
             path = state / f'receipt-{key}.json'
+
             def save():
                 latest = record['attempts'][-1].get('receipt') if record['attempts'] else None
                 if latest:
@@ -452,7 +471,7 @@ def consume(audit_state, state, get_actions, *, now=None, lookup=project_live, a
                     atomic_json(state / FOLLOWUPS, followups)
                 atomic_json(path, record)
             try:
-                reconcile(record, actions, now, save, current=key in plans)
+                reconcile(record, actions, now, save, current=current)
                 record.pop('last_error', None)
             except (OSError, ValueError, KeyError, TypeError, BadZipFile) as failure:
                 record['last_error'] = type(failure).__name__
@@ -461,6 +480,33 @@ def consume(audit_state, state, get_actions, *, now=None, lookup=project_live, a
                     if now - parse_utc(last['started']) >= STALLED and not last.get('terminal'):
                         last['terminal'] = 'readback_unavailable'
             save()
+
+        read_back = set()
+        if any(key in active and key not in plans for key in legacy):
+            # This exact snapshot already used the old partitioning. Keep its
+            # completed parts and read back dispatched parts without retrying
+            # their ambiguity. Replace only unfinished work, in the same parts.
+            plans = dict(follow_plans)
+            for key, payload in legacy.items():
+                kept = [row for row in payload['cases'] if row[3] != AMBIGUOUS]
+                if len(kept) != len(payload['cases']) and key in active:
+                    record = active[key]
+                    if record['attempts']:
+                        advance(key, record, current=False)
+                        read_back.add(key)
+                    if record['state'] == 'complete' or (key in read_back and record['state'] == 'pending'):
+                        plans[key] = payload
+                        continue
+                if kept or payload['part'] == 1:
+                    revised = validate_payload(dict(payload, cases=kept))
+                    plans[digest(revised)] = revised
+        active = {key: record for key, record in active.items()
+                  if key in plans or record['state'] not in TERMINAL or authorized is not None}
+        for key, payload in plans.items():
+            active.setdefault(key, dict(payload=payload, attempts=[], state='pending'))
+        for key, record in active.items():
+            if key not in read_back:
+                advance(key, record, current=key in plans)
         requests = sorted((item['request'] for item in followups.values() if item['request']),
                           key=lambda item: (parse_utc(item['due']), item['issue']))
         if len(requests) > MAX_QUEUE:
@@ -499,7 +545,8 @@ def consume(audit_state, state, get_actions, *, now=None, lookup=project_live, a
                         'on_demand_result_held' if token in claimed else 'awaiting_targeted_audit')))
         outside = {}
         audit_plans = {key for key, plan in plans.items() if 'recheck' not in plan}
-        projected = {case_key(case) for key in audit_plans for case in plans[key]['cases']}
+        projected = {case_key(case) for key in audit_plans for case in plans[key]['cases']
+                     if not discrepancies_only or case[3] != AMBIGUOUS}
         for record in active.values():
             if record['attempts']:
                 receipt = record['attempts'][-1].get('receipt', {})
@@ -515,6 +562,7 @@ def consume(audit_state, state, get_actions, *, now=None, lookup=project_live, a
                             outside[key] = item
         return {'state': 'blocked' if error else 'complete' if all(
             active[key]['state'] == 'complete' for key in plans) else 'pending',
+                **({'audit_only': audit_only} if audit_only is not None else {}),
                 'snapshot_error': error, 'needs_attention': gaps, 'unmatched_cases': list(outside.values()),
                 'targeted_checks': [{key: item[key] for key in ('issue', 'venue', 'due', 'attempt')} for item in requests],
                 'receipts': [{
@@ -527,7 +575,8 @@ def consume(audit_state, state, get_actions, *, now=None, lookup=project_live, a
         release_file_lock(lock)
 
 
-def scheduled(audit_state, state, home, identifier, key_file, packages, repo, *, authorized=None):
+def scheduled(audit_state, state, home, identifier, key_file, packages, repo, *, authorized=None,
+              discrepancies_only=False):
     def app():
         key = check_key_path(key_file, repo=repo, home=home, state=state)
         if key.is_relative_to(audit_state.parent):
@@ -539,7 +588,7 @@ def scheduled(audit_state, state, home, identifier, key_file, packages, repo, *,
         return Actions(auth.installation_token())
 
     try:
-        result = consume(audit_state, state, app, authorized=authorized)
+        result = consume(audit_state, state, app, authorized=authorized, discrepancies_only=discrepancies_only)
     except (OSError, ValueError, KeyError, TypeError, AppInstallationError) as error:
         result = dict(state='blocked', reason=type(error).__name__)
     print(encode(result))
@@ -547,10 +596,14 @@ def scheduled(audit_state, state, home, identifier, key_file, packages, repo, *,
         part['state'] == 'attempts_exhausted' or part['error'] for part in result.get('receipts', [])))
 
 
-def inspect(audit_state):
-    current, status, cases = project_live(audit_state, inspect=True)
-    print(encode({'audit': current['audit_id'], 'browser': current.get('browser_execution_id'),
-                  'release': current['release_id'], 'findings': len(status['findings']), 'cases': cases}))
+def inspect(audit_state, *, lookup=project_live):
+    current, status, cases = lookup(audit_state, inspect=True)
+    result = {'audit': current['audit_id'], 'browser': current.get('browser_execution_id'),
+              'release': current['release_id'], 'findings': len(status['findings']), 'cases': cases}
+    if current['mode'] == 'scheduled_audit':
+        _, admitted, audit_only = audit_admission(current, status, cases)
+        result.update(admitted_cases=len(admitted), audit_only=audit_only)
+    print(encode(result))
 
 
 if __name__ == '__main__':

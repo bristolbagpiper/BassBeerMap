@@ -117,7 +117,7 @@ def run(api, payload, public, *, now=NOW):
     return receipt
 
 
-def build_projection(public, *, ids, now=NOW):
+def build_projection(public, *, ids, now=NOW, trading_status=None):
     identity, bundle, registry = public
     rows = {row['venue_id']: row for row in bundle['rows']}
     observations = []
@@ -130,6 +130,8 @@ def build_projection(public, *, ids, now=NOW):
             url = result[0]
         observations.append(dict(schema_version=1, provider='hermes-browser', venue_id=identifier, **binding,
                                  attempted_at=checked, checked_at=checked, category=category, result_url=url, source_url=''))
+        if category == 'trading_conflict' and trading_status:
+            observations[-1]['business_status'] = trading_status
     observations = {'schema_version': 1, 'observations': observations}
     batch = dict(selected=len(ids), attempted=len(ids), checked=len(ids),
                  ambiguous=sum(item[1] == 'ambiguous' for item in ids), unavailable=0)
@@ -458,8 +460,8 @@ class CaseTests(unittest.TestCase):
                                release_id=current['release_id']), clock.isoformat())
                 self.assertTrue(outcome_file(state, request['token']).is_file())
                 self.assertEqual(due_requests(state, public[1], clock, read_json), [])
-                consume(state, state, Remote, now=clock, lookup=lookup)
-                result = consume(state, state, Remote, now=clock, lookup=lookup)
+                consume(state, state, Remote, now=clock, lookup=lookup, discrepancies_only=True)
+                result = consume(state, state, Remote, now=clock, lookup=lookup, discrepancies_only=True)
                 state_row = receipts[99 + len(dispatched)]['cases'][0]['followup']
                 self.assertEqual(state_row['attempts'], max(ordinal - 2, 0))
                 self.assertEqual(state_row['visits'], max(ordinal - 2, 0))
@@ -470,7 +472,7 @@ class CaseTests(unittest.TestCase):
             self.assertEqual(state_row['status'], 'publisher_review')
             self.assertEqual(api.issues[1]['state'], 'open')
             writes = list(api.writes)
-            consume(state, state, Remote, now=clock, lookup=lookup)
+            consume(state, state, Remote, now=clock, lookup=lookup, discrepancies_only=True)
             self.assertEqual(api.writes, writes)
 
     def test_on_demand_audit_and_intake_apply_ten_original_future_requests_once(self):

@@ -404,7 +404,8 @@ def execute(work, limit, venue_ids, fetch, *, priority_ids):
         deadline = initial + timedelta(hours=2)
         attempts = [{'started': initial.isoformat()}]
 
-        def scheduled(*args):
+        def scheduled(*args, discrepancies_only):
+            self.assertTrue(discrepancies_only)
             print(json.dumps({'state': 'pending', 'receipts': [
                 {'error': None, 'state': 'pending', 'path': file.name, 'run_id': 123},
             ]}))

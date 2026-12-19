@@ -10,15 +10,172 @@ from unittest.mock import patch
 import bass_maps_owner as owner
 from bass_maps_assessment import panel_details, visitor_approval
 from bass_maps_case_intake import case_identity
-from bass_maps_cases import payloads, project
-from bass_maps_followthrough import journal_comment, read_journal
+from bass_maps_cases import payloads, project, signatures
+from bass_maps_followthrough import initial_state, journal_comment, read_journal
+from directory_release import distance_metres
 from tests.test_bass_maps_cases import NOW, build_projection, public_at, run
 from tests.test_bass_maps_owner import ADDRESS, OwnerApi
-from venue_inbox_maps import CLOSING, HISTORY, MARKDOWN_LINK, TRAILER, action_view, original_issue, present, title_token
+from tests.test_venue_inbox import OWNER, VENUE, anchor, comment, issue
+from venue_inbox import make_plan, rehearse
+from venue_inbox_maps import (AUDIT_END, CLOSING, HISTORY, MARKDOWN_LINK, TRAILER, action_view, original_issue,
+                             present, title_token)
 from venue_owner_intent import body_hash, digest, receipt_key
 from venue_owner_maps import NamedPlace
 from venue_owner_workflow import Workflow
 from venue_review_cases import BOT
+
+
+class RetainedDirectionsInboxTests(unittest.TestCase):
+    def setUp(self):
+        self.issue = issue()
+        trailer = f'<!-- bass-maps-audit-browser:{"a" * 32} release:{"b" * 64} -->'
+        self.issue['body'] = self.issue['body'].replace('\n\n', f'\n\n{AUDIT_END}\n\n{trailer}\n\n', 1)
+        self.comments = [anchor(self.issue)]
+        self.row = dict(venue_id=VENUE, pub_name='Example Inn', place_name='Example Town', postcode='AB1 2CD')
+        self.location = dict(lat=51.5, lng=-0.1, precision='venue',
+                             directions_address=dict(street='12 Example Road', postcode=self.row['postcode']))
+        self.entry = {'listing': {key: value for key, value in self.row.items() if key != 'venue_id'}}
+        self.bundle = {'rows': [self.row], 'locations': {VENUE: self.location}}
+        self.registry = {'venues': {VENUE: self.entry}}
+
+    def add(self, body, author=BOT):
+        item = comment(self.issue['number'], body, author=author, comment_id=1000 + len(self.comments))
+        self.comments.append(item)
+        self.issue['comments'] = len(self.comments)
+        return item
+
+    def journal(self, state, **changes):
+        updated = dict(state, **changes)
+        if len(self.comments) > 1:
+            updated['revision'] += 1
+        text = journal_comment(updated)
+        if question := changes.get('question'):
+            text += f'\n\n{question["text"]}\n\n<!-- bass-maps-owner-question:{question["id"]} -->'
+        self.add(text)
+        return updated
+
+    def found(self, state):
+        return self.issue, state, self.comments, self.row, self.location, self.entry
+
+    def start(self):
+        binding = signatures(self.row, self.location)['binding_signature']
+        return self.journal(initial_state(self.issue, [VENUE, binding, None, 0, []], self.row,
+                                          self.location, self.entry, None))
+
+    def retain(self, *, next_pin=False, reply_body='keep existing', decision_changes=None):
+        panel = NamedPlace('1234', self.row['pub_name'], '14 Example Road, AB1 2CD', 51.50012, -0.1)
+        if not next_pin:
+            self.location['google_listing'] = {'maps_url': panel.link}
+        found = self.found(self.start())
+        details = panel_details(panel)
+        address = dict(details, named_place=digest(visitor_approval(panel)))
+        report = owner.primary_report(found, [details], [], 'google_primary_conflict' if next_pin else 'owner_question',
+                                      ['The checked panel shows a different directions street.'])
+        report['at'] = NOW.isoformat()
+        question = owner.make_question(found, 'postal_directions', address=address,
+                                       observation={'panel': details, 'at': report['at']} if next_pin else None)
+        fields = dict(found[1]['fields'], postal_directions='checked_directions_change', maps_name='primary_agrees',
+                      maps_link='no_verified_public_link' if next_pin else 'candidate_matches_saved_cid',
+                      maps_point='awaiting_exact_marker_comparison')
+        asked = self.journal(found[1], question=question, status='owner_question', fields=fields, google_primary=report)
+        previous = present(self.issue, self.comments, self.bundle, self.registry)
+        self.issue.update(title=previous['title'], body=previous['body'])
+        reply = self.add(reply_body, OWNER)
+        decision = dict(action='retained', field='postal_directions', owner=receipt_key(self.issue, reply),
+                        url=reply['html_url'])
+        decision.update(decision_changes or {})
+        fields = dict(fields, postal_directions='owner_retained')
+        settled = self.journal(asked, question=None, status='publisher_review', fields=fields,
+                               last_owner_disposition=decision, exact_visitor=None, investigation=None)
+        if next_pin:
+            fields = dict(fields)
+            question = owner.panel_question(self.found(settled), details, report['at'], fields)
+            self.journal(settled, question=question, status='owner_question', fields=fields)
+        return panel, reply, settled
+
+    def plan(self):
+        args = self.bundle, self.registry, (present,)
+        threads = {str(self.issue['number']): self.comments}
+        changes, held, _ = make_plan([self.issue], threads, *args)
+        self.assertEqual(held, [])
+        rehearse([self.issue], threads, changes, held, *args, None, report=False)
+        return changes[0]
+
+    def test_new_pin_question_keeps_the_marker_and_original_reply_instruction(self):
+        panel, _, _ = self.retain(next_pin=True)
+        original = original_issue(self.issue)
+        comments = copy.deepcopy(self.comments)
+        change = self.plan()
+        self.assertEqual(change.label, 'Action required')
+        self.assertTrue(change.fields['title'].endswith('is the saved pin in the right place?'))
+        opening = change.fields['body'].split(HISTORY)[0]
+        self.assertTrue(opening.startswith('**Directions kept.** 12 Example Road, AB1 2CD.'))
+        self.assertIn(f'Marker `{panel.lat}, {panel.lng}`', opening)
+        self.assertIn(f'({distance_metres(self.location, panel.point):.2f} m from the saved pin)', opening)
+        self.assertEqual(opening.count('Reply **keep existing** or describe what needs correcting on this issue.'), 1)
+        self.assertNotIn('Is the saved pin in the right spot', opening)
+        self.assertEqual(original_issue(dict(self.issue, **change.fields)), original)
+        self.assertEqual(self.comments, comments)
+        self.issue.update(change.fields)
+        self.add('The saved pin is correct.', OWNER)
+        pending = present(self.issue, self.comments, self.bundle, self.registry)
+        self.assertEqual(pending['label'], 'Investigating')
+        self.assertIn('processing is pending', pending['body'].split(HISTORY)[0])
+
+    def test_remaining_checks_need_no_owner_reply(self):
+        _, _, settled = self.retain()
+        change = self.plan()
+        self.assertEqual(change.label, 'Investigating')
+        self.assertTrue(change.fields['title'].endswith('check the Maps link and saved pin'))
+        opening = change.fields['body'].split(HISTORY)[0]
+        self.assertTrue(opening.startswith('**Directions kept.** 12 Example Road, AB1 2CD.'))
+        self.assertIn('**No reply needed.**', opening)
+        self.assertIn('verify the Maps link and compare the exact Google marker', opening)
+        self.assertNotIn('different directions street', opening)
+        self.assertNotIn('You can reply', opening)
+        scope, _ = owner.investigation(self.found(settled))
+        self.journal(settled, google_primary=dict(settled['google_primary'], outcome='google_primary_conflict',
+                                                  reasons=['The checked listings disagree about the saved pin.']),
+                     investigation=dict(scope=scope, day=NOW.date().isoformat(), attempts=1, outcome='conflict'))
+        blocked = present(self.issue, self.comments, self.bundle, self.registry)
+        self.assertEqual(blocked['label'], 'Blocked')
+        self.assertIn('checked listings disagree', blocked['body'].split(HISTORY)[0])
+        self.assertIn('eligible from', blocked['body'].split(HISTORY)[0])
+
+    def test_attribution_requires_original_reply_current_scope_and_matching_disposition(self):
+        for case in ('edited', 'changed body', 'changed address', 'wrong user', 'wrong scope',
+                     'wrong receipt', 'wrong URL'):
+            with self.subTest(case=case):
+                self.setUp()
+                decision_changes = {'wrong receipt': {'owner': 'a' * 64}, 'wrong URL': {'url': 'unbound'}}.get(case)
+                _, reply, _ = self.retain(reply_body='approve' if case == 'wrong scope' else 'keep existing',
+                                          decision_changes=decision_changes)
+                if case == 'edited':
+                    reply['updated_at'] = '2026-01-02T00:00:00Z'
+                if case == 'changed body':
+                    reply['body'] = 'keep existing.'
+                if case == 'changed address':
+                    self.location['directions_address']['street'] = '16 Example Road'
+                if case == 'wrong user':
+                    reply['user'] = dict(OWNER, id=OWNER['id'] + 1)
+                opening = present(self.issue, self.comments, self.bundle, self.registry)['body'].split(HISTORY)[0]
+                self.assertNotIn('Directions kept', opening)
+                self.assertNotIn('verify the Maps link and compare the exact Google marker', opening)
+
+    def test_observed_postal_heading_describes_the_known_difference(self):
+        found = self.found(self.start())
+        for street, code, expected in (
+                ('14 Example Rd', 'AB1 2CD', 'change 12 to 14 Example Rd?'),
+                ('12 Other Road', 'AB1 2CD', 'change directions to 12 Other Road?'),
+                ('12 Example Rd', 'AB1 3EF', 'which postcode should visitors use?'),
+                ('', 'AB1 3EF', 'which directions address should visitors use?')):
+            with self.subTest(street=street, code=code):
+                panel = panel_details(NamedPlace('1234', self.row['pub_name'], f'{street or "Example Town"}, {code}',
+                                                 51.5, -0.1))
+                address = panel if street else None
+                question = owner.make_question(found, 'postal_directions', address=address,
+                                               observation={'panel': panel, 'at': NOW.isoformat()})
+                self.assertEqual(action_view(found, question)[1], expected)
 
 
 class MapsInboxTests(unittest.TestCase):

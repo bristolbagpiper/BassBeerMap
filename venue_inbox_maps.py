@@ -5,7 +5,7 @@ from datetime import date
 from html import unescape
 import re
 
-from bass_maps_assessment import same_street, visitor_approval
+from bass_maps_assessment import published_postcode, same_street, visitor_approval
 from bass_maps_case_evidence import RELEASE_LINK, link, literal, linked_sources, plain, references, source
 from bass_maps_case_intake import EVIDENCE, MARKER, PRESENTATION, RECORD, case_identity, issue_comment, issue_number
 from bass_maps_cases import HEX, MAX_RECHECKS, REPO, SHA, UUID, parse_utc, signatures
@@ -17,7 +17,7 @@ from bass_maps_owner import (CLOSED_REASSESSMENT, ELIGIBLE, approval_failure, ch
                              released_effect, reply_scope)
 from bass_pin_review import AUDIT_END as PIN_REVIEW_END, TRAILER as PIN_REVIEW_TRAILER
 from directory_release import distance_metres, point_valid
-from venue_owner_intent import RECEIPT, bot, digest, google_cid, latest_owner, original, receipt_key, words
+from venue_owner_intent import RECEIPT, bot, digest, google_cid, latest_owner, original, postcode, receipt_key, words
 from venue_owner_maps import MapsHold, NamedPlace, cid_url
 
 
@@ -186,8 +186,19 @@ def action_view(found, question, *, retry=False):
     field, proposal = question['field'], question['proposal']
     action = proposal['action']
     if action == 'compare' or proposal.get('observed'):
-        title = ('which postcode should visitors use?' if field == 'postal_directions'
-                 else 'is the saved pin in the right place?')
+        title = 'is the saved pin in the right place?'
+        if field == 'postal_directions':
+            title = 'which directions address should visitors use?'
+            street, code = proposal.get('street'), proposal.get('postcode')
+            current = (location.get('directions_address') or {}).get('street')
+            if current and street and code:
+                before, after = HOUSE_NUMBER.match(current), HOUSE_NUMBER.match(street)
+                if (same_street(current, street)
+                        and words(before[0] if before else '') == words(after[0] if after else '')
+                        and postcode(code) != postcode(published_postcode(row, location))):
+                    title = 'which postcode should visitors use?'
+                elif words(current) != words(street):
+                    title, _ = postal_change(proposal, row, location, entry)
         return 'Action required', title, question['text'].split('\n\n')[1:]
     current = current_setting(field, location, row)
     choices = ['approve', 'keep existing']
@@ -271,19 +282,56 @@ def receipt_stages(issue, comments, reply):
     return key, seen
 
 
+def journal_question(issue, comments, states, venue, question):
+    introduction = question_introduction(comments, question)
+    if not introduction:
+        return None
+    initial = journal_states(issue, [c for c in comments if comment_order(c) <= comment_order(introduction)],
+                             venue)[-1]
+    if (initial not in states or initial.get('question') != question or question['id'] !=
+            digest([issue['id'], initial['revision'], question['field'], question['scope'],
+                    question['proposal'], question['text']])):
+        return None
+    return introduction
+
+
+def retained_directions(found, states, reply):
+    issue, state, comments, row, location, _ = found
+    field = 'postal_directions'
+    decision = state.get('last_owner_disposition') or {}
+    if (decision.get('action') != 'retained' or decision.get('field') != field
+            or state['fields'][field] != 'owner_retained' or not original(reply)
+            or decision.get('url') != reply['html_url'] or decision.get('owner') != receipt_key(issue, reply)):
+        return None
+    # Bind the disposition to the question active when the original reply arrived.
+    history = journal_states(issue, [c for c in comments if comment_order(c) < comment_order(reply)], state['venue'])
+    previous = history[-1] if history else {}
+    question = previous.get('question') or {}
+    if (previous.get('status') != 'owner_question' or question.get('field') != field or question.get('maps_ai')
+            or (question.get('proposal') or {}).get('action') not in ('compare', 'maps-directions')
+            or previous['fields'][field] in SETTLED or previous['binding'] != state['binding']
+            or not question_current(found, question)
+            or not journal_question(issue, comments, history, state['venue'], question)):
+        return None
+    settled = next((record for record in states[len(history):] if record.get('question') != question), {})
+    if (settled.get('last_owner_disposition') != decision or settled.get('question')
+            or settled['binding'] != state['binding'] or settled['generation'] != state['generation']
+            or settled['fields'][field] != 'owner_retained'):
+        return None
+    scope = reply_scope(reply['body'], question, location=location)
+    if scope and (scope['action'] == 'retain' or not changes_field(scope, location)):
+        return f'**Directions kept.** {current_setting(field, location, row)}.'
+    return None
+
+
 def question_view(found, states, question, reply, revalidation):
     issue, state, comments, _, location, entry = found
     field, proposal = question['field'], question.get('proposal') or {}
     if proposal.get('action') == 'retain' or not proposal or field not in FIELDS or state['fields'][field] in SETTLED:
         raise ValueError('not a current scoped Maps question')
-    introduction = question_introduction(comments, question)
+    introduction = journal_question(issue, comments, states, state['venue'], question)
     if not introduction:
-        raise ValueError('missing original Maps question')
-    initial = journal_states(issue, [c for c in comments if comment_order(c) <= comment_order(introduction)],
-                             state['venue'])[-1]
-    if (initial not in states or initial.get('question') != question or question['id'] !=
-            digest([issue['id'], initial['revision'], field, question['scope'], proposal, question['text']])):
-        raise ValueError('invalid original Maps question')
+        raise ValueError('missing or invalid original Maps question')
     if proposal['action'] not in ({'maps-link', 'choose-maps-link'} if field == 'maps_link' else
                                   {'compare', 'maps-directions' if field == 'postal_directions' else 'maps-point'}):
         raise ValueError('cross-field Maps question')
@@ -380,10 +428,9 @@ def scheduled_view(state, evidence, location, entry):
     return investigating('checking the Maps listing', step, reason)
 
 
-def view(found, states, evidence):
-    issue, state, comments, _, location, entry = found
+def view(found, states, evidence, reply, kept):
+    issue, state, comments, row, location, entry = found
     status = state['status']
-    reply = latest_owner(issue, comments)
     primary = state.get('google_primary') or {}
     outcome = primary.get('outcome')
     revalidation = state.get('google_revalidation')
@@ -451,7 +498,17 @@ def view(found, states, evidence):
                            f'The publisher checks the live setting {retry_day(pending)}.',
                            'The owner chose to retain the published setting and readback is pending.')
     if status == 'owner_question':
-        return question_view(found, states, state['question'], reply, revalidation)
+        question = state['question']
+        label, title, lines = question_view(found, states, question, reply, revalidation)
+        if kept and label == 'Action required' and question['field'] != 'postal_directions':
+            if (question['field'] == 'maps_point' and question['proposal']['action'] == 'compare'
+                    and len(lines) == 5 and lines[1].startswith('**Published visitor directions:**')
+                    and lines[2].startswith('**Google Maps, ')
+                    and lines[-1].startswith('Is the saved pin in the right spot for visitors? Reply ')):
+                _, _, instruction = lines[-1].partition('? ')
+                lines = [f'**Saved pin.** {current_setting("maps_point", location, row)}.', lines[2], instruction]
+            return label, title, [kept, *lines]
+        return label, title, lines
     if state.get('question'):
         raise ValueError('Maps question outside the active question status')
     if status == 'scheduled':
@@ -460,6 +517,15 @@ def view(found, states, evidence):
     reason = literal(recorded_reason, 320)
     _, retry = investigation(found)
     step = next_step(retry) if retry else None
+    fields = state['fields']
+    if (kept and status == 'publisher_review' and outcome == 'owner_question'
+            and not (retry or revalidation or state['material'] or state.get('investigation')
+                     or state.get('exact_visitor') or state.get('evidence_failure') or state.get('readback_failure'))
+            and fields['maps_name'] == 'primary_agrees' and fields['maps_link'] == 'candidate_matches_saved_cid'
+            and fields['maps_point'] == 'awaiting_exact_marker_comparison'):
+        return 'Investigating', 'check the Maps link and saved pin', [
+            kept, '**No reply needed.** The publisher still needs to verify the Maps link and compare the '
+            'exact Google marker with the saved pin.']
     if state.get('pin_review'):
         title = 'checking the Maps marker'
         metres = None
@@ -537,8 +603,12 @@ def present(issue, comments, bundle, registry):
         town = re.sub(r'\s*:\s*', ' – ', plain(row['place_name'], 55))
         if not name or not town:
             return None
-        label, topic, lines = view((issue, state, comments, row, location, entry), states, evidence)
+        found = issue, state, comments, row, location, entry
+        reply = latest_owner(issue, comments)
+        kept = retained_directions(found, states, reply) if state['status'] in ('owner_question', 'publisher_review') else None
+        label, topic, lines = view(found, states, evidence, reply, kept)
         if (not state.get('question') and not state.get('direct_directions')
+                and not kept
                 and state['status'] in ('scheduled', 'publisher_review', 'assessment', 'exhausted', 'postal_evidence_held')):
             lines.append('You can reply here in your own words. Say which detail should stay or change. '
                          'For a visitor address, include the street and full UK postcode.')

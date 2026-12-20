@@ -4,6 +4,9 @@ import json
 import os
 from pathlib import Path
 import re
+from urllib.error import HTTPError
+
+from hermes_google_audit import INPUT_FILES, MAIN_REF, PUBLIC_RELEASE, RAW_ROOT, public_json
 
 from bass_maps_cases import (APP_ACTOR, APP_LOGIN, HEX, INPUT_LIMIT, MAX_RECHECKS, MAX_RECHECK_AGE, MAX_SNAPSHOT_AGE,
                              RECEIPT_VERSION, REPO, TRADING, UUID, VENUE, baseline,
@@ -13,7 +16,7 @@ from bass_maps_case_evidence import describe
 from bass_maps_followthrough import (SETTLED, initial_state, journal_comment, next_due, read_journal,
                                      receipt_followup, request_for, resolve_state)
 from venue_owner_intent import OWNER_ID, bot, identity as venue_case_identity, latest_owner, original, receipt_key
-from venue_owner_transport import BassGitHub
+from venue_owner_transport import BassGitHub, open_exact
 from venue_review_cases import owner_user
 
 
@@ -26,6 +29,60 @@ EVIDENCE = re.compile(rf'^<!-- bass-maps-audit-evidence:v1:({VENUE}):({TYPE}):({
 RECORD = re.compile(rf'^<!-- bass-maps-audit-record:v1:([1-9][0-9]{{0,19}}):({VENUE}):({TYPE}) -->$', re.M)
 PRESENTATION = re.compile(rf'^<!-- bass-maps-audit-presentation:v2:({HEX}):(review|informational) -->$', re.M)
 BODY_LIMIT = 24_000
+HTTP_PHASES = {'baseline', 'initialization', 'census', 'outside-part-readback', 'case'}
+HTTP_ENDPOINTS = {'main-ref', 'raw-input', 'public-release', 'source-lineage', 'issues', 'issue-comments'}
+
+
+def http_call(endpoint, call, *args):
+    try:
+        return call(*args)
+    except HTTPError as error:
+        error.intake_endpoint = endpoint
+        raise
+
+
+def log_http(phase, error):
+    if not isinstance(error, HTTPError):
+        return
+    phase = phase if phase in HTTP_PHASES else 'unknown'
+    endpoint = getattr(error, 'intake_endpoint', None)
+    status = error.code
+    endpoint = endpoint if type(endpoint) is str and endpoint in HTTP_ENDPOINTS else 'unknown'
+    status = status if type(status) is int and 100 <= status <= 599 else 'unknown'
+    print(f'Intake HTTP failure phase={phase} status={status} endpoint={endpoint}')
+
+
+class IntakeGitHub(BassGitHub):
+    def __init__(self, token, *, opener=open_exact):
+        def open_request(request, *, timeout):
+            response = opener(request, timeout=timeout)
+            if request.full_url == MAIN_REF and (response.status != 200 or response.geturl() != MAIN_REF):
+                response.close()
+                raise ValueError('unexpected_public_response')
+            return response
+
+        super().__init__(token, opener=open_request)
+
+    def json(self, path, method='GET', payload=None):
+        route = path.split('?', 1)[0]
+        endpoint = ('main-ref' if route == '/git/ref/heads/main' else
+                    'source-lineage' if route.startswith('/compare/') else
+                    'issue-comments' if route.startswith('/issues/') and '/comments' in route else
+                    'issues' if route == '/issues' or route.startswith('/issues/') else None)
+        return http_call(endpoint, super().json, path, method, payload)
+
+
+def baseline_lookup(api, url):
+    if url == MAIN_REF:
+        # The intake workflow already has contents: read. Keep baseline's ref,
+        # commit and public-release validation, and scope the token to this API.
+        return api.json('/git/ref/heads/main')
+    endpoint = ('public-release' if url == PUBLIC_RELEASE else 'raw-input'
+                if any(re.fullmatch(re.escape(RAW_ROOT) + r'/[0-9a-f]{40}/' + re.escape(name), url)
+                       for name in INPUT_FILES) else None)
+    if not endpoint:
+        raise ValueError('unexpected_baseline_endpoint')
+    return http_call(endpoint, public_json, url)
 
 
 def event_payload(env, event, now):
@@ -345,7 +402,11 @@ class Intake:
         return result
 
     def run(self, receipt):
-        self.census()
+        try:
+            self.census()
+        except HTTPError as error:
+            log_http('census', error)
+            raise
         active = {case_key(case) for case in self.payload['cases']}
         receipt['known_outside_part'] = [
             {'venue_id': key[0], 'kind': key[1], 'in_release': key[0] in self.rows,
@@ -382,7 +443,8 @@ class Intake:
                             or (not direct and (issue['state'] != 'closed' or issue.get('state_reason') != 'completed'
                                                 or not bot(issue.get('closed_by'))))):
                         continue
-                except (OSError, ValueError, KeyError, TypeError):
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    log_http('outside-part-readback', error)
                     continue
                 completed.append({field: latest[field] for field in ('venue', 'binding', 'issue', 'issue_id', 'revision',
                                                                      'status', 'due', 'attempts', 'visits', 'result')})
@@ -396,6 +458,7 @@ class Intake:
             try:
                 result = self.one(case)
             except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+                log_http('case', error)
                 venue, case_type = case_key(case)
                 result = dict(venue_id=venue, kind=case_type, evidence=case[2],
                               disposition='failed', reason=type(error).__name__)
@@ -414,7 +477,18 @@ def main(env=os.environ):
         payload, correlation = event_payload(env, load_strict(read_bytes(Path(env['GITHUB_EVENT_PATH']))), utc_now())
         receipt.update(audit=payload['audit'], browser=payload['browser'], part=payload['part'], correlation=correlation,
                        payload_sha256=digest(payload))
-        Intake(BassGitHub(env['GH_TOKEN']), payload, baseline()).run(receipt)
+        api = IntakeGitHub(env['GH_TOKEN'])
+        try:
+            public = baseline(lambda url: baseline_lookup(api, url))
+        except HTTPError as error:
+            log_http('baseline', error)
+            raise
+        try:
+            intake = Intake(api, payload, public)
+        except HTTPError as error:
+            log_http('initialization', error)
+            raise
+        intake.run(receipt)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
         receipt['reason'] = error.args[0] if type(error) is ValueError and re.fullmatch(
             r'[a-z_]{1,80}', str(error)) else type(error).__name__

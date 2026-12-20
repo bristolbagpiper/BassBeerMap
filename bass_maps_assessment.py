@@ -11,9 +11,56 @@ from venue_owner_maps import PLACE_ID, MapsHold, cid_url, listing_cid
 
 OUTWARD = re.compile(r'\b[A-Z]{1,2}\d[A-Z\d]?(?=\s*(?:,\s*(?:UK|United Kingdom))?$)', re.I)
 PIN_REVIEW_METRES = 10
-STREET_TYPE = re.compile(r'\b(?:alley|avenue|bank|brae|broadway|close|court|crescent|drive|gate|green|grove|'
-                         r'heol|hill|lane|mews|parade|passage|place|quay|road|row|square|street|stryd|terrace|'
-                         r'track|walk|way|wharf|wynd|yard)\b')
+STREET_TYPES = ('alley|avenue|bank|brae|broadway|close|court|crescent|drive|gate|green|grove|'
+                'heol|hill|lane|mews|parade|passage|place|quay|road|row|square|street|stryd|terrace|'
+                'track|walk|way|wharf|wynd|yard')
+STREET_TYPE = re.compile(rf'\b(?:{STREET_TYPES})\b')
+STREET_ABBREVIATIONS = dict(ave='avenue', cl='close', ct='court', cres='crescent', dr='drive',
+                            ln='lane', pl='place', rd='road', sq='square', st='street', ter='terrace')
+DIRECTIONS = {form: short for short, full in (
+    ('n', 'north'), ('e', 'east'), ('s', 'south'), ('w', 'west'),
+    ('ne', 'north east'), ('nw', 'north west'), ('se', 'south east'), ('sw', 'south west'))
+              for form in (short, full, full.replace(' ', ''))}
+STREET_END = re.compile(
+    rf'(?P<name>.+?) (?P<kind>{STREET_TYPES}|{"|".join(STREET_ABBREVIATIONS)})'
+    rf'(?: (?P<direction>{"|".join(DIRECTIONS)}))?$')
+HOUSE = re.compile(r'^(\d+[a-z]?(?: - \d+[a-z]?)?) (.+)$')
+UNIT = re.compile(r'\b(?:flat|apartment|apt|suite|unit|floor|room|building|block|shop)\b')
+
+
+def street_text(value):
+    # Ignore punctuation between words but preserve separators in house and unit numbers.
+    text = re.sub(r'(?<=\d)\s*([./#:-])\s*(?=\d)', r'\1', value.casefold().replace('\u2013', '-'))
+    return ' '.join(re.findall(r'[^\W_]+|(?<=\d)[./#:-](?=\d)', text))
+
+
+def street_parts(value):
+    text = street_text(value)
+    number = HOUSE.fullmatch(text)
+    street = number[2] if number else text
+    suffix = STREET_END.fullmatch(street)
+    if not suffix or not suffix['name'][0].isalpha() or UNIT.search(text) or re.search(r'[,/#]', value):
+        return None
+    kind = suffix['kind']
+    return (number[1] if number else '',
+            suffix['name'], STREET_ABBREVIATIONS.get(kind, kind), DIRECTIONS.get(suffix['direction']))
+
+
+def locality_name(text):
+    return (bool(text) and text not in DIRECTIONS and not UNIT.search(text)
+            and all(word.isalpha() for word in text.split()) and not street_parts(text))
+
+
+def street_line(value, locality):
+    first, *rest = value.strip(' ,').split(',')
+    if rest and street_parts(first) and all(locality_name(street_text(part)) for part in rest):
+        return first
+    text = street_text(value)
+    if locality and locality.split()[0] not in DIRECTIONS and text.endswith(' ' + locality):
+        prefix = text[:-(len(locality) + 1)]
+        if street_parts(prefix):
+            return prefix
+    return value
 
 
 def address_street(value, title=''):
@@ -25,7 +72,7 @@ def address_street(value, title=''):
     key = words(first)
     if len(key.split()) < 2 or key == words(title):
         return ''
-    return first if re.match(r'^\d', key) or STREET_TYPE.search(key) else ''
+    return first if re.match(r'^\d', key) or STREET_TYPE.search(key) or street_parts(first) else ''
 
 
 def panel_details(place):
@@ -78,17 +125,13 @@ def address_from_panel(panel):
     return {key: panel[key] for key in ('street', 'postcode', 'address', 'cid', 'link')}
 
 
-def same_street(left, right):
-    a, b = words(left), words(right)
-    if a == b:
+def same_street(left, right, *, locality=''):
+    if street_text(left) == street_text(right):
         return True
-    # Added house numbers and trailing locality text alone do not change a route.
-    number = r'^([0-9]+[a-z]?(?: [0-9]+[a-z]?)?) '
-    na, nb = re.match(number, a), re.match(number, b)
-    if na and nb and na[1] != nb[1]:
-        return False
-    a, b = re.sub(number, '', a), re.sub(number, '', b)
-    return bool(a and b and (a == b or a.startswith(b + ' ') or b.startswith(a + ' ')))
+    locality = street_text(locality)
+    locality = locality if locality_name(locality) else ''
+    a, b = (street_parts(street_line(value, locality)) for value in (left, right))
+    return a is not None and a == b
 
 
 def published_postcode(row, location):
@@ -98,7 +141,8 @@ def published_postcode(row, location):
 def different_directions(row, location, panel):
     current = (location.get('directions_address') or {}).get('street')
     return (published_postcode(row, location).replace(' ', '').upper() != panel['postcode'].replace(' ', '').upper()
-            or bool(current and panel['street'] and not same_street(current, panel['street'])))
+            or bool(current and panel['street'] and not same_street(current, panel['street'],
+                                                                   locality=row.get('place_name', ''))))
 
 
 def published_details(row, location):

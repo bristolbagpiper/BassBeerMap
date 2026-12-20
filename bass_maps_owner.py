@@ -16,6 +16,7 @@ from bass_maps_direct import (ADDRESS_QUALIFIER, identity_check_pending, intent 
 from bass_maps_followthrough import (JOURNAL, SETTLED, accepted_cid, actual_check, check_history, field_decisions,
                                     initial_state, journal_comment, journal_states, read_journal)
 from bass_maps_lifecycle import MAX_ATTEMPTS, advance, due, evidence_scope, journal_retry
+import bass_maps_owner_pin as owner_pin
 from directory_release import distance_metres, point_valid, venue_key
 import directions_policy as directions
 from request_pages_release import LIVE_URL
@@ -729,12 +730,13 @@ def close(workflow, number, state):
     if (issue_number(response) != number or response['id'] != current[0]['id']
             or (response['state'], response['state_reason']) != ('closed', 'completed')):
         raise RuntimeError('Maps owner closure receipt did not match')
+    if state.get('maps_ai_result') or (state.get('direct_decision') or {}).get('action') == owner_pin.ACTION:
+        exact = workflow.api.request('GET', f'/{number}')
+        if any(exact.get(key) != response.get(key) for key in ('id', 'state', 'state_reason')):
+            raise RuntimeError('Maps closure readback did not match')
     if state.get('maps_ai_result'):
         from bass_maps_interpretation import closure_receipt
 
-        exact = workflow.api.request('GET', f'/{number}')
-        if any(exact.get(key) != response.get(key) for key in ('id', 'state', 'state_reason')):
-            raise RuntimeError('Maps interpreted closure readback did not match')
         closure_receipt(workflow, (exact, *current[1:]))
     return 'closed'
 
@@ -888,6 +890,18 @@ def authorize(workflow, payload, evidence=None):
     if not found or payload['head'] != workflow.head:
         return None
     issue, state, _, row, location, _ = found
+    if payload['intent'] == {'action': owner_pin.ACTION}:
+        reply = owner_pin.original_reply(workflow, found)
+        if (not reply or reply['id'] != payload['comment'] or body_hash(reply['body']) != payload['hash']
+                or type(payload.get('pin_replay')) is not bool):
+            return None
+        try:
+            scope = owner_pin.scope(workflow, found, reply, replay=payload['pin_replay'])
+        except (KeyError, ValueError, TypeError):
+            return None
+        if scope and payload['evidence'] == digest(scope):
+            return found, row, scope
+        return None
     if state.get('direct_directions'):
         pending = direct_pending(workflow, found, payload)
         if pending and not (location.get('directions_address') or {}).get('policy_verified') and changes_field(pending[1], location):
@@ -1068,7 +1082,8 @@ def released_effect(field, entry, location, reply_url):
                 and current.get('owner_reviewed') and
                 all(postal.get(key) == current.get(key) for key in ('street', 'postcode')))
     approval_key = 'maps_link_approvals' if field == 'maps_link' else 'maps_point_approvals'
-    return any(item.get('review_url') == reply_url and item.get('google_link') == location.get('google_listing')
+    return any(not item.get('owner_pin') and item.get('review_url') == reply_url
+               and item.get('google_link') == location.get('google_listing')
                and (field == 'maps_link' or item['google_point'] == {key: location[key] for key in ('lat', 'lng')})
                for item in entry.get(approval_key, []))
 
@@ -1079,6 +1094,10 @@ def recover(workflow, number, *, today):
     if not found:
         return None
     issue, state, comments, row, location, entry = found
+    latest = latest_owner(issue, comments)
+    if latest and owner_pin.approval_for(entry, issue, latest):
+        reply = owner_pin.original_reply(workflow, found)
+        return owner_pin.recover(workflow, found, reply, today) if reply else 'explicit-pin-original-held'
     pending = direct_pending(workflow, found)
     reply = (pending and pending[0]) if state.get('direct_directions') else authenticated_reply(workflow, found)
     if not reply:
@@ -1120,7 +1139,8 @@ def recover(workflow, number, *, today):
         fields[field] = 'directions_readback'
     else:
         registry_field = 'maps_link_approvals' if field == 'maps_link' else 'maps_point_approvals'
-        approval = next((item for item in entry.get(registry_field, []) if item['review_url'] == reply['html_url']), None)
+        approval = next((item for item in entry.get(registry_field, []) if not item.get('owner_pin')
+                         and item['review_url'] == reply['html_url']), None)
         if not approval or approval['google_link'] != location.get('google_listing'):
             return 'awaiting-readback'
         if field == 'maps_point' and approval['google_point'] != {axis: location[axis] for axis in ('lat', 'lng')}:
@@ -1435,6 +1455,15 @@ def scheduled_work(workflow, found, day, *, allow_mail, duplicates):
     from bass_maps_interpretation import blocks
 
     status = state['status']
+    reply = latest_owner(issue, comments)
+    if reply and owner_pin.coordinates(reply['body']) and status != 'complete':
+        if owner_pin.disposed(state, receipt_key(issue, reply)):
+            return 'direct-remaining-held'
+        if owner_pin.approval_for(entry, issue, reply):
+            failure = state.get('readback_failure') or {}
+            return 'readback-not-due' if day.isoformat() < failure.get('retry_on', '') else 'readback'
+        if (state.get('question') or {}).get('field') == 'maps_point':
+            return 'explicit-pin-reply-held'
     if blocks(issue, comments, state):
         return 'interpretation-held'
     policy = entry.get('reviewed_postal_address') or {}
@@ -1595,7 +1624,8 @@ def publisher_order(cohorts, day):
     return batch + remainder
 
 
-def review(workflow, number, evidence, publish, today, *, event=None, allow_mail=False, notice_only=False, scheduled=False):
+def review(workflow, number, evidence, publish, today, *, event=None, allow_mail=False, notice_only=False, scheduled=False,
+           original_pin_replay=False):
     if notice_only:
         if event:
             return 'ignored'
@@ -1623,7 +1653,9 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
             return reassess_closed(workflow, found, evidence, allow_mail=allow_mail)
     is_direct = (event and any(kind == 'named-listing' for _, kind in MARKER.findall(event_body))
                  and direct_intent(event['comment'].get('body') or ''))
-    if number == directions.ISSUE and not notice_only and not is_direct:
+    is_owner_pin = (event and any(kind == 'named-listing' for _, kind in MARKER.findall(event_body))
+                    and owner_pin.coordinates(event['comment'].get('body') or ''))
+    if number == directions.ISSUE and not notice_only and not is_direct and not is_owner_pin:
         found = directions_context(workflow)
         if found and (found[5].get('reviewed_postal_address') or {}).get('policy') == directions.RULE:
             result = recover_directions(workflow, found)
@@ -1631,6 +1663,16 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
                 return result
     found = context(workflow, number)
     if not found:
+        if is_owner_pin:
+            venue = candidates(workflow.api, include_closed=True).get(number)
+            closed = bound_context(workflow, number, venue, allow_closed=True)
+            if (closed and closed[0]['state'] == 'closed' and bot(closed[0].get('closed_by'))
+                    and closed[0].get('state_reason') == 'completed'
+                    and (closed[1].get('direct_decision') or {}).get('action') == owner_pin.ACTION
+                    and (reply := owner_pin.original_reply(workflow, closed)) and same_event(event, closed[0], reply)
+                    and receipt_key(closed[0], reply) == (closed[1].get('last_owner_disposition') or {}).get('owner')):
+                return 'already-recorded'
+            return 'explicit-pin-original-held'
         if is_direct:
             venue = candidates(workflow.api, include_closed=True).get(number)
             closed = bound_context(workflow, number, venue, allow_closed=True)
@@ -1646,6 +1688,12 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
             return recover_closed(workflow, number, event) or 'ignored'
         return 'ignored'
     issue, state, _, row, location, entry = found
+    if is_owner_pin:
+        return handle_owner_pin(workflow, found, event, evidence, publish, today, replay=original_pin_replay)
+    if scheduled and not notice_only:
+        latest = latest_owner(issue, found[2])
+        if latest and owner_pin.approval_for(entry, issue, latest):
+            return recover(workflow, number, today=today)
     if is_direct:
         reply, scope = direct_original(workflow, found, event=event)
         if not reply:
@@ -1749,6 +1797,43 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
     if not workflow.public():
         return 'awaiting-readback'
     return assess(workflow, found, evidence, allow_mail=allow_mail, notice_only=notice_only, day=today)
+
+
+def handle_owner_pin(workflow, found, event, evidence, publish, today, *, replay):
+    from bass_maps_interpretation import created
+    from venue_owner_candidate import stage
+
+    issue, _, _, row, _, _ = found
+    workflow.assert_main()
+    reply = owner_pin.original_reply(workflow, found)
+    if (not reply or event['issue'].get('body') != issue['body']
+            or not (same_event(event, issue, reply) if replay else created(workflow, event, issue, reply))):
+        return 'explicit-pin-original-held'
+    number = issue['number']
+    if result := owner_pin.recover(workflow, found, reply, today):
+        return result
+    try:
+        scope = owner_pin.scope(workflow, found, reply, replay=replay)
+    except (KeyError, ValueError, TypeError):
+        return 'explicit-pin-binding-held'
+    if not scope or not publish:
+        return 'explicit-pin-evidence-held'
+    if not workflow.public():
+        return 'awaiting-readback'
+    key = receipt_key(issue, reply)
+    payload = dict(v=1, issue=number, head=workflow.head, evidence=digest(scope), comment=reply['id'],
+                   hash=body_hash(reply['body']), intent={'action': owner_pin.ACTION}, pin_replay=replay)
+    authority = authorize(workflow, payload, evidence)
+    if not authority or authority[2] != scope:
+        return 'superseded'
+    tag = ('maps-audit', row['venue_id'], None)
+    try:
+        with tempfile.TemporaryDirectory(prefix='bass-owner-pin-') as temporary:
+            target = Path(temporary)
+            effect = stage(workflow.root, target, tag, None, row, scope, evidence, reply, workflow.api.owner, today)
+            return publish(target, key, number, payload, tag, None, row, scope, reply, evidence, effect)
+    except EvidenceHold:
+        return 'explicit-pin-evidence-held'
 
 
 def technical_cause(error):

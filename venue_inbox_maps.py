@@ -435,6 +435,19 @@ def view(found, states, evidence, reply, kept):
     outcome = primary.get('outcome')
     revalidation = state.get('google_revalidation')
     from bass_maps_interpretation import blocks
+    from bass_maps_owner_pin import approval_for, coordinates, disposed
+
+    if reply and original(reply) and coordinates(reply['body']):
+        key = receipt_key(issue, reply)
+        if approval_for(entry, issue, reply) and not disposed(state, key):
+            failure = state.get('readback_failure') or {}
+            return investigating('verify the owner’s exact pin',
+                                 f'Public verification retry {retry_day(failure)}.' if failure.get('owner') == key
+                                 else 'The publisher will check the exact public release.',
+                                 'The original pin choice and publication receipts are on the issue.')
+        if not disposed(state, key) and (state.get('question') or {}).get('field') == 'maps_point':
+            return investigating('verify the owner’s exact pin', 'The original reply is on this issue.',
+                                 'Publication requires the same checked business and exact marker.')
 
     if blocks(issue, comments, state):
         return 'Investigating', 'review the owner reply', [

@@ -346,6 +346,7 @@ def journal_comment(state, *, checkpoint=False):
             'keep-directions': 'The owner supplied the existing visitor directions address. It remains in place.',
             'maps-directions': 'The owner-approved visitor directions address passed rendered readback. '
                               'The PDF directory listing remains in place.',
+            'maps-owner-pin': 'The exact marker chosen by the owner passed desktop and mobile directory readback.',
         }
         summary = messages[direct['action']]
         if direct['remaining']:

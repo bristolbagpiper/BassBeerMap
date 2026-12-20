@@ -153,7 +153,7 @@ class Workflow:
             return 'already-live' if self.public() else 'awaiting-readback'
         return None
 
-    def effect_on_main(self, candidate, tag, key, *, named=None, policy=False):
+    def effect_on_main(self, candidate, tag, key, *, named=None, policy=False, explicit_pin=None):
         if not re.fullmatch(r'[0-9a-f]{40}', candidate):
             return False
         if subprocess.run(['git', 'merge-base', '--is-ancestor', candidate, self.head], capture_output=True).returncode:
@@ -166,6 +166,8 @@ class Workflow:
         if tag[0] == 'trading':
             return previous['trading_notices'].get(venue) == self.bundle['trading_notices'].get(venue)
         registry = json.loads(_git_bytes(candidate, 'venue-registry.json'))
+        if explicit_pin and explicit_pin not in registry['venues'][venue].get('maps_point_approvals', []):
+            return False
         if policy and (registry['venues'][venue].get('reviewed_postal_address') !=
                        self.registry['venues'][venue].get('reviewed_postal_address')):
             return False
@@ -241,7 +243,7 @@ class Workflow:
         self.record(number, 'mail', delivery_key, f'Targeted email result: {result.replace("_", " ")}.', result)
 
     def authorize(self, payload, *, require_public=True, evidence=None):
-        if payload.get('intent', {}).get('action') in ('maps-directions', 'maps-link', 'maps-point'):
+        if payload.get('intent', {}).get('action') in ('maps-directions', 'maps-link', 'maps-point', 'maps-owner-pin'):
             from bass_maps_owner import authorize
 
             return authorize(self, payload, evidence) if not require_public or self.public() else None
@@ -317,15 +319,48 @@ class Workflow:
         return result or 'promoted'
 
 
+def recheck_owner_candidate(workflow, candidate, payload, tag, case, row, scope, reply, evidence, effect):
+    from venue_owner_candidate import EXTRAS, RELEASE_FILES, stage
+
+    def authorize():
+        return workflow.authorize(payload, require_public=False, evidence=evidence)
+
+    fresh = all(public_assets_match({path: _git_bytes(workflow.head, path) for path in DIRECTORY_PATHS}).values())
+    auth = authorize() if fresh else None
+    if not auth or auth[2] != scope:
+        raise ValueError('The publication authority or its binding changed during protected validation')
+    workflow.check_google_binding(auth[0], scope)
+    # Re-run the canonical provider reads and exact stage from the parent.
+    with tempfile.TemporaryDirectory(prefix='bass-owner-recheck-') as directory:
+        baseline, refreshed = Path(directory) / 'base', Path(directory) / 'checked'
+        sources = (*RELEASE_FILES, *EXTRAS)
+        if tag[0] == 'maps-audit':
+            sources += ('audit/closed-review-decisions.json',)
+        for path in sources:
+            file = baseline / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(_git_bytes(workflow.head, path))
+        if scope['action'] == 'maps-directions':
+            decision_day = date.fromisoformat(effect['directions_address']['checked_at'])
+        elif scope['action'] == 'maps-owner-pin':
+            decision_day = date.fromisoformat(effect['checked_at'])
+        else:
+            decision_day = today()
+        current = stage(baseline, refreshed, tag, case, row, scope, evidence, reply, workflow.api.owner, decision_day)
+        if current != effect or any((refreshed / name).read_bytes() != _git_bytes(candidate, name)
+                                    for name in (*RELEASE_FILES, *EXTRAS)):
+            raise EvidenceHold('fresh-evidence-or-exact-candidate-diff-changed')
+    latest = authorize()
+    if not latest or latest[2] != scope or latest[0][0]['body'] != auth[0][0]['body']:
+        raise ValueError('The publication authority changed while refreshing evidence')
+
+
 def production_publish(workflow, env, target, key, number, payload, tag, case, row, scope, reply, evidence, effect):
-    from venue_owner_candidate import EXTRAS, MUTABLE, RELEASE_FILES, stage
+    from venue_owner_candidate import MUTABLE
 
     root = workflow.root
     if git('status', '--porcelain', '--untracked-files=no'):
         raise ValueError('Protected staging requires a clean checkout')
-    def authorize():
-        return workflow.authorize(payload, require_public=False, evidence=evidence)
-
     changed = sorted(path for path in MUTABLE if (target / path).read_bytes() != (root / path).read_bytes())
     for path in changed:
         shutil.copyfile(target / path, root / path)
@@ -336,29 +371,7 @@ def production_publish(workflow, env, target, key, number, payload, tag, case, r
     workflow.record(number, 'staged', key, f'Candidate `{candidate}` is staged for protected validation.', candidate)
 
     def recheck():
-        fresh = all(public_assets_match({path: _git_bytes(workflow.head, path) for path in DIRECTORY_PATHS}).values())
-        auth = authorize() if fresh else None
-        if not auth or auth[2] != scope:
-            raise ValueError('The publication authority or its binding changed during protected validation')
-        workflow.check_google_binding(auth[0], scope)
-        # Re-run the canonical provider reads and exact stage from the parent.
-        with tempfile.TemporaryDirectory(prefix='bass-owner-recheck-') as directory:
-            baseline, refreshed = Path(directory) / 'base', Path(directory) / 'checked'
-            sources = (*RELEASE_FILES, *EXTRAS)
-            if tag[0] == 'maps-audit':
-                sources += ('audit/closed-review-decisions.json',)
-            for path in sources:
-                file = baseline / path
-                file.parent.mkdir(parents=True, exist_ok=True)
-                file.write_bytes(_git_bytes(workflow.head, path))
-            decision_day = date.fromisoformat(effect['directions_address']['checked_at']) if scope['action'] == 'maps-directions' else today()
-            current = stage(baseline, refreshed, tag, case, row, scope, evidence, reply, workflow.api.owner, decision_day)
-            if current != effect or any((refreshed / name).read_bytes() != _git_bytes(candidate, name)
-                                        for name in (*RELEASE_FILES, *EXTRAS)):
-                raise EvidenceHold('fresh-evidence-or-exact-candidate-diff-changed')
-        latest = authorize()
-        if not latest or latest[2] != scope or latest[0][0]['body'] != auth[0][0]['body']:
-            raise ValueError('The publication authority changed while refreshing evidence')
+        recheck_owner_candidate(workflow, candidate, payload, tag, case, row, scope, reply, evidence, effect)
 
     execution = env['GITHUB_RUN_ID'] + '-' + env['GITHUB_RUN_ATTEMPT']
     promote(REPOSITORY, workflow.api.token, execution, before_publish=recheck, owner_venue=True)
@@ -438,12 +451,16 @@ def replay_maps(workflow, number, comment, evidence, publish, day):
         return 'use-restricted-maps-replay'
     from bass_maps_direct import intent as direct_intent
     from bass_maps_case_intake import issue_number
+    from bass_maps_owner_pin import coordinates
     from venue_owner_intent import latest_owner
 
     issue = workflow.api.request('GET', f'/{number}')
     if not issue_number(issue):
         return 'ineligible-maps-reply'
     original = latest_owner(issue, list(workflow.api.pages(f'/{number}/comments')))
+    if original and original['id'] == comment and coordinates(original['body']):
+        return review(workflow, number, evidence, publish, day, event={'issue': issue, 'comment': original},
+                      original_pin_replay=True)
     if original and original['id'] == comment and direct_intent(original['body']):
         return review(workflow, number, evidence, publish, day, event={'issue': issue, 'comment': original})
     found = context(workflow, number)
@@ -569,6 +586,8 @@ def main(env=os.environ):
                 print('maps-verification-held')
                 return 1
         print(result if result != 'ignored' else workflow.intake(number, event))
+        if result.startswith('explicit-pin-') and result.endswith('-held'):
+            return 1
     elif env['GITHUB_EVENT_NAME'] in ('schedule', 'workflow_dispatch') and not inputs.get('owner_decision'):
         scheduled = env['GITHUB_EVENT_NAME'] == 'schedule'
         issues = [issue['number'] for issue in api.pages(query='state=open&') if identity(issue)]

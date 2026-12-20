@@ -8,7 +8,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from directory_release import distance_metres, point_valid, read_json, venue_key
 from google_listings import business_profile, norm
@@ -358,3 +358,49 @@ def verify_visitor(row, point, approval, site, *, browser=anonymous_browser):
             actual = open_panel(driver, destination, row, expected.address, code)
         if actual != expected:
             raise MapsHold('public-venue-google-panel-changed')
+
+
+def verify_pin_only(row, location, site, *, browser=anonymous_browser):
+    """Read the actual point, directions and fallback search in both visitor layouts."""
+    from selenium.common.exceptions import WebDriverException
+
+    saved = location['directions_address']
+    street, code = (saved[key] for key in ('street', 'postcode'))
+    displayed = f'{street}, {code}' if (saved.get('owner_reviewed')
+                                       and saved.get('directory_postcode') == row['postcode']) else None
+    locality = row['place_name'].split(':')[0].strip()
+    if code.upper() in street.upper():
+        address = street
+    else:
+        included = any(part.strip().lower() == locality.lower() for part in street.split(','))
+        address = ', '.join(part for part in (street, '' if included else locality, code) if part)
+    name = re.sub(r'\s+\(PMC\)$', '', row['pub_name'], flags=re.I)
+    try:
+        for mobile in (False, True):
+            with browser() as driver:
+                if mobile:
+                    driver.execute_cdp_cmd('Emulation.setDeviceMetricsOverride',
+                                           {'width': 390, 'height': 844, 'deviceScaleFactor': 1, 'mobile': True})
+                locate = open_venue_popup(driver, row['venue_id'], location, site, mobile=mobile)
+                title, postal, directions, links = driver.execute_script(f'''
+                    const item = (() => {{ {locate} }})();
+                    const panel = arguments[1] ? document.querySelector('#mobileVenue[open]')
+                                               : item?.marker.getPopup()?.getElement();
+                    const text = selector => {{
+                        const field = panel?.querySelector(selector);
+                        return field?.getClientRects().length ? field.textContent : null;
+                    }};
+                    const links = [...(panel?.querySelectorAll('a[aria-label]') || [])].filter(link =>
+                        link.getClientRects().length && /^(Find|Open) in Google Maps, /.test(link.getAttribute('aria-label')));
+                    return [text(arguments[1] ? 'h2' : '.popup h3'), text('.directory-postcode'),
+                            text('.reviewed-directions-address'), links.map(link => [link.textContent.trim(), link.href])];
+                ''', row['venue_id'], mobile)
+                if (title, postal, directions) != (row['pub_name'], row['postcode'], displayed) or len(links) != 1:
+                    raise MapsHold('public-pin-only-venue-details-mismatch')
+                label, href = links[0]
+                url = urlsplit(href)
+                if (label != 'Find in Google Maps' or url._replace(query='').geturl() != MAPS + '/search/'
+                        or parse_qs(url.query, keep_blank_values=True) != {'api': ['1'], 'query': [f'{name}, {address}']}):
+                    raise MapsHold('public-pin-only-fallback-search-mismatch')
+    except WebDriverException as error:
+        raise MapsHold('public-pin-only-browser-readback-unavailable') from error

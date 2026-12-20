@@ -75,13 +75,15 @@ def address_street(value, title=''):
     return first if re.match(r'^\d', key) or STREET_TYPE.search(key) or street_parts(first) else ''
 
 
-def panel_details(place):
+def panel_details(place, *, allow_country_suffix=False):
     title, address = plain(place.title, 160), plain(place.address, 300)
     codes = list(re.finditer(rf'\b{POSTCODE}\b', address, re.I))
     code = codes[0] if len(codes) == 1 else OUTWARD.search(address) if not codes else None
+    tail = address[code.end():] if code else ''
     if (not google_cid(place.cid) or place.link != cid_url(place.cid) or not title
             or title != place.title or address != place.address or code is None
-            or words(address[code.end():]) or not point_valid(place.point)
+            or (words(tail) and not (allow_country_suffix and codes and tail == ', United Kingdom'))
+            or not point_valid(place.point)
             or (place.place_id and not re.fullmatch(PLACE_ID, place.place_id))):
         raise MapsHold('google-primary-ambiguous-invalid-panel-details')
     return {'cid': place.cid, 'name': title, 'address': address, 'postcode': postcode(code[0]) if codes else None,
@@ -94,9 +96,9 @@ def require_full_panel(panel):
         raise MapsHold('google-primary-ambiguous-outward-postcode-only')
 
 
-def checked_panel(evidence, row, location, entry, registry, cid=None, *, full=False):
+def checked_panel(evidence, row, location, entry, registry, cid=None, *, full=False, allow_country_suffix=False):
     place = evidence.maps_primary(row, location, entry, registry, cid)
-    details = panel_details(place)
+    details = panel_details(place, allow_country_suffix=allow_country_suffix)
     if cid is not None and details['cid'] != cid:
         raise MapsHold('google-primary-ambiguous-requested-cid-changed')
     if not details['postcode']:

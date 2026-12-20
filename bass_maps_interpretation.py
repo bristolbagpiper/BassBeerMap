@@ -7,6 +7,7 @@ import bass_maps_owner as owner
 from bass_maps_case_evidence import literal
 from bass_maps_case_intake import EVIDENCE, RECORD, issue_comment, issue_number
 from bass_maps_direct import FIELD_NAMES, identity_check_pending, intent as direct_intent, listing_snapshot, remaining
+from bass_maps_owner_pin import approval_for as owner_pin_approval, disposed as owner_pin_disposed
 from hermes_owner_interpreter import MAPS_FIELDS, MAPS_VERSION, MODEL, maps_prompt
 from venue_owner_intent import (OWNER_ID, POSTCODE, body_hash, bot, digest, google_cid, latest_owner, postcode,
                                receipt_key, receipts, words)
@@ -174,8 +175,10 @@ def blocks(issue, comments, state=None):
     reply = latest_owner(issue, comments)
     if not reply:
         return False
-    if state and (state.get('maps_ai_result') or {}).get('owner') == receipt_key(issue, reply):
-        return False
+    if state:
+        key = receipt_key(issue, reply)
+        if (state.get('maps_ai_result') or {}).get('owner') == key or owner_pin_disposed(state, key):
+            return False
     marker = re.compile(rf'^<!-- bass-maps-ai:[a-z0-9.-]+:[a-z0-9.-]+:pending:{reply["id"]}:', re.M)
     return any(bot(item.get('user')) and marker.search(item['body']) for item in comments)
 
@@ -278,7 +281,9 @@ def read_thread(workflow, issue, *, completion=False):
         return pair_thread(workflow, found) if found else None
     venue = owner.candidates(workflow.api, include_closed=completion).get(number)
     found = owner.bound_context(workflow, number, venue, allow_closed=completion)
-    if found and blocks(found[0], found[2]) and (reply := owner.named_original(workflow, found, captured=True)):
+    if (found and blocks(found[0], found[2]) and (reply := owner.named_original(workflow, found, captured=True))
+            and not owner_pin_disposed(found[1], receipt_key(found[0], reply))
+            and not owner_pin_approval(found[5], found[0], reply)):
         return named_thread(workflow, found, reply)
     return None
 

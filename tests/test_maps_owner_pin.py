@@ -1,0 +1,667 @@
+"""Fictional owner-pin coverage and read-only rehearsal for captured inputs."""
+
+import argparse
+from contextlib import contextmanager
+from copy import deepcopy
+from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
+from html import unescape
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+import bass_maps_owner as owner
+from bass_maps_assessment import panel_details
+from bass_maps_followthrough import initial_state, journal_comment, read_journal
+from bass_maps_interpretation import capture, consume, jobs, named_thread, pending
+from bass_maps_owner_pin import coordinates
+from bass_pin_review import DIRECTORY_ADDRESS_HOLD, PinCases
+from convert_pdf_to_csv import parse_pdf_rows
+from directory_release import distance_metres, read_json, reconcile, venue_key, write_json, write_release
+from tests.rehearse_direct_owner import ReplyApi, forbidden
+from tests.rehearse_maps_inventory import ROOT, load_fixture
+from tests.test_bass_maps_panel import BrowserFixture, panel
+from tests.test_direct_owner import ISSUE, comment_with, issue_with
+from venue_inbox_maps import original_issue, present
+from venue_owner_candidate import EXTRAS, RELEASE_FILES
+from venue_owner_evidence import Evidence
+from venue_owner_intent import OWNER_ID, RECEIPT, REPOSITORY, body_hash, bot, digest, latest_owner, receipt_key, receipts
+from venue_owner_maps import NamedPlace, verify_pin_only
+from venue_owner_workflow import Workflow, main as intake_main, recheck_owner_candidate, replay_maps
+
+
+HEAD, OLD, CANDIDATE = '1' * 40, '2' * 40, '3' * 40
+DAY = date.today()
+TIME = datetime.combine(DAY, datetime.min.time(), tzinfo=timezone.utc)
+STAMP = TIME.strftime('%Y-%m-%dT%H:%M:%SZ')
+NAME, TOWN, STREET, PRINTED, MAPS = 'Example Arms (PMC)', 'Exampleton', '17 Sample Road', 'AB1 1XY', 'AB1 2XY'
+SAVED = dict(lat=51.123349, lng=-2.1234567)
+PLACE = NamedPlace('322', 'The Example Arms', f'{STREET}, {TOWN} {MAPS}', 51.1234567, -2.1234567, '')
+ORIGINAL_PLACE = replace(PLACE, address=PLACE.address + ', United Kingdom')
+REPLY = 'Use 51.1234567, -2.1234567 as pin location'
+ASSETS = (*RELEASE_FILES, *EXTRAS, 'audit/closed-review-decisions.json')
+
+
+def make_pdf(path):
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=900, height=600)
+    rows = [(20, 550, 'UK Area'), (20, 530, 'ENGLAND'), (20, 510, 'Example County')]
+    for y, name in ((490, NAME), (470, 'Fictional Anchor')):
+        rows.extend((x, y, text) for x, text in zip(
+            (120, 320, 470, 540, 590, 660), (name, TOWN, PRINTED, 'Perm', '2026 Q4', 'H')))
+    rows.append((20, 450, 'Total 2'))
+
+    def pdf_text(text):
+        return text.replace('(', r'\(').replace(')', r'\)')
+
+    stream = DecodedStreamObject()
+    stream.set_data('\n'.join(f'BT /F1 12 Tf 1 0 0 1 {x} {y} Tm ({pdf_text(text)}) Tj ET'
+                              for x, y, text in rows).encode())
+    page[NameObject('/Contents')] = stream
+    font = {NameObject(key): NameObject(value) for key, value in
+            {'/Type': '/Font', '/Subtype': '/Type1', '/BaseFont': '/Helvetica'}.items()}
+    page[NameObject('/Resources')] = DictionaryObject({
+        NameObject('/Font'): DictionaryObject({NameObject('/F1'): DictionaryObject(font)})})
+    writer.write(path)
+
+
+def make_release(root):
+    (root / 'audit').mkdir(parents=True)
+    pdf = root / 'latest-bass-directory.pdf'
+    make_pdf(pdf)
+    rows, registry, report = reconcile(parse_pdf_rows(PdfReader(str(pdf))), {'schema_version': 1, 'venues': {}}, {})
+    assert not report['errors'], report['errors']
+    row = next(row for row in rows if row['pub_name'] == NAME)
+    venue = row['venue_id']
+    registry['venues'][venue]['verified_pin'] = dict(SAVED, source='operator', evidence=[
+        dict(source='operator', url='https://example.invalid/venue', checked_at=DAY.isoformat(),
+             reference_name=NAME, reference_address=STREET, reference_postcode=PRINTED, reference_coordinate=SAVED)])
+    for file, value in (
+        ('venue-coordinate-overrides.json', {'venues': {}}), ('postcode-overrides.json', {}),
+        ('ingestion-decisions.json', {}), ('audit/closed-review-decisions.json', {}),
+        ('trading-notices.json', {'schema_version': 1, 'notices': [], 'manual_hides': []}),
+    ):
+        write_json(root / file, value)
+    (root / 'audit/manual-place-checks.csv').write_text('venue_key,lat,lng\n', encoding='utf-8')
+    write_release(root, rows, registry, {'new_or_returning': [], 'directory_month_year': 'December 2026'},
+                  {PRINTED: SAVED})
+    return venue
+
+
+def fixture_work(api, root):
+    work = Workflow.__new__(Workflow)
+    work.root, work.api, work.head = root, api, api.head()
+    work.bundle, work.registry = (read_json(root / name) for name in ('directory-release.json', 'venue-registry.json'))
+    work.public = lambda: True
+    work.send = work.visitor = work.directions_visitor = forbidden
+    work.pages_retry = None
+    work.effect_on_main = forbidden
+    return work
+
+
+class PinFixtureApi(ReplyApi):
+    def request(self, method, endpoint, payload=None):
+        if method == 'POST' and endpoint == '':
+            assert not self.issues
+            issue = dict(issue_with(payload['body']), title=payload['title'])
+            self.issues[ISSUE], self.comments[ISSUE] = issue, []
+            return deepcopy(issue)
+        return super().request(method, endpoint, payload)
+
+
+def seed(root, venue, *, retain=True, remaining=False, pin_review=False, hold=DIRECTORY_ADDRESS_HOLD):
+    api = PinFixtureApi([], {}, ISSUE)
+    api.clock, api.commit = TIME, HEAD
+    work = fixture_work(api, root)
+    producer = PinCases(work, dict(source_commit=HEAD, release_id=work.bundle['release_id']), write=True, allow_mail=False)
+    row = producer.rows[venue]
+    location, entry = work.bundle['locations'][venue], work.registry['venues'][venue]
+    binding = owner.signatures(row, location)['binding_signature']
+    details = panel_details(ORIGINAL_PLACE if pin_review else PLACE, allow_country_suffix=pin_review)
+    result = dict(panel=details, status='gap', at=STAMP, metres=distance_metres(location, details['marker']),
+                  directions_differ=True)
+    reason = hold if pin_review else None
+    fingerprint = digest([binding, location.get('google_listing'), location['directions_address'],
+                          details, None, 'gap', reason])
+    key = (venue, 'named-listing')
+    assert producer.create(key, row, location, fingerprint, producer.report(result, reason)) == ISSUE
+    issue = api.issues[ISSUE]
+    anchor = f'<!-- bass-maps-audit-evidence:v1:{venue}:named-listing:{fingerprint} -->'
+    record = f'<!-- bass-maps-audit-record:v1:{issue["id"]}:{venue}:named-listing -->'
+    state = initial_state(issue, [venue, binding, fingerprint, 0, []], row, location, entry, None)
+    state.update(status='publisher_review')
+    state['fields'].update(maps_name='primary_agrees', maps_link='evidence_retained',
+                           maps_point='check_marker_disagreement', postal_directions='checked_directions_change')
+    comments = [comment_with(1001, f'{anchor}\n{record}'), comment_with(1002, journal_comment(state))]
+    for comment in comments:
+        comment.update(created_at=STAMP, updated_at=STAMP)
+    issue['comments'] = len(comments)
+    api.comments[ISSUE] = comments
+    found = owner.context(work, ISSUE)
+    if pin_review:
+        assert producer.assess(found, [state], binding, fingerprint, result, None, {}, reason, None,
+                               day=None, scope=None, record=None) == 'investigating'
+        found = owner.context(work, ISSUE)
+    if retain:
+        address = dict(street=STREET, postcode=MAPS, link=PLACE.link)
+        postal = owner.make_question(found, 'postal_directions', address=address)
+        owner.update(work, found, status='owner_question', question=postal)
+        reply = api.inject('Keep existing')
+        found = owner.context(work, ISSUE)
+        assert owner.authenticated_reply(work, found) == reply['comment']
+        owner.retain_field(work, found, reply['comment'], 'postal_directions')
+        found = owner.context(work, ISSUE)
+    report = (found[1]['google_primary'] if pin_review else
+              owner.primary_report(found, [details], [], 'owner_question', ['Marker comparison.']))
+    report['at'] = STAMP
+    question = owner.make_question(found, 'maps_point', observation=dict(panel=details, at=STAMP))
+    fields = dict(found[1]['fields'])
+    if remaining:
+        fields['maps_link'] = 'checked_destination_change'
+    owner.update(work, found, status='owner_question', question=question, google_primary=report, fields=fields)
+    rendered = present(api.issues[ISSUE], api.comments[ISSUE], work.bundle, work.registry)
+    assert rendered is not None
+    api.issues[ISSUE].update(title=rendered['title'], body=rendered['body'])
+    assert original_issue(api.issues[ISSUE])['body'] == found[0]['body']
+    return work
+
+
+def event(work, body):
+    incoming = work.api.inject(body)
+    return dict(incoming, action='created', sender=incoming['comment']['user'], repository={'full_name': REPOSITORY})
+
+
+def provider(place, *, expected_cid=PLACE.cid):
+    data = panel(title=place.title, address=place.address, feature=(0x1234, int(place.cid)))
+    data['url'] = data['url'].split('!8m2')[0] + f'!8m2!3d{place.lat}!4d{place.lng}!16s%2Fg%2Fexample'
+
+    def read(row, location, entry, registry, cid=None):
+        assert cid == expected_cid
+        fixture = BrowserFixture(deepcopy(data), deepcopy(data))
+        try:
+            result = fixture.observe(row, location, entry, registry, cid=cid)
+        finally:
+            assert fixture.requests[0] == f'https://www.google.com/maps?cid={expected_cid}'
+        assert fixture.requests == [place.link, place.link]
+        return result
+
+    return Evidence(opener=forbidden, primary=read)
+
+
+class Promotion:
+    """Keep the real candidate and receipt across attempts, without committing or publishing."""
+
+    def __init__(self, baseline, path, *, public=True):
+        self.baseline, self.path, self.public = baseline, path, public
+        self.assets = None
+        self.calls = self.rechecked = 0
+
+    def __call__(self, target, key, number, payload, tag, case, row, scope, reply, evidence, effect):
+        self.calls += 1
+        work = self.baseline
+        work.record(number, 'staged', key, f'Candidate `{CANDIDATE}` is staged for protected validation.', CANDIDATE)
+        assert not work.authorize(dict(payload, head=OLD), evidence=evidence)
+        self.assets = {name: (target / name).read_bytes() for name in (*RELEASE_FILES, *EXTRAS)}
+
+        def blobs(sha, name):
+            assert sha in (work.head, CANDIDATE)
+            return self.assets[name] if sha == CANDIDATE else (work.root / name).read_bytes()
+
+        with patch('venue_owner_workflow._git_bytes', side_effect=blobs), \
+                patch('venue_owner_workflow.public_assets_match',
+                      side_effect=lambda expected: {name: value == (work.root / name).read_bytes()
+                                                    for name, value in expected.items()}):
+            recheck_owner_candidate(work, CANDIDATE, payload, tag, case, row, scope, reply, evidence, effect)
+        self.rechecked += 1
+        self.path.mkdir()
+        for name, data in self.assets.items():
+            file = self.path / name
+            file.parent.mkdir(exist_ok=True, parents=True)
+            file.write_bytes(data)
+        work.api.commit = CANDIDATE
+        return owner.recover(self.reopen(), number, today=DAY)
+
+    def reopen(self):
+        after = fixture_work(self.baseline.api, self.path)
+        after.public = lambda: self.public
+        after.effect_on_main = lambda sha, tag, key, *, explicit_pin: (
+            sha == CANDIDATE and ('staged', key) in receipts(after.api.comments[after.api.target])
+            and self.assets['directory-release.json'] == (after.root / 'directory-release.json').read_bytes()
+            and self.assets['venue-registry.json'] == (after.root / 'venue-registry.json').read_bytes()
+            and explicit_pin in after.registry['venues'][tag[1]]['maps_point_approvals']
+            and after.bundle['locations'][tag[1]] == json.loads(self.assets['directory-release.json'])['locations'][tag[1]])
+        return after
+
+
+def renderer(bundle, layouts, *, fail=False):
+    """Run the real HTML template functions in Node, without loading web resources."""
+    script = r"""
+        const fs = require('node:fs');
+        const vm = require('node:vm');
+        const item = JSON.parse(fs.readFileSync(0, 'utf8'));
+        const html = fs.readFileSync('index.html', 'utf8');
+        const fn = (name, next) => html.slice(html.indexOf('    function ' + name + '('),
+                                             html.indexOf('    function ' + next + '('));
+        const context = { item, URLSearchParams, escapeHtml: s => String(s).replaceAll('&', '&amp;'),
+                          venueLabel: item => item.pub_name, tradingNotice: () => false,
+                          locationLabel: () => '', confirmationPeriod: () => '', availabilityLabel: () => '',
+                          dispenseLabel: () => '', newOrReturning: false };
+        console.log(JSON.stringify(vm.runInNewContext(fn('venueMapsLink', 'noticeDate')
+            + fn('makeVenueDetails', 'configureVenuePopup')
+            + '\n[venueMapsLink(item), makeVenueDetails(item)]', context)));
+    """
+
+    @contextmanager
+    def browser():
+        class Driver:
+            mobile = False
+
+            def get(self, site):
+                self.current_url = site
+
+            def execute_cdp_cmd(self, command, options):
+                assert command == 'Emulation.setDeviceMetricsOverride' and options['mobile']
+                self.mobile = True
+
+            def execute_script(self, js, venue, *args):
+                loc = bundle['locations'][venue]
+                if 'point-mismatch' in js:
+                    lat, lng, precision, mobile = args
+                    assert self.mobile == mobile
+                    return 'opened' if (lat, lng, precision) == (loc['lat'], loc['lng'], loc['precision']) else 'point-mismatch'
+                row = next(row for row in bundle['rows'] if row['venue_id'] == venue)
+                address = loc['directions_address']
+                item = dict(row, directionsStreet=address['street'], directionsPostcode=address['postcode'],
+                            showReviewedDirections=bool(address.get('owner_reviewed')
+                                                        and address.get('directory_postcode') == row['postcode']))
+                with TemporaryDirectory() as temporary:
+                    item_path = Path(temporary) / 'item.json'
+                    item_path.write_text(json.dumps(item), encoding='utf-8')
+                    try:
+                        with item_path.open('rb') as stdin:
+                            output = subprocess.check_output(['node', '-e', script], cwd=ROOT, text=True, stdin=stdin)
+                    finally:
+                        item_path.unlink()
+                link, details = json.loads(output)
+                href, label = re.search(r'href="([^"]+)"[^>]*>([^<]+)</a>', link).groups()
+                printed = re.search(r'class="directory-postcode">([^<]+)', details)[1]
+                directions = re.search(r'class="reviewed-directions-address">([^<]+)', details)
+                layouts.append(self.mobile)
+                return [row['pub_name'], unescape(printed), unescape(directions[1]) if directions else None,
+                        [[label, 'https://example.invalid/' if fail and self.mobile else unescape(href)]]]
+
+        yield Driver()
+
+    return browser
+
+
+class OwnerPinTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory(dir=ROOT)
+        self.addCleanup(temporary.cleanup)
+        self.addCleanup(patch.stopall)
+        patch('tempfile.tempdir', temporary.name).start()
+        self.path = Path(temporary.name)
+        self.root = self.path / 'base'
+        self.venue = make_release(self.root)
+        self.assets = {name: (self.root / name).read_bytes() for name in ASSETS}
+
+    def pending(self, work, reply):
+        work.head = work.api.commit = OLD
+        found = owner.context(work, ISSUE)
+        self.assertEqual(capture(work, named_thread(work, found, reply)), 'interpretation-pending')
+        work.head = work.api.commit = HEAD
+        patch('bass_maps_owner_pin.run', return_value=SimpleNamespace(returncode=0)).start()
+        patch('bass_maps_owner_pin._git_bytes', side_effect=lambda sha, path: self.assets[path]).start()
+
+    def run_event(self, work, incoming, publish=forbidden, place=PLACE):
+        return owner.review(work, ISSUE, provider(place), publish, DAY, event=incoming)
+
+    def run_intake(self, work, incoming, publish):
+        path = self.path / 'event.json'
+        write_json(path, incoming)
+        env = dict(GITHUB_EVENT_NAME='issue_comment', GITHUB_EVENT_PATH=str(path), GITHUB_REPOSITORY=REPOSITORY,
+                   GITHUB_REPOSITORY_OWNER_ID=str(OWNER_ID), GITHUB_REF='refs/heads/main', GH_TOKEN='offline-fixture')
+        with patch.object(sys, 'argv', ['venue_owner_workflow.py', 'intake']), \
+                patch('venue_owner_workflow.BassGitHub', return_value=work.api), \
+                patch('venue_owner_workflow.git', return_value=work.head), \
+                patch('venue_owner_workflow.workflow_at', return_value=work), \
+                patch('venue_owner_workflow.Evidence', return_value=provider(PLACE)), \
+                patch('venue_owner_workflow.production_publish', side_effect=lambda _work, _env, *args: publish(*args)), \
+                patch('builtins.print') as output:
+            self.assertIsNone(intake_main(env))
+        output.assert_called_once_with('closed')
+
+    def assert_published(self, publish, work, incoming):
+        live = publish.reopen()
+        before, after = work.bundle, live.bundle
+        self.assertEqual(after['rows'], before['rows'])
+        self.assertEqual(after['trading_notices'], before['trading_notices'])
+        expected = dict(before['locations'])
+        expected[self.venue] = dict(expected[self.venue], **PLACE.point, checked_at=DAY.isoformat())
+        self.assertEqual(after['locations'], expected)
+        self.assertFalse('google_listing' in after['locations'][self.venue])
+        approval, = live.registry['venues'][self.venue]['maps_point_approvals']
+        self.assertEqual(approval['review_url'], incoming['comment']['html_url'])
+        self.assertEqual(approval['previous_pin'], work.registry['venues'][self.venue]['verified_pin'])
+        self.assertEqual(publish.calls, 1)
+        self.assertEqual(publish.rechecked, 1)
+        self.assertEqual({name: (self.root / name).read_bytes() for name in ASSETS}, self.assets)
+
+    def test_created_then_repeated_and_old_pending_replay_with_readback_recovery(self):
+        for replay in (False, True):
+            with self.subTest(replay=replay):
+                work = seed(self.root, self.venue, pin_review=replay)
+                incoming = event(work, REPLY)
+                comment = incoming['comment']
+                if replay:
+                    self.pending(work, comment)
+                    key = receipt_key(incoming['issue'], comment)
+                    _, binding = pending(work.api.comments[ISSUE], comment, key)
+                    stale = dict(v=1, issue=ISSUE, comment=comment['id'], hash=body_hash(comment['body']),
+                                 head=OLD, evidence=binding, intent={'action': 'maps-ai-hold', 'reason': 'stale'})
+                    self.assertEqual(consume(work, stale, provider(PLACE)), 'interpretation-stale')
+                    self.assertEqual(self.run_event(work, incoming), 'explicit-pin-binding-held')
+                publish = Promotion(work, self.path / f'candidate-{replay}', public=not replay)
+                layouts = []
+
+                def render(row, location, site):
+                    live = publish.reopen()
+                    verify_pin_only(row, location, site, browser=renderer(live.bundle, layouts, fail=replay))
+
+                with patch('bass_maps_owner_pin.verify_pin_only', side_effect=render):
+                    if replay:
+                        result = replay_maps(work, ISSUE, comment['id'], provider(PLACE), publish, DAY)
+                        self.assertEqual(result, 'awaiting-readback')
+                        self.assertEqual(layouts, [])
+                        after = publish.reopen()
+                        self.assertEqual(work.api.issues[ISSUE]['state'], 'open')
+                        self.assertTrue(all(item[2] is None for item in jobs(after, True)))
+                        writes = deepcopy(work.api.mutations)
+                        self.assertEqual(replay_maps(after, ISSUE, comment['id'], provider(PLACE), forbidden, DAY),
+                                         'awaiting-readback')
+                        self.assertEqual(work.api.mutations, writes)
+                        publish.public = True
+                        after.public = lambda: True
+                        selected, cohorts = owner.publisher_batch(after, DAY + timedelta(days=1), allow_mail=True)
+                        self.assertEqual((selected, cohorts[ISSUE]), ([ISSUE], 'readback'))
+                        self.assertEqual(owner.review(after, ISSUE, provider(PLACE), forbidden, DAY + timedelta(days=1),
+                                                      scheduled=True, allow_mail=True), 'awaiting-readback')
+                        self.assertEqual(layouts, [False, True])
+                    else:
+                        self.run_intake(work, incoming, publish)
+                self.assert_published(publish, work, incoming)
+                after = publish.reopen()
+                if replay:
+                    self.assertEqual(after.registry['venues'][self.venue]['maps_point_approvals'][0]['google_address'],
+                                     ORIGINAL_PLACE.address)
+                    with patch('bass_maps_owner_pin.verify_pin_only',
+                               side_effect=lambda row, loc, site: verify_pin_only(
+                                   row, loc, site, browser=renderer(after.bundle, layouts))):
+                        self.assertEqual(owner.review(after, ISSUE, provider(PLACE), forbidden, DAY + timedelta(days=2),
+                                                      scheduled=True), 'closed')
+                    state = read_journal(after.api.issues[ISSUE], after.api.comments[ISSUE], self.venue)
+                    self.assertTrue(state['pin_review'])
+                    self.assertFalse(state['google_material_hold'])
+                    self.assertEqual(state['fields']['postal_directions'], 'owner_retained')
+                    self.assertEqual(state['fields']['maps_point'], 'exact_visitor_readback')
+                key = receipt_key(incoming['issue'], comment)
+                self.assertEqual(receipts(after.api.comments[ISSUE])['public', key], CANDIDATE)
+                self.assertEqual(after.api.issues[ISSUE]['state_reason'], 'completed')
+                writes = deepcopy(after.api.mutations)
+                if replay:
+                    self.assertEqual(consume(after, dict(stale, head=CANDIDATE), provider(PLACE)),
+                                     'interpretation-original-held')
+                self.assertEqual(replay_maps(after, ISSUE, comment['id'], provider(PLACE), forbidden, DAY),
+                                 'already-recorded')
+                self.assertEqual(after.api.mutations, writes)
+                self.assertEqual(layouts, [False, True] * (2 if replay else 1))
+
+    def test_other_open_field_survives_and_shows_no_interpretation_job(self):
+        work = seed(self.root, self.venue, remaining=True)
+        incoming = event(work, REPLY)
+        self.pending(work, incoming['comment'])
+        key = receipt_key(incoming['issue'], incoming['comment'])
+        _, binding = pending(work.api.comments[ISSUE], incoming['comment'], key)
+        publish = Promotion(work, self.path / 'candidate')
+        with patch('bass_maps_owner_pin.verify_pin_only', side_effect=lambda row, loc, site: verify_pin_only(
+                row, loc, site, browser=renderer(publish.reopen().bundle, []))):
+            self.assertEqual(replay_maps(work, ISSUE, incoming['comment']['id'], provider(PLACE), publish, DAY),
+                             'publisher_review')
+        after = publish.reopen()
+        issue, state, comments, *_ = owner.context(after, ISSUE)
+        self.assertEqual(state['direct_decision']['remaining'], ['maps_link'])
+        self.assertEqual(issue['state'], 'open')
+        presentation = present(issue, comments, after.bundle, after.registry)
+        self.assertEqual(presentation['label'], 'Investigating')
+        self.assertIn('review the remaining Maps details', presentation['title'])
+        self.assertIn('Still open · visitor Maps link.', presentation['body'].split('<details>', 1)[0])
+        self.assertTrue(all(result is None for _, _, result in jobs(after, True)))
+        writes = deepcopy(after.api.mutations)
+        # An older collector can still submit stale work on an open issue. The
+        # protected consumer must refuse it before it can post another question.
+        self.assertEqual(after.consume(dict(v=1, issue=ISSUE, comment=incoming['comment']['id'],
+                                            hash=body_hash(incoming['comment']['body']), head=CANDIDATE,
+                                            evidence=binding, intent={'action': 'maps-ai-hold', 'reason': 'stale'}),
+                                       provider(PLACE), forbidden), 'interpretation-original-held')
+        self.assertEqual(replay_maps(after, ISSUE, incoming['comment']['id'], provider(PLACE), forbidden, DAY),
+                         'already-recorded')
+        self.assertEqual(writes, after.api.mutations)
+
+    def test_pending_requires_the_exact_historical_release_and_authentic_tickets(self):
+        for scenario in ('tree', 'ancestry', 'edited-pending', 'tampered-pending', 'issue', 'edited-reply', 'retraction',
+                         'changed-observation', 'ambiguous-author'):
+            with self.subTest(scenario=scenario):
+                work = seed(self.root, self.venue)
+                incoming = event(work, REPLY)
+                comment = incoming['comment']
+                self.pending(work, comment)
+                pending = work.api.comments[ISSUE][-1]
+                if scenario == 'tree':
+                    patch('bass_maps_owner_pin._git_bytes',
+                          side_effect=lambda sha, path: self.assets[path] if sha == HEAD else b'changed').start()
+                elif scenario == 'ancestry':
+                    patch('bass_maps_owner_pin.run', return_value=SimpleNamespace(returncode=1)).start()
+                elif scenario == 'edited-pending':
+                    work.api.edited.add(pending['id'])
+                elif scenario == 'tampered-pending':
+                    pending['body'] = 'Changed text\n\n' + pending['body'].splitlines()[-1]
+                elif scenario == 'issue':
+                    work.api.issues[ISSUE]['title'] += ' changed'
+                elif scenario == 'edited-reply':
+                    work.api.edited.add(comment['id'])
+                elif scenario == 'retraction':
+                    event(work, 'I withdraw that pin choice.')
+                elif scenario == 'changed-observation':
+                    found = owner.context(work, ISSUE)
+                    owner.update(work, found, google_primary=dict(found[1]['google_primary'], reasons=['Different']))
+                elif scenario == 'ambiguous-author':
+                    event(work, 'Retraction')
+                    work.api.comments[ISSUE][-1]['performed_via_github_app'] = {'id': 123}
+                writes = deepcopy(work.api.mutations)
+                self.assertIn(replay_maps(work, ISSUE, comment['id'], provider(PLACE), forbidden, DAY),
+                              {'explicit-pin-binding-held', 'explicit-pin-evidence-held', 'explicit-pin-original-held',
+                               'ineligible-maps-reply'})
+                self.assertEqual(writes, work.api.mutations)
+
+    def test_exact_decimal_and_unsupported_evidence_holds(self):
+        for reply in ('Maybe use 51.1234567, -2.1234567 as pin location',
+                      'Use 51.1234567, -2.1234567 as pin location if confirmed',
+                      'Do not use 51.1234567, -2.1234567 as pin location',
+                      '> ' + REPLY, '`' + REPLY + '`', REPLY + ' or 51.1234, -2.1222',
+                      '51.1234567, -2.1234567', REPLY + ' and change the postcode'):
+            with self.subTest(reply=reply):
+                self.assertIsNone(coordinates(reply))
+                work = seed(self.root, self.venue)
+                self.assertEqual(self.run_event(work, event(work, reply)), 'interpretation-pending')
+        for scenario in ('different-point', 'rounded-point', 'unretained-postcode', 'different-panel', 'different-cid',
+                         'different-address', 'different-country-tail', 'different-stamp', 'other-pin-hold', 'override', 'protected-point',
+                         'duplicate'):
+            with self.subTest(scenario=scenario):
+                work = seed(self.root, self.venue, retain=scenario != 'unretained-postcode',
+                            pin_review=scenario in ('different-stamp', 'other-pin-hold'),
+                            hold='Another conflict.' if scenario == 'other-pin-hold' else DIRECTORY_ADDRESS_HOLD)
+                text, place = REPLY, PLACE
+                if scenario == 'different-point':
+                    text = REPLY.replace('51.1234567', '51.1234599')
+                elif scenario == 'rounded-point':
+                    text = REPLY.replace('51.1234567', '51.123457')
+                elif scenario == 'different-panel':
+                    place = NamedPlace(PLACE.cid, PLACE.title, PLACE.address, PLACE.lat + 0.00001, PLACE.lng, '')
+                elif scenario == 'different-cid':
+                    place = replace(PLACE, cid='323')
+                elif scenario == 'different-address':
+                    place = replace(PLACE, address=PLACE.address.replace('17 Sample Road', '19 Sample Road'))
+                elif scenario == 'different-country-tail':
+                    place = replace(PLACE, address=PLACE.address + ', UK')
+                elif scenario == 'different-stamp':
+                    found = owner.context(work, ISSUE)
+                    owner.update(work, found, pin_review=dict(found[1]['pin_review'], fingerprint='f' * 64))
+                elif scenario == 'override':
+                    path = self.root / 'venue-coordinate-overrides.json'
+                    row = next(row for row in work.bundle['rows'] if row['venue_id'] == self.venue)
+                    write_json(path, {'venues': {venue_key(row): SAVED}})
+                    self.addCleanup(path.write_bytes, self.assets[path.name])
+                elif scenario == 'protected-point':
+                    work.bundle['locations'][self.venue]['premises_precision'] = 'site'
+                with patch('bass_pin_review.open_duplicate_case', return_value=scenario == 'duplicate'):
+                    self.assertEqual(self.run_event(work, event(work, text), place=place), 'explicit-pin-evidence-held')
+                if scenario == 'override':
+                    path.write_bytes(self.assets[path.name])
+
+
+def check_rehearsal(promotion, work, found, reply, panel, result, layouts):
+    issue, _, _, row, location, entry = found
+    number, venue = issue['number'], row['venue_id']
+    if (result != 'closed' or promotion.calls != 1 or promotion.rechecked != 1 or layouts != [False, True]):
+        raise AssertionError('Expected one revalidated pin candidate and completed desktop and mobile readback')
+    live = promotion.reopen()
+    checked_issue = live.api.issues[number]
+    comments = live.api.comments[number]
+    state = read_journal(checked_issue, comments, venue)
+    key = receipt_key(issue, reply)
+    stages = [(kind, sha) for comment in comments if bot(comment.get('user'))
+              for kind, receipt, sha in RECEIPT.findall(comment['body'])
+              if receipt == key and kind in ('staged', 'public')]
+    if ((checked_issue['state'], checked_issue.get('state_reason')) != ('closed', 'completed')
+            or not bot(checked_issue.get('closed_by')) or state.get('status') != 'complete'
+            or state.get('last_owner_disposition') != dict(owner=key, field='maps_point', action='published',
+                                                           url=reply['html_url'])
+            or stages != [('staged', CANDIDATE), ('public', CANDIDATE)]):
+        raise AssertionError('The original pin receipt or completed closure is missing')
+    new_entry = live.registry['venues'][venue]
+    history = entry.get('maps_point_approvals', [])
+    approvals = new_entry.get('maps_point_approvals', [])
+    if len(approvals) != len(history) + 1:
+        raise AssertionError('Expected one appended pin approval')
+    approval = approvals[-1]
+    expect_pin = dict(location, **panel['marker'], checked_at=approval['checked_at'])
+    bundle = dict(work.bundle, release_id=live.bundle['release_id'],
+                  locations=dict(work.bundle['locations'], **{venue: expect_pin}))
+    registry = dict(work.registry, location_review=live.registry['location_review'],
+                    venues=dict(work.registry['venues'], **{venue: new_entry}))
+    entry_expected = dict(entry, verified_pin=new_entry['verified_pin'], maps_point_approvals=[*history, approval])
+    if (live.bundle != bundle or live.registry != registry or new_entry != entry_expected
+            or approval['review_url'] != reply['html_url'] or approval['comment_id'] != reply['id']
+            or approval['google_point'] != panel['marker'] or approval['google_address'] != panel['address']
+            or approval['source_url'] != panel['link'] or approval['previous_pin'] != entry['verified_pin']
+            or live.bundle['release_id'] == work.bundle['release_id']
+            or any(promotion.assets[name] != (work.root / name).read_bytes()
+                   for name in (*RELEASE_FILES, *EXTRAS) if name not in {
+                       'venue-registry.json', 'directory-release.json', 'venue-coordinates.json',
+                       'coordinate-verification.json', 'location-review.json'})):
+        raise AssertionError('The candidate differs from the approved point or changes another release field')
+    before = deepcopy(live.api.mutations)
+    if (replay_maps(live, number, reply['id'], forbidden, forbidden, DAY) != 'already-recorded'
+            or live.api.mutations != before or promotion.calls != 1):
+        raise AssertionError('Repeating the original caused a second publication or ticket write')
+
+
+def saved_place(path):
+    saved = read_json(path)
+    place = NamedPlace(saved['cid'], saved['name'], saved['address'],
+                       saved['marker']['lat'], saved['marker']['lng'], saved.get('place_id', ''))
+    if panel_details(place, allow_country_suffix=True) != saved:
+        raise ValueError('Supply the full structured checked panel')
+    return place, saved
+
+
+def rehearse(args):
+    from tests.bass_acceptance import OfflineGuard
+
+    issues, comments = load_fixture(args.issues, args.comments)
+    if any(issue['comments'] != len(comments[str(issue['number'])]) for issue in issues):
+        raise ValueError('Supply complete issue and comment captures')
+    api = ReplyApi(issues, comments, args.issue)
+    api.clock = datetime.now(timezone.utc)
+    api.edited.update(args.edited_comment)
+    place, saved = saved_place(args.panel)
+    fresh = saved_place(args.fresh_panel)[0] if args.fresh_panel else place
+
+    def deny_network(name, values):
+        if name.startswith('socket.'):
+            raise AssertionError('Network is forbidden in the offline rehearsal')
+
+    sys.addaudithook(deny_network)
+    # Local Git object reads only. Prevent lazy fetch and all remote transports.
+    with patch.dict(os.environ, GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1',
+                    GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='', GIT_TERMINAL_PROMPT='0'):
+        api.commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+        if args.head and args.head != api.commit:
+            raise ValueError('The checkout must be the captured current head')
+        work = fixture_work(api, ROOT)
+        original = {name: (ROOT / name).read_bytes() for name in ASSETS}
+        found = owner.context(work, args.issue)
+        if not found or found[1].get('google_primary', {}).get('panels') != [saved]:
+            raise AssertionError('The capture must contain the exact original observed panel')
+        reply = latest_owner(found[0], found[2])
+        if not reply or reply['id'] != args.comment:
+            raise AssertionError('The capture must contain the latest original owner reply')
+        with TemporaryDirectory(dir=ROOT) as temporary, patch('tempfile.tempdir', temporary):
+            guard = OfflineGuard(Path(temporary))
+            guard.process = set()  # Only the fixed Git reads and the local Node renderer can spawn.
+            sys.addaudithook(guard)
+            promotion = Promotion(work, Path(temporary) / 'candidate')
+            layouts = []
+
+            def local_panel(_row, _location, _entry, _registry, cid=None):
+                assert cid == saved['cid']
+                return fresh
+
+            with patch('bass_maps_owner_pin.verify_pin_only', side_effect=lambda row, loc, site: verify_pin_only(
+                    row, loc, site, browser=renderer(promotion.reopen().bundle, layouts))):
+                result = replay_maps(work, args.issue, args.comment, Evidence(opener=forbidden, primary=local_panel),
+                                     promotion, DAY)
+            if result != 'closed':
+                print(json.dumps(dict(result=result, staged=promotion.calls, revalidated=promotion.rechecked)))
+                return 1
+            check_rehearsal(promotion, work, found, reply, saved, result, layouts)
+            if guard.blocked or original != {name: (ROOT / name).read_bytes() for name in ASSETS}:
+                raise AssertionError('Offline rehearsal attempted a prohibited write')
+            print(json.dumps(dict(result=result, staged=promotion.calls, revalidated=promotion.rechecked,
+                                  repeat='already-recorded', in_memory_ticket_writes=len(api.mutations),
+                                  public_verification='simulated', provider_verification='saved panel only')))
+            return 0
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--issues', type=Path, required=True)
+    parser.add_argument('--comments', type=Path, required=True)
+    parser.add_argument('--panel', type=Path, required=True)
+    parser.add_argument('--fresh-panel', type=Path)
+    parser.add_argument('--issue', type=int, required=True)
+    parser.add_argument('--comment', type=int, required=True)
+    parser.add_argument('--head')
+    parser.add_argument('--edited-comment', type=int, action='append', default=[])
+    raise SystemExit(rehearse(parser.parse_args()))

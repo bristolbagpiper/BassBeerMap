@@ -51,6 +51,7 @@ PAIR_OPENING = 'These listings may describe the same venue. See the latest revie
 RETRYABLE = {'technical', 'unavailable', 'unreached'}
 DELIVERY_RETRY = {'delivery-pending', 'delivery-readback-unconfirmed', 'failed-pre-send'}
 VISITOR_HOLD = 'The current rendered visitor link could not be verified against this panel.'
+DIRECTORY_ADDRESS_HOLD = 'The publisher needs a full business street address at the directory postcode.'
 
 
 def compare(evidence, row, location, entry, registry):
@@ -543,7 +544,7 @@ def proposal_for(workflow, row, location, panel):
     if different_directions(row, location, panel) and panel['street']:
         return 'postal_directions', dict(address=dict(address, named_place=digest(visitor_approval(place)))), None
     if panel['postcode'] != row['postcode'] or not panel['street']:
-        return None, {}, 'The publisher needs a full business street address at the directory postcode.'
+        return None, {}, DIRECTORY_ADDRESS_HOLD
     if (not publishable_maps_point(workflow.root, row, point)
             or location.get('premises_precision') in ('building', 'site') or 'visitor_hint' in location):
         return None, {}, 'The move needs a premises or override review before a pin-only correction can be offered.'

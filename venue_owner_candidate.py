@@ -10,7 +10,7 @@ from directory_release import (FIELDS, RELEASE_FILES, distance_metres, read_json
 from google_listings import IDENTITY
 from trading_notice_candidate import stage as stage_trading
 from venue_owner_evidence import EvidenceHold, NeedsOwner, pc_in
-from venue_owner_intent import digest, google_cid, words
+from venue_owner_intent import REPOSITORY, digest, google_cid, original, words
 from venue_owner_maps import MapsHold, publishable_maps_point
 
 
@@ -216,6 +216,8 @@ def stage_maps(target, root, row, scope, evidence, reply, owner, today, registry
     identifier = row['venue_id']
     entry = registry['venues'][identifier]
     action = scope['action']
+    if action == 'maps-owner-pin':
+        return stage_owner_pin(target, root, row, scope, evidence, reply, owner, today, registry, previous)
     if action not in ('maps-directions', 'maps-link', 'maps-point') or not reply or not owner:
         raise EvidenceHold('unsupported-maps-audit-publication')
     if scope.get('pin_review'):
@@ -303,11 +305,52 @@ def stage_maps(target, root, row, scope, evidence, reply, owner, today, registry
     return expected
 
 
+def stage_owner_pin(target, root, row, scope, evidence, reply, owner, today, registry, previous):
+    from bass_maps_owner_pin import fresh_panel
+
+    entry = registry['venues'][row['venue_id']]
+    pin = entry['verified_pin']
+    panel, seal = scope['panel'], scope['owner_pin']
+    point = scope['point']
+    if (not original(reply) or owner != REPOSITORY.split('/')[0]
+            or previous != seal['previous'] or previous.get('google_listing') or entry.get('google_listing')
+            or point != panel['marker'] or not publishable_maps_point(target, row, point)):
+        raise EvidenceHold('explicit-pin-baseline-or-override-changed')
+    try:
+        fresh_panel(evidence, row, previous, entry, registry, panel)
+    except MapsHold as error:
+        raise EvidenceHold(str(error)) from error
+    review = dict(checked_at=today.isoformat(), reviewed_by=owner, review_url=reply['html_url'],
+                  source_url=panel['link'])
+    approval = dict(review, owner_pin=seal, previous_pin=pin, comment_id=reply['id'], venue_key=venue_key(row),
+                    google_title=panel['name'], google_address=panel['address'], google_postcode=panel['postcode'],
+                    google_point=point, google_place_id=panel['place_id'])
+    entry.setdefault('maps_point_approvals', []).append(approval)
+    # The full panel address belongs to the decision receipt. It supplies no new directions evidence.
+    observed = dict(review, source='google-maps-named-place', url=panel['link'], provider_premises_id=panel['cid'],
+                    match='owner_approved_current_named_panel_and_exact_google_marker', reference_coordinate=point,
+                    reference_name=panel['name'], reference_postcode=panel['postcode'])
+    entry['verified_pin'] = dict(pin, **point, source='owner-reviewed-google-maps',
+                                 evidence=[*pin['evidence'], observed])
+    metadata = read_json(target / 'directory-meta.json')
+    rows = read_rows(target / 'pubs.csv')
+    coordinates = read_json(target / 'pub-coordinates.json')['coordinates']
+    write_release(target, rows, registry, metadata, coordinates, source_root=root)
+    expected = dict(point, checked_at=review['checked_at'])
+    if read_json(target / 'directory-release.json')['locations'][row['venue_id']] != dict(previous, **expected):
+        raise EvidenceHold('explicit-pin-candidate-changes-other-public-venue-fields')
+    old = read_json(root / 'venue-registry.json')['venues'][row['venue_id']]
+    assert_only(entry, old, {'verified_pin', 'maps_point_approvals'}, 'explicit pin registry field')
+    return expected
+
+
 def verify_candidate(root, target, tag, action, identifier):
     changes = {path for path in (*RELEASE_FILES, *EXTRAS) if (target / path).read_bytes() != (root / path).read_bytes()}
     allowed = {'trading-notices.json', 'directory-release.json'} if tag[0] == 'trading' else MUTABLE - {'trading-notices.json'}
     if tag[0] == 'maps-audit' and action != 'maps-point':
         allowed = {'venue-registry.json', 'directory-release.json'}
+    if tag[0] == 'maps-audit' and action == 'maps-owner-pin':
+        allowed |= {'venue-coordinates.json', 'coordinate-verification.json', 'location-review.json'}
     if (not changes or not changes <= allowed
             or tag[0] == 'trading' and changes != allowed):
         raise ValueError('Candidate paths exceed the named venue decision')
@@ -315,6 +358,12 @@ def verify_candidate(root, target, tag, action, identifier):
     assert_only(new, old, {'release_id', 'locations', 'trading_notices', 'rows'}, 'public bundle field')
     assert_only(new['locations'], old['locations'], set() if tag[0] == 'trading' else {identifier}, 'public venue')
     assert_only(new['trading_notices'], old['trading_notices'], {identifier} if tag[0] == 'trading' else set(), 'public notice')
+    if tag[0] == 'maps-audit' and action == 'maps-owner-pin':
+        if new['rows'] != old['rows']:
+            raise ValueError('The explicit pin candidate changes a directory row')
+        before, after = (read_json(base / 'coordinate-verification.json')['records'] for base in (root, target))
+        row = next(row for row in old['rows'] if row['venue_id'] == identifier)
+        assert_only(after, before, {venue_key(row)}, 'coordinate evidence record')
     if tag[0] != 'trading':
         old_rows, new_rows = ({r['venue_id']: r for r in read_rows(base / 'pubs.csv')} for base in (root, target))
         if set(old_rows) != set(new_rows):

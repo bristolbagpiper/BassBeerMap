@@ -7,7 +7,8 @@ import re
 import tempfile
 
 from bass_maps_assessment import (PIN_REVIEW_METRES, address_from_panel, address_street, checked_panel, different_directions,
-                                  observation_time, published_details, published_postcode, same_street, visitor_approval)
+                                  observation_time, panel_details, published_details, published_postcode, same_street,
+                                  split_panel_street, visitor_approval)
 from bass_maps_case_evidence import link, linked_sources, literal, plain, references, source
 from bass_maps_case_intake import EVIDENCE, MARKER, RECORD, case_identity, issue_comment, issue_number
 from bass_maps_cases import HEX, MAX_RECHECKS, UUID, feature, signatures
@@ -19,6 +20,7 @@ from bass_maps_lifecycle import MAX_ATTEMPTS, advance, due, evidence_scope, jour
 import bass_maps_owner_pin as owner_pin
 from directory_release import distance_metres, point_valid, venue_key
 import directions_policy as directions
+from google_listings import norm
 from request_pages_release import LIVE_URL
 from venue_owner_evidence import Evidence, EvidenceHold, ProviderHTTP, pc_in
 from venue_owner_intent import (GOOGLE_CID, POSTCODE, RECEIPT, automation, body_hash, bot, digest, google_cid, latest_owner, original,
@@ -124,16 +126,24 @@ def question_scope(state, location, field):
 
 
 def question_current(found, question):
-    _, state, _, row, location, _ = found
-    return (state['binding'] == signatures(row, location)['binding_signature']
-            and question_scope(state, location, question['field']) == question['scope'])
+    _, state, _, row, location, entry = found
+    current = (state['binding'] == signatures(row, location)['binding_signature']
+               and question_scope(state, location, question['field']) == question['scope'])
+    if not current or not (question.get('proposal') or {}).get('explicit_pin_cid'):
+        return current
+    report = state.get('google_primary') or {}
+    panels = report.get('panels', [])
+    _, basis, _, _ = field_decisions([state['venue'], state['binding'], None, 0, []], row, location, entry)
+    return (state['basis'] == basis and report.get('current') == published_details(row, location)
+            and len(panels) == 1 and split_pin_identity(row, location, entry, panels[0]))
 
 
 def prior_proposal(states, binding, question, *, generation=None):
-    proposal = {key: value for key, value in question['proposal'].items() if key != 'pin_review'}
+    reply_rules = {'pin_review', 'explicit_pin_cid'}
+    proposal = {key: value for key, value in question['proposal'].items() if key not in reply_rules}
     return any(record['binding'] == binding and prior.get('field') == question['field']
                and (generation is None or record['generation'] == generation)
-               and {key: value for key, value in (prior.get('proposal') or {}).items() if key != 'pin_review'} == proposal
+               and {key: value for key, value in (prior.get('proposal') or {}).items() if key not in reply_rules} == proposal
                for record in states if (prior := record.get('question')))
 
 
@@ -319,7 +329,9 @@ def scoped_reply(body, question):
         return retain
     if APPROVAL.fullmatch(reply):
         proposal = question['proposal']
-        return None if proposal['action'] in ('choose-maps-link', 'compare') else dict(proposal)
+        if proposal.get('explicit_pin_cid') or proposal['action'] in ('choose-maps-link', 'compare'):
+            return None
+        return dict(proposal)
     reply = re.sub(r'^(?:actually|no),\s*', '', reply, count=1, flags=re.I)
 
     if field == 'postal_directions':
@@ -362,7 +374,9 @@ def scoped_reply(body, question):
     scope = dict(action='maps-link' if field == 'maps_link' else 'maps-point', cid=cid)
     proposal = question['proposal']
     if proposal.get('pin_review') is True:
-        return dict(proposal) if cid == proposal['cid'] else None
+        if cid != proposal['cid']:
+            return None
+        return {key: value for key, value in proposal.items() if key != 'explicit_pin_cid'}
     named = (proposal.get('choices', {}).get(cid) or
              (proposal.get('named_place') if proposal.get('cid') == cid else None))
     return dict(scope, named_place=named) if named else scope
@@ -412,7 +426,12 @@ def assess_address(workflow, found, evidence):
         return None, error
 
 
-def make_question(found, field, *, address=None, checked=None, point=None, pin_review=False, observation=None):
+def pin_move_reply(proposal):
+    return f'Move the pin to Maps CID {proposal["cid"]}'
+
+
+def make_question(found, field, *, address=None, checked=None, point=None, pin_review=False, observation=None,
+                  explicit_pin_cid=False):
     issue, state, _, row, location, entry = found
     current_cid = accepted_cid(location)
     listing = location.get('google_listing') or {}
@@ -485,7 +504,8 @@ def make_question(found, field, *, address=None, checked=None, point=None, pin_r
         keep = 'Keep the published pin'
         proposal = dict(action='maps-point', cid=current_cid, named_place=digest(point))
         marker = point['google_point']
-        text = (f'Move the saved pin to `{marker["lat"]}, {marker["lng"]}`, the exact checked marker for '
+        summary = 'The proposed pin is' if explicit_pin_cid else 'Move the saved pin to'
+        text = (f'{summary} `{marker["lat"]}, {marker["lng"]}`, the exact checked marker for '
                 f'{link(literal(point["google_title"]), cid_url(current_cid))} at {literal(point["google_address"])}.')
         alternative = f'ask to move the pin to the marker for Maps CID {current_cid}'
         label = 'Saved BassBeerMap pin'
@@ -497,9 +517,12 @@ def make_question(found, field, *, address=None, checked=None, point=None, pin_r
         text += f' Sources: {source_links}.'
     if pin_review:
         proposal['pin_review'] = True
+    if explicit_pin_cid:
+        proposal['explicit_pin_cid'] = True
     prompt = ('' if proposal['action'] == 'compare' else
               'Which postcode should visitors use? Reply with the postcode or **keep existing**.' if
               observation and field == 'postal_directions' and street and same_street(street, address['street']) else
+              f'Reply **{pin_move_reply(proposal)}** or **keep existing** on this issue.' if explicit_pin_cid else
               'Reply **approve** or **keep existing** on this issue.' if pin_review else
               'Which Maps listing should the directory link to? Reply with one Maps CID or **keep existing**.'
               if proposal['action'] == 'choose-maps-link' else
@@ -872,6 +895,136 @@ def supported_proposal(question, address):
             and (not proposal.get('named_place') or address['named_place'] == proposal['named_place']))
 
 
+def split_direction_proposal(state):
+    """Find the historical panel form that could have lost a directional suffix."""
+    question = state.get('question') or {}
+    if question.get('field') != 'postal_directions' or question.get('maps_ai'):
+        return None
+    proposal = question.get('proposal') or {}
+    if proposal.get('action') != 'maps-directions' or proposal.get('observed'):
+        return None
+    for panel in (state.get('google_primary') or {}).get('panels', []):
+        if code := re.search(rf'\b{POSTCODE}\b', panel.get('address', ''), re.I):
+            prefix = panel['address'][:code.start()]
+            legacy = address_street(prefix, panel.get('name', ''))
+            if split_panel_street(prefix) and legacy in (panel.get('street'), proposal.get('street')):
+                return panel
+    return None
+
+
+def relies_on_split_direction_error(state, scope):
+    return (scope['action'] == 'maps-directions' and split_direction_proposal(state) is not None
+            and words(scope.get('street') or '') == words(state['question']['proposal']['street']))
+
+
+def split_pin_identity(row, location, entry, panel):
+    cid = accepted_cid(location)
+    if not cid or panel['cid'] != cid or panel['link'] != cid_url(cid):
+        return False
+    if norm(panel['name']) == norm(row['pub_name']):
+        return True
+    saved = entry.get('google_listing') or {}
+    return (saved.get('maps_url') == panel['link'] and saved.get('matched_name') == panel['name']
+            and all(saved.get(field) == row[field] for field in ('pub_name', 'place_name', 'postcode')))
+
+
+def refresh_split_direction_question(workflow, found, evidence, recorded, *, allow_mail):
+    """Replace an unanswered, delivered parser error with the independent pin question."""
+    from bass_pin_review import duplicate_leads, open_duplicate_case, proposal_for
+    from venue_inbox_maps import journal_question, unpack
+
+    issue, state, comments, row, location, entry = found
+    number, venue, question = issue['number'], state['venue'], state['question']
+    hold = 'split-direction-question-held'
+    report = state['google_primary']
+    _, _, anchored, body_evidence = case_identity(issue, comments)
+    states = journal_states(issue, comments, venue)
+    introduction = journal_question(issue, comments, states, venue, question)
+    _, basis, _, postcodes = field_decisions([venue, state['binding'], None, 0, []], row, location, entry)
+    if (issue.get('state_reason') is not None or MARKER.findall(issue['body']) != [(venue, 'named-listing')]
+            or len(body_evidence) != 1 or not body_evidence <= anchored
+            or [item for item in workflow.bundle['rows'] if item['venue_id'] == venue] != [row]
+            or state['status'] != 'owner_question' or not state.get('google_material_hold')
+            or not question_current(found, question)
+            or state['basis'] != basis or state['postcodes'] != postcodes
+            or not introduction or any(not bot(comment.get('user')) for comment in comments)
+            or any(state.get(key) for key in (
+                'due', 'investigation', 'evidence_failure', 'evidence_retention', 'google_revalidation',
+                'approval_basis', 'readback_failure', 'retained_readback', 'directions_policy_readback',
+                'last_owner_disposition', 'direct_decision', 'direct_directions', 'maps_ai_result',
+                'pin_review', 'google_reassessment', 'reconciled_notice', 'reopen', 'exact_visitor'))
+            or state['fields'] != dict(directory_postcode='source_preserved', maps_name='primary_agrees',
+                                       maps_link='candidate_matches_saved_cid', maps_point='checked_marker_disagreement',
+                                       postal_directions='checked_directions_change')
+            or report['outcome'] != 'owner_question' or report['panels'] != [recorded] or report['problems']
+            or report['current'] != published_details(row, location)):
+        return hold
+    try:
+        unpack(issue)
+    except (ValueError, UnicodeError):
+        return hold
+    before = [comment for comment in comments if comment_order(comment) < comment_order(introduction)]
+    after = sorted((comment for comment in comments if comment_order(comment) > comment_order(introduction)),
+                   key=comment_order)
+    delivery = digest([digest([issue['id'], 'postal_directions']), 0])
+    if (any(RECEIPT.search(comment['body']) or '<!-- bass-maps-ai:' in comment['body'] for comment in before)
+            or any(record.get('question') for record in states[:-1])
+            or [RECEIPT.findall(comment['body']) for comment in after] !=
+                [[('reserved', delivery, '')], [('mail', delivery, 'accepted')]]
+            or not all(owner_pin.exact_bot(workflow, issue, comment) for comment in comments)
+            or open_duplicate_case(workflow.api, venue)):
+        return hold
+
+    cid = accepted_cid(location)
+    marker = recorded['marker']
+    directions_address = location.get('directions_address') or {}
+    if (not split_pin_identity(row, location, entry, recorded) or observed_cids(state) - {cid}
+            or not point_valid(marker) or not PIN_REVIEW_METRES < distance_metres(location, marker) <= 50
+            or not directions_address.get('street') or directions_address.get('policy_verified')
+            or (directions_address.get('owner_reviewed') and (entry.get('reviewed_postal_address') or {}).get('review_url'))
+            or any(approval.get('google_point') == report['current']['marker']
+                   for approval in entry.get('maps_point_approvals', []))):
+        return hold
+    old = NamedPlace(cid, recorded['name'], recorded['address'], marker['lat'], marker['lng'], recorded['place_id'])
+    try:
+        corrected = panel_details(old, allow_country_suffix=True)
+        old_proposal = dict(action='maps-directions', street=recorded['street'], postcode=corrected['postcode'],
+                            cid=cid, named_place=digest(visitor_approval(old)))
+        if (dict(corrected, street=recorded['street']) != recorded or corrected['street'] == recorded['street']
+                or question['proposal'] != old_proposal or not different_directions(row, location, recorded)
+                or different_directions(row, location, corrected)):
+            return hold
+        if not workflow.public():
+            return 'awaiting-readback'
+        _, panel = checked_panel(evidence, row, location, entry, workflow.registry, cid, full=True,
+                                 allow_country_suffix=True)
+        if (panel['address'].removesuffix(', United Kingdom') != corrected['address'].removesuffix(', United Kingdom')
+                or dict(panel, address=corrected['address']) != corrected
+                or any(venue in pair for pair in duplicate_leads(workflow.bundle, workflow.registry,
+                                                                 {venue: {'panel': panel}}))):
+            return hold
+        field, proposal, problem = proposal_for(workflow, row, location, panel)
+    except (EvidenceHold, MapsHold):
+        return hold
+    if field != 'maps_point' or problem:
+        return hold
+    replacement = make_question(found, field, **proposal, pin_review=True, explicit_pin_cid=True,
+                                observation=dict(panel=panel, at=observation_time()))
+    if not replacement or prior_proposal(states, state['binding'], replacement):
+        return hold
+    fields = dict(state['fields'], postal_directions='primary_agrees', maps_link='exact_visitor_readback')
+    reasons = ['The earlier directions question omitted a directional suffix present in the checked address. '
+               'That question is retired. The rendered visitor link resolved to the checked business. '
+               'The saved pin still needs its own decision.']
+    if open_duplicate_case(workflow.api, venue) or context(workflow, number) != found:
+        return 'superseded'
+    update(workflow, found, fields=fields, question=replacement,
+           google_primary=primary_report(found, [panel], [], 'owner_question', reasons))
+    if allow_mail:
+        return f'notice-{mail(workflow, number, replacement)}'
+    return 'awaiting-original-owner-reply'
+
+
 def replace_postal_question(workflow, found, address):
     if context(workflow, found[0]['number']) != found:
         return 'superseded'
@@ -922,6 +1075,8 @@ def authorize(workflow, payload, evidence=None):
             return None
     scope = reply_scope(reply['body'], question, location=location)
     if not scope or scope['action'] == 'retain' or payload['intent'] != {'action': scope['action']}:
+        return None
+    if relies_on_split_direction_error(state, scope):
         return None
     if scope['action'] == 'maps-directions' and (location.get('directions_address') or {}).get('policy_verified'):
         return None
@@ -1364,22 +1519,27 @@ def handle_reply(workflow, found, reply, evidence, publish, today, *, scheduled=
     issue, state, _, row, location, _ = found
     number, question = issue['number'], state['question']
     key = receipt_key(issue, reply)
+    proposal = question.get('proposal') or {}
     if not question_current(found, question):
-        update(workflow, found, status='publisher_review', question=None)
+        if not proposal.get('explicit_pin_cid'):
+            update(workflow, found, status='publisher_review', question=None)
         return 'superseded'
     scope = reply_scope(reply['body'], question, location=location)
     if not scope:
         label = {'postal_directions': 'directions street and postcode', 'maps_link': 'Maps visitor link',
                  'maps_point': 'saved pin'}[question['field']]
-        prompt = ('Please describe what differs or reply keep existing.'
-                  if (question.get('proposal') or {}).get('action') == 'compare' else
+        prompt = (f'Please reply {pin_move_reply(proposal)} or keep existing on this issue.'
+                  if proposal.get('explicit_pin_cid') else
+                  'Please describe what differs or reply keep existing.' if proposal.get('action') == 'compare' else
                   'Please reply with one of the listed Maps CIDs or keep the current setting.'
-                  if (question.get('proposal') or {}).get('action') == 'choose-maps-link' else
+                  if proposal.get('action') == 'choose-maps-link' else
                   'Please reply approve or keep existing on this issue.'
-                  if (question.get('proposal') or {}).get('pin_review') else
+                  if proposal.get('pin_review') else
                   'Please approve the recommendation above, keep the current setting, or give one correction for that field.')
         workflow.record(number, 'ack', key, f'Which change do you want for the {label}? {prompt}', question['id'])
         return 'unrecognised-reply'
+    if relies_on_split_direction_error(state, scope):
+        return 'superseded'
     if not workflow.public():
         return 'awaiting-readback'
     if scope['action'] == 'retain' or not changes_field(scope, location):
@@ -1700,12 +1860,18 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
             return 'direct-reply-held'
         return (recover(workflow, number, today=today) if state.get('direct_directions') else None) or handle_direct(
             workflow, found, reply, scope, evidence, publish, today)
-    from bass_maps_interpretation import blocks, capture_named, confirm_retention
+    from bass_maps_interpretation import blocks, capture_named, confirm_retention, created
 
     if event and (result := confirm_retention(workflow, found, event)):
         return result
-    if event and (result := capture_named(workflow, found, event)):
-        return result
+    if event:
+        proposal = (state.get('question') or {}).get('proposal') or {}
+        if proposal.get('explicit_pin_cid') and APPROVAL.fullmatch(event['comment']['body'].strip().rstrip('.!').strip()):
+            reply = authenticated_reply(workflow, found)
+            if not reply or not created(workflow, event, issue, reply):
+                return 'interpretation-event-held'
+        elif result := capture_named(workflow, found, event):
+            return result
     if blocks(issue, found[2], state):
         return 'interpretation-held'
     from bass_pin_review import duplicate_members
@@ -1751,12 +1917,16 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
         return 'direct-remaining-held'
     if state.get('question'):
         question = state['question']
+        if notice_only and (recorded := split_direction_proposal(state)):
+            return refresh_split_direction_question(workflow, found, evidence, recorded, allow_mail=allow_mail)
         if question.get('maps_ai'):
             return 'awaiting-original-owner-reply'
         proposal = question.get('proposal') or {}
         if proposal.get('action') == 'retain':
             return 'obsolete-notice-held'
         if not question_current(found, question):
+            if proposal.get('explicit_pin_cid'):
+                return 'split-direction-question-held'
             update(workflow, found, status='publisher_review', question=None)
             return 'superseded'
         if proposal:
@@ -1905,6 +2075,9 @@ def revalidate_visitor_question(workflow, found, evidence, proposal, *, day=None
         except (EvidenceHold, MapsHold) as error:
             return held_revalidation(workflow, found, error, day=day)
         if signature != digest(visitor_approval(place)):
+            if proposal.get('explicit_pin_cid'):
+                return held_revalidation(workflow, found, MapsHold('google-primary-ambiguous-repaired-pin-panel-changed'),
+                                         day=day)
             if context(workflow, issue['number']) != found:
                 return 'superseded'
             update(workflow, found, status='publisher_review', question=None)
@@ -2365,7 +2538,8 @@ def primary_decision(workflow, found, checked, problems, fields, reasons):
         if delta > 50 and current and saved and publishable_maps_point(workflow.root, row, panel['marker']):
             return 'owner_question', make_question(found, 'maps_point', address=address, point=approval)
         reasons.append('The checked marker differs from the saved point.')
-        return 'owner_question', make_question(found, 'maps_point', observation=dict(panel=panel, at=observation_time()))
+        return 'owner_question', make_question(found, 'maps_point',
+                                                observation=dict(panel=panel, at=observation_time()))
     else:
         fields['maps_point'] = 'primary_agrees'
     if len(checked) > 1 and not owner_link:

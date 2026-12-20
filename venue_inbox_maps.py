@@ -13,8 +13,8 @@ from bass_maps_direct import FIELD_NAMES, intent as direct_intent
 from bass_maps_followthrough import JOURNAL, SETTLED, accepted_cid, actual_check, journal_states
 from bass_maps_lifecycle import next_step
 from bass_maps_owner import (CLOSED_REASSESSMENT, ELIGIBLE, approval_failure, changes_field, closed_reassessment_token,
-                             comment_order, investigation, question_current, question_introduction, question_scope,
-                             released_effect, reply_scope)
+                             comment_order, investigation, pin_move_reply, question_current, question_introduction,
+                             question_scope, released_effect, reply_scope)
 from bass_pin_review import AUDIT_END as PIN_REVIEW_END, TRAILER as PIN_REVIEW_TRAILER
 from directory_release import distance_metres, point_valid
 from venue_owner_intent import RECEIPT, bot, digest, google_cid, latest_owner, original, postcode, receipt_key, words
@@ -201,7 +201,7 @@ def action_view(found, question, *, retry=False):
                     title, _ = postal_change(proposal, row, location, entry)
         return 'Action required', title, question['text'].split('\n\n')[1:]
     current = current_setting(field, location, row)
-    choices = ['approve', 'keep existing']
+    choices = [pin_move_reply(proposal) if proposal.get('explicit_pin_cid') else 'approve', 'keep existing']
     alternative = ''
     if action == 'choose-maps-link':
         listings = {cid: checked_listing(state, cid, binding)[0] for cid, binding in proposal['choices'].items()}
@@ -232,6 +232,8 @@ def action_view(found, question, *, retry=False):
             title = 'move the saved pin to the Maps marker?'
             reason = 'The checked marker differs from the saved pin.'
         metres, verified = pin_measurement(issue, state)
+        if proposal.get('explicit_pin_cid') and point:
+            metres, verified = f'{distance_metres(location, point):.2f}'.rstrip('0').rstrip('.'), True
         if metres is not None and verified and proposal.get('pin_review'):
             measured = f'The verified Maps marker for the named business is {metres} m from the saved pin.'
             if field == 'maps_link':

@@ -75,20 +75,37 @@ def address_street(value, title=''):
     return first if re.match(r'^\d', key) or STREET_TYPE.search(key) or street_parts(first) else ''
 
 
+def split_panel_street(value):
+    """Recover a comma-delimited direction between a street and a locality."""
+    street, *rest = [part.strip() for part in value.strip(' ,').split(',')]
+    parts = street_parts(street)
+    if (parts and parts[-1] is None and len(rest) >= 2
+            and street_text(rest[0]) in DIRECTIONS
+            and re.fullmatch(r'[^\W\d_]+\.?', rest[0])
+            and all(locality_name(street_text(part)) for part in rest[1:])):
+        return f'{street} {rest[0]}'
+    return ''
+
+
 def panel_details(place, *, allow_country_suffix=False):
     title, address = plain(place.title, 160), plain(place.address, 300)
     codes = list(re.finditer(rf'\b{POSTCODE}\b', address, re.I))
     code = codes[0] if len(codes) == 1 else OUTWARD.search(address) if not codes else None
     tail = address[code.end():] if code else ''
+    prefix = address[:code.start()] if code else ''
+    street = address_street(prefix, title)
+    split_street = (split_panel_street(prefix) if codes and street
+                    and street == prefix.partition(',')[0].strip() else '')
     if (not google_cid(place.cid) or place.link != cid_url(place.cid) or not title
             or title != place.title or address != place.address or code is None
-            or (words(tail) and not (allow_country_suffix and codes and tail == ', United Kingdom'))
+            or (words(tail) and not ((allow_country_suffix or split_street) and codes and tail == ', United Kingdom'))
             or not point_valid(place.point)
             or (place.place_id and not re.fullmatch(PLACE_ID, place.place_id))):
         raise MapsHold('google-primary-ambiguous-invalid-panel-details')
     return {'cid': place.cid, 'name': title, 'address': address, 'postcode': postcode(code[0]) if codes else None,
             'outward_postcode': None if codes else code[0].upper(), 'place_id': place.place_id,
-            'link': place.link, 'marker': place.point, 'street': address_street(address[:code.start()], title)}
+            'link': place.link, 'marker': place.point,
+            'street': split_street or street}
 
 
 def require_full_panel(panel):

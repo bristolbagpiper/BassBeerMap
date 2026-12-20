@@ -1,0 +1,95 @@
+name: Pages readback probe
+
+on:
+  push:
+    branches: [diagnostic/pages-readback-09abb7c]
+    paths: [.github/workflows/pages-readback-probe.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: >-
+      github.repository == 'bristolbagpiper/BassBeerMap' &&
+      github.event_name == 'push' && !github.event.deleted &&
+      github.ref == 'refs/heads/diagnostic/pages-readback-09abb7c' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 09abb7c9a326d9c7c491c654c03b3e77d6790c36
+          persist-credentials: false
+      - name: Compare ordinary Pages readback with pinned checkout
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 09abb7c9a326d9c7c491c654c03b3e77d6790c36
+          python3 -B - <<'PY'
+          import hashlib
+          import json
+          import re
+          from pathlib import Path
+          from urllib.error import HTTPError
+
+          from request_pages_release import DIRECTORY_PATHS, LIVE_URL, VISITOR_CHECKS, PagesReleaseError, _asset_bytes
+          from venue_owner_transport import open_exact
+
+          PREVIOUS_CSV = 'a35c820276077b0c94b49f96cc67844ee8defa2c2c851c5cbc71d73bbbdd3429'
+          HTTP_DATE = (r'(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-9]{2} '
+                       r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} '
+                       r'[0-9]{2}:[0-9]{2}:[0-9]{2} GMT')
+          CACHE_RULE = (r'public|private|no-cache|no-store|no-transform|must-revalidate|proxy-revalidate|'
+                        r'immutable|(?:max-age|s-maxage|stale-while-revalidate|stale-if-error)=[0-9]{1,10}')
+
+          def sanitized(headers):
+              def keep(name, pattern):
+                  value = headers.get(name, '')[:128]
+                  return value if re.fullmatch(pattern, value) else None
+
+              control = headers.get('Cache-Control', '')[:512].lower().split(',')
+              cache_status = ' '.join(headers.get(name, '')[:256] for name in ('Cache-Status', 'CF-Cache-Status', 'X-Cache'))
+              regions = re.findall(r'(?:^|, )cache-[a-z0-9-]{1,80}-([A-Z]{3})(?=,|$)',
+                                   headers.get('X-Served-By', '')[:512])
+              ray = re.fullmatch(r'[a-fA-F0-9]{8,32}-([A-Z]{3})', headers.get('CF-Ray', '')[:128])
+              return dict(age=keep('Age', r'[0-9]{1,10}'),
+                          cache_control=[rule.strip() for rule in control if re.fullmatch(CACHE_RULE, rule.strip())],
+                          cache_status=re.findall(r'\b(?:HIT|MISS|BYPASS|STALE|DYNAMIC|EXPIRED|REVALIDATED|UPDATING)\b',
+                                                  cache_status.upper()),
+                          last_modified=keep('Last-Modified', HTTP_DATE), server_date=keep('Date', HTTP_DATE),
+                          region=sorted(set(regions + ([ray[1]] if ray else []))))
+
+          digest = lambda data: hashlib.sha256(data).hexdigest()
+          failed = False
+          for name in (*DIRECTORY_PATHS, 'index.html'):
+              local = Path(name).read_bytes()
+              result = dict(checkout_bytes=len(local), checkout_sha256=digest(local))
+
+              def opener(request, timeout):
+                  try:
+                      response = open_exact(request, timeout=timeout)
+                  except HTTPError as error:
+                      if error.headers is not None:
+                          result.update(sanitized(error.headers))
+                      raise
+                  result.update(sanitized(response.headers))
+                  return response
+
+              try:
+                  url = LIVE_URL + '/' + ('' if name == 'index.html' else name)
+                  served = _asset_bytes(url, opener=opener, exact_url=True)
+              except PagesReleaseError:
+                  result.update(match='unavailable', served_bytes=None, served_sha256=None)
+              else:
+                  match = ('exact' if served == local else 'lf_crlf_only'
+                           if served.replace(b'\r\n', b'\n') == local.replace(b'\r\n', b'\n') else 'different')
+                  result.update(match=match, served_bytes=len(served), served_sha256=digest(served))
+                  if name == 'pubs.csv':
+                      result['matches_previous_csv'] = result['served_sha256'] == PREVIOUS_CSV
+                  if name == 'index.html':
+                      result['visitor_markers_ok'] = all(marker in served for marker in VISITOR_CHECKS.values())
+              failed |= result['match'] != 'exact' or result.get('visitor_markers_ok') is False
+              print(f'PAGES_READBACK {name} {json.dumps(result, separators=(",", ":"))}', flush=True)
+          raise SystemExit(int(failed))
+          PY

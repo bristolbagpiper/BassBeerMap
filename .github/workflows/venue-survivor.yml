@@ -1,0 +1,66 @@
+name: Publish reviewed duplicate consolidation
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: Exact current protected main commit
+        type: string
+        required: true
+      issue:
+        description: Original duplicate case number
+        type: string
+        required: true
+      comment:
+        description: Original confirmed survivor reply ID
+        type: string
+        required: true
+      survivor:
+        description: Permanent ID to keep
+        type: string
+        required: true
+      retired:
+        description: Permanent ID to redirect
+        type: string
+        required: true
+      consolidate:
+        description: I separately authorize publication of this exact consolidation
+        type: boolean
+        required: true
+        default: false
+
+permissions: {}
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'bristolbagpiper/BassBeerMap' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      github.actor_id == '85064083' &&
+      github.triggering_actor == github.repository_owner &&
+      github.run_attempt == '1' &&
+      inputs.consolidate && inputs.expected_head == github.sha
+    permissions:
+      actions: write
+      contents: write
+      issues: write
+      pages: write
+    concurrency:
+      group: directory-data
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -B venue_owner_survivor.py
+        env:
+          GH_TOKEN: ${{ github.token }}

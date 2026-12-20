@@ -16,10 +16,16 @@ from build_coordinate_review_queue import build_queue
 import csv
 
 
-def postcode_coordinates(rows, existing, overrides=None):
+def postcode_coordinates(rows, existing, overrides=None, *, cached_only=False):
+    published = {row['postcode'] for row in rows}
+    if cached_only:
+        missing = published - existing.keys()
+        if missing:
+            raise ValueError('Published postcodes have no saved coordinates: ' + ', '.join(sorted(missing)))
+        return {postcode: existing[postcode] for postcode in published}
     overrides = overrides or {}
     lookups = {postcode: overrides.get(postcode, {}).get('postcode', postcode)
-               for postcode in {row['postcode'] for row in rows}}
+               for postcode in published}
     coordinates = dict(existing)
     missing = sorted({query for postcode, query in lookups.items() if postcode not in coordinates} - coordinates.keys())
     for offset in range(0, len(missing), 100):
@@ -36,7 +42,8 @@ def postcode_coordinates(rows, existing, overrides=None):
             for postcode, query in lookups.items() if postcode in coordinates or query in coordinates}
 
 
-def stage_import(candidate, root, staging, check_sources=True, source_pdf=None, google=False):
+def stage_import(candidate, root, staging, check_sources=True, source_pdf=None, google=False, *,
+                 cached_postcodes_only=False):
     root, staging = Path(root), Path(staging)
     staging.mkdir(parents=True, exist_ok=True)
     report = {'valid': False, 'errors': [], 'source_warnings': []}
@@ -72,7 +79,8 @@ def stage_import(candidate, root, staging, check_sources=True, source_pdf=None, 
             report['errors'].extend(errors)
             return report
         coordinates = postcode_coordinates(rows, read_json(root / 'pub-coordinates.json', {'coordinates': {}})['coordinates'],
-                                           read_json(root / 'postcode-overrides.json', {}))
+                                           read_json(root / 'postcode-overrides.json', {}),
+                                           cached_only=cached_postcodes_only)
         held = {item['venue_id'] for item in reconciliation['pdf_duplicates'].values()
                 if item['disposition'] == 'retained'}
         held.update(identifier for item in reconciliation['pdf_duplicates'].values()

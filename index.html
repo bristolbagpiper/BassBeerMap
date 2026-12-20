@@ -2626,6 +2626,19 @@
       return true;
     }
 
+    function openLinkedVenue() {
+      const requested = new URLSearchParams(window.location.search).get('venue');
+      if (!/^v-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requested || '')) return;
+      const aliases = directoryRelease.venue_id_aliases || {};
+      const id = Object.hasOwn(aliases, requested) ? aliases[requested] : requested;
+      const item = pubData.find(row => row.venue_id === id);
+      if (!item?.marker || !markerLayer.hasLayer(item.marker)) return;
+      markerLayer.zoomToShowLayer(item.marker, () => {
+        map.panTo(item.marker.getLatLng(), { animate: false });
+        if (isMobileView()) openMobileVenue(item, item.marker.getElement());
+        else item.marker.openPopup();
+      });
+    }
 
 
     function isMobileView() {
@@ -3058,6 +3071,7 @@
       .then(() => {
         applyFilters(true);
         completeSplash();
+        openLinkedVenue();
       })
       .catch(err => {
         console.error(err);

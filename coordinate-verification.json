@@ -2,7 +2,7 @@
   "counts": {
     "verified_venue": 1120
   },
-  "generated_at": "2026-12-15",
+  "generated_at": "2026-12-20",
   "policy": {
     "max_evidence_age_days": 400,
     "venue_pin": "Building, site and reference positions have separate precision labels. Missing positions use the listed postcode."
@@ -65148,7 +65148,7 @@
       "venue_id": "v-6f77cbc4-dc76-59ba-a8ab-1c135bf8ce8d"
     },
     "somerville club (pmc)|bristol: bishopston|bs7 9ad": {
-      "coordinate_source": "camra-primary",
+      "coordinate_source": "owner-reviewed-google-maps",
       "display_precision": "venue",
       "evidence": [
         {
@@ -65164,10 +65164,26 @@
           "reference_postcode": "BS7 9AD",
           "source": "camra",
           "url": "https://camra.org.uk/pubs/113712"
+        },
+        {
+          "checked_at": "2026-12-20",
+          "match": "owner_approved_current_named_panel_and_exact_google_marker",
+          "provider_premises_id": "12533257304698572044",
+          "reference_coordinate": {
+            "lat": 51.4753467,
+            "lng": -2.5891361
+          },
+          "reference_name": "The Somerville Club",
+          "reference_postcode": "BS7 9AA",
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/112#issuecomment-7889163134",
+          "reviewed_by": "bristolbagpiper",
+          "source": "google-maps-named-place",
+          "source_url": "https://www.google.com/maps?cid=12533257304698572044",
+          "url": "https://www.google.com/maps?cid=12533257304698572044"
         }
       ],
-      "lat": 51.47524,
-      "lng": -2.589115,
+      "lat": 51.4753467,
+      "lng": -2.5891361,
       "place_name": "Bristol: Bishopston",
       "postcode": "BS7 9AD",
       "premises_precision": "reference",

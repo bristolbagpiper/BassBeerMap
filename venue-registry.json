@@ -46003,6 +46003,77 @@
         "postcode": "BS7 9AD",
         "pub_name": "Somerville Club (PMC)"
       },
+      "maps_point_approvals": [
+        {
+          "checked_at": "2026-12-20",
+          "comment_id": 7889163134,
+          "google_address": "23 Sommerville Rd, Bishopston, Bristol BS7 9AA, United Kingdom",
+          "google_place_id": "",
+          "google_point": {
+            "lat": 51.4753467,
+            "lng": -2.5891361
+          },
+          "google_postcode": "BS7 9AA",
+          "google_title": "The Somerville Club",
+          "owner_pin": {
+            "introduction": "a380ef7b2ff241bb4dbd653817c8d296221a2eae14163f6de10fbc88ad16137b",
+            "owner": "8b16f3b7187b9d5872c9fb58a4135192cf3409e106a9840001a6edf23049e3ec",
+            "pending": "964b19da5c66530baa9f305559b368b96b2959b7a788538c1ab0aba5c6372d4f",
+            "previous": {
+              "checked_at": "2026-12-03",
+              "directions_address": {
+                "checked_at": "2026-12-03",
+                "postcode": "BS7 9AD",
+                "street": "23 Sommerville Rd"
+              },
+              "lat": 51.47524,
+              "lng": -2.589115,
+              "new_or_returning": true,
+              "postcode_location": {
+                "lat": 51.475245,
+                "lng": -2.588373
+              },
+              "precision": "venue",
+              "premises_precision": "reference"
+            },
+            "thread": "24d8a3dc8517b5057477a04e8420652e809d59421bf7370e3c097c91b0e4d1de"
+          },
+          "previous_pin": {
+            "additional_checks": {
+              "fsa": {
+                "difference_metres": 59.6,
+                "lat": 51.475237,
+                "lng": -2.588254,
+                "status": "coordinate_disagreement",
+                "url": "https://ratings.food.gov.uk/business/312345"
+              }
+            },
+            "evidence": [
+              {
+                "checked_at": "2026-12-03",
+                "match": "primary_named_venue_full_postcode_and_address",
+                "reference_address": "23 Sommerville Rd",
+                "reference_coordinate": {
+                  "lat": 51.47524,
+                  "lng": -2.589115
+                },
+                "reference_locality": "Bristol",
+                "reference_name": "Somerville Club, Bristol - Club with Snooker",
+                "reference_postcode": "BS7 9AD",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/113712"
+              }
+            ],
+            "lat": 51.47524,
+            "lng": -2.589115,
+            "source": "camra-primary"
+          },
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/112#issuecomment-7889163134",
+          "reviewed_by": "bristolbagpiper",
+          "source_url": "https://www.google.com/maps?cid=12533257304698572044",
+          "venue_key": "somerville club (pmc)|bristol: bishopston|bs7 9ad"
+        }
+      ],
       "verification_attempt": {
         "checked_at": "2026-12-03",
         "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
@@ -46052,11 +46123,27 @@
             "reference_postcode": "BS7 9AD",
             "source": "camra",
             "url": "https://camra.org.uk/pubs/113712"
+          },
+          {
+            "checked_at": "2026-12-20",
+            "match": "owner_approved_current_named_panel_and_exact_google_marker",
+            "provider_premises_id": "12533257304698572044",
+            "reference_coordinate": {
+              "lat": 51.4753467,
+              "lng": -2.5891361
+            },
+            "reference_name": "The Somerville Club",
+            "reference_postcode": "BS7 9AA",
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/112#issuecomment-7889163134",
+            "reviewed_by": "bristolbagpiper",
+            "source": "google-maps-named-place",
+            "source_url": "https://www.google.com/maps?cid=12533257304698572044",
+            "url": "https://www.google.com/maps?cid=12533257304698572044"
           }
         ],
-        "lat": 51.47524,
-        "lng": -2.589115,
-        "source": "camra-primary"
+        "lat": 51.4753467,
+        "lng": -2.5891361,
+        "source": "owner-reviewed-google-maps"
       }
     },
     "v-16fce655-2a04-59e3-95a6-8dd506977a1f": {

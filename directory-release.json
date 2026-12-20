@@ -8523,25 +8523,6 @@
       "precision": "venue",
       "premises_precision": "building"
     },
-    "v-69d2c947-bc3e-58da-9287-cd3fcb60250c": {
-      "checked_at": "2026-11-16",
-      "directions_address": {
-        "checked_at": "2026-11-16",
-        "postcode": "ST5 6JH",
-        "street": "86 Church Street"
-      },
-      "google_listing": {
-        "maps_url": "https://www.google.com/maps?cid=9238822942389187512"
-      },
-      "lat": 53.016884354545454,
-      "lng": -2.269186627272727,
-      "postcode_location": {
-        "lat": 53.016932,
-        "lng": -2.270507
-      },
-      "precision": "venue",
-      "premises_precision": "building"
-    },
     "v-6a457ad2-7ee7-5c8a-9117-31e8b173865b": {
       "checked_at": "2026-11-16",
       "directions_address": {
@@ -21297,7 +21278,7 @@
     "source_name_hint": "",
     "source_pdf": "bass-directory-wordpress.pdf"
   },
-  "release_id": "96e0d216b8079e653dbd1e878aeb4192bd67f33847d84ce07155edb97e0af656",
+  "release_id": "bfde0a4352dbb31c3161a0be84650b29703b5fa5d00bf412893ed750e31973d1",
   "rows": [
     {
       "area": "Bedfordshire",
@@ -31311,18 +31292,6 @@
       "area": "Staffordshire",
       "country": "England",
       "dispense": "H",
-      "last": "2026 Q1",
-      "notes": "",
-      "pg": "Perm",
-      "place_name": "Newcastle-U-L: Silverdale",
-      "postcode": "ST5 6JH",
-      "pub_name": "Roebuck",
-      "venue_id": "v-69d2c947-bc3e-58da-9287-cd3fcb60250c"
-    },
-    {
-      "area": "Staffordshire",
-      "country": "England",
-      "dispense": "H",
       "last": "2026 Q4",
       "notes": "",
       "pg": "Perm",
@@ -34811,5 +34780,8 @@
       "text": "CAMRA identifies the former King’s Way at 63 Kingsway as Six Towns Irish Bar. Check with the pub for current Bass availability.",
       "venue_id": "v-f1c9a984-7cec-51a0-ba02-1041b5f3a7c5"
     }
+  },
+  "venue_id_aliases": {
+    "v-69d2c947-bc3e-58da-9287-cd3fcb60250c": "v-048cf24b-712c-540b-adf4-69019d361865"
   }
 }

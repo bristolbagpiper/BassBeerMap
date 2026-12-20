@@ -1,6 +1,6 @@
 {
   "counts": {
-    "verified_venue": 1120
+    "verified_venue": 1119
   },
   "generated_at": "2026-12-20",
   "policy": {
@@ -8,7 +8,7 @@
     "venue_pin": "Building, site and reference positions have separate precision labels. Missing positions use the listed postcode."
   },
   "premises_counts": {
-    "building": 811,
+    "building": 810,
     "reference": 163,
     "site": 146
   },
@@ -59730,79 +59730,6 @@
       "pub_name": "Roebuck",
       "status": "verified_venue",
       "venue_id": "v-a8833c54-70a1-55d7-a422-fe8f237b91d6"
-    },
-    "roebuck|newcastle-u-l: silverdale|st5 6jh": {
-      "coordinate_source": "openstreetmap-gb-extract",
-      "display_precision": "venue",
-      "evidence": [
-        {
-          "checked_at": "2026-10-17",
-          "difference_metres": 13.1,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "86 Church Street",
-          "reference_coordinate": {
-            "lat": 53.016997,
-            "lng": -2.269129
-          },
-          "reference_name": "Roebuck, Silverdale - Pub with Beer Garden",
-          "reference_postcode": "ST5 6JH",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/123054"
-        },
-        {
-          "checked_at": "2026-11-03",
-          "difference_metres": 13.1,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "86 Church Street",
-          "reference_coordinate": {
-            "lat": 53.016997,
-            "lng": -2.269129
-          },
-          "reference_name": "Roebuck, Silverdale - Pub with Beer Garden",
-          "reference_postcode": "ST5 6JH",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/123054"
-        },
-        {
-          "checked_at": "2026-11-10",
-          "difference_metres": 13.1,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "86 Church Street",
-          "reference_coordinate": {
-            "lat": 53.016997,
-            "lng": -2.269129
-          },
-          "reference_name": "Roebuck, Silverdale - Pub with Beer Garden",
-          "reference_postcode": "ST5 6JH",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/123054"
-        },
-        {
-          "checked_at": "2026-11-16",
-          "difference_metres": 13.1,
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "86 Church Street",
-          "reference_coordinate": {
-            "lat": 53.016997,
-            "lng": -2.269129
-          },
-          "reference_name": "Roebuck, Silverdale - Pub with Beer Garden",
-          "reference_postcode": "ST5 6JH",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/123054"
-        }
-      ],
-      "lat": 53.016884354545454,
-      "lng": -2.269186627272727,
-      "place_name": "Newcastle-U-L: Silverdale",
-      "postcode": "ST5 6JH",
-      "premises_precision": "building",
-      "pub_name": "Roebuck",
-      "status": "verified_venue",
-      "venue_id": "v-69d2c947-bc3e-58da-9287-cd3fcb60250c"
     },
     "roebuck|silverdale|st5 6jh": {
       "coordinate_source": "openstreetmap-gb-extract",

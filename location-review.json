@@ -8038,6 +8038,13 @@
           "date": "2026-10-09",
           "reasons": [],
           "status": "resolved"
+        },
+        {
+          "date": "2026-12-20",
+          "reasons": [
+            "Venue removed from the current directory"
+          ],
+          "status": "removed"
         }
       ],
       "last_checked": "2026-11-26",
@@ -8046,7 +8053,9 @@
       "place_name": "Newcastle-U-L: Silverdale",
       "postcode": "ST5 6JH",
       "pub_name": "Roebuck",
-      "reasons": [],
+      "reasons": [
+        "Venue removed from the current directory"
+      ],
       "reference": {},
       "research": {},
       "review_category": "confirmed",
@@ -8061,7 +8070,7 @@
         }
       },
       "source_error": null,
-      "status": "resolved",
+      "status": "removed",
       "unverified": false,
       "venue_id": "v-69d2c947-bc3e-58da-9287-cd3fcb60250c"
     },

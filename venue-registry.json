@@ -8039,6 +8039,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2026-12-20",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -8047,7 +8054,9 @@
         "place_name": "Newcastle-U-L: Silverdale",
         "postcode": "ST5 6JH",
         "pub_name": "Roebuck",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -8062,7 +8071,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-69d2c947-bc3e-58da-9287-cd3fcb60250c"
       },
@@ -19970,6 +19979,340 @@
       "reviewed_by": "Codex",
       "source_url": "https://www.dorbiere.co.uk/the-three-crowns-willenhall/",
       "venue_id": "v-496bfe9a-990f-5c92-acfd-6083e7c05044"
+    }
+  },
+  "reviewed_redirects": {
+    "v-69d2c947-bc3e-58da-9287-cd3fcb60250c": {
+      "authority": {
+        "binding": "951b2bd7b993ba8500da84996b143dfed768b3e4067a69c7f23c3a5cbc21ee91",
+        "confirmation": 7889172450,
+        "issue": 126,
+        "issue_id": 7097873018,
+        "originals": "16e79375a01a29c9eb37d0f4b694271929edabc087a4830330bcc21f86e0284e",
+        "proposal": 7875825631,
+        "reply": 7889148881
+      },
+      "base": "3080b6b7d16323a6b3128cac95a6be0dffef4cd6",
+      "locations": {
+        "v-048cf24b-712c-540b-adf4-69019d361865": {
+          "checked_at": "2026-11-25",
+          "directions_address": {
+            "checked_at": "2026-11-25",
+            "postcode": "ST5 6JH",
+            "street": "86 Church Street"
+          },
+          "google_listing": {
+            "maps_url": "https://www.google.com/maps?cid=9238822942389187512"
+          },
+          "lat": 53.016884354545454,
+          "lng": -2.269186627272727,
+          "postcode_location": {
+            "lat": 53.016932,
+            "lng": -2.270507
+          },
+          "precision": "venue",
+          "premises_precision": "building"
+        },
+        "v-69d2c947-bc3e-58da-9287-cd3fcb60250c": {
+          "checked_at": "2026-11-16",
+          "directions_address": {
+            "checked_at": "2026-11-16",
+            "postcode": "ST5 6JH",
+            "street": "86 Church Street"
+          },
+          "google_listing": {
+            "maps_url": "https://www.google.com/maps?cid=9238822942389187512"
+          },
+          "lat": 53.016884354545454,
+          "lng": -2.269186627272727,
+          "postcode_location": {
+            "lat": 53.016932,
+            "lng": -2.270507
+          },
+          "precision": "venue",
+          "premises_precision": "building"
+        }
+      },
+      "observations": {
+        "v-048cf24b-712c-540b-adf4-69019d361865": {
+          "area": "Staffordshire",
+          "country": "England",
+          "dispense": "H",
+          "last": "2026 Q2",
+          "notes": "",
+          "pg": "Perm",
+          "place_name": "Silverdale",
+          "postcode": "ST5 6JH",
+          "pub_name": "Roebuck"
+        },
+        "v-69d2c947-bc3e-58da-9287-cd3fcb60250c": {
+          "area": "Staffordshire",
+          "country": "England",
+          "dispense": "H",
+          "last": "2026 Q1",
+          "notes": "",
+          "pg": "Perm",
+          "place_name": "Newcastle-U-L: Silverdale",
+          "postcode": "ST5 6JH",
+          "pub_name": "Roebuck"
+        }
+      },
+      "retired_entry": {
+        "aliases": [
+          "roebuck|newcastle-u-l: silverdale|st5 6jh"
+        ],
+        "current_key": "roebuck|newcastle-u-l: silverdale|st5 6jh",
+        "google_check": {
+          "binding": [
+            "Roebuck",
+            "Newcastle-U-L: Silverdale",
+            "ST5 6JH",
+            53.016884354545454,
+            -2.269186627272727
+          ],
+          "date": "2026-11-27",
+          "outcome": "named_listing"
+        },
+        "google_listing": {
+          "checked_at": "2026-11-27",
+          "maps_url": "https://www.google.com/maps?cid=9238822942389187512",
+          "place_name": "Newcastle-U-L: Silverdale",
+          "postcode": "ST5 6JH",
+          "pub_name": "Roebuck"
+        },
+        "independent_location_check": {
+          "actionable": false,
+          "checked_at": "2026-11-26",
+          "comparisons": [
+            {
+              "address": "86 Church Street, Silverdale, Newcastle Under Lyme",
+              "difference_metres": 95.4,
+              "lat": 53.016922,
+              "lng": -2.270611,
+              "name": "THE ROEBUCK",
+              "postcode": "ST5 6JH",
+              "queried_postcode": "ST5 6JH",
+              "status": "coordinate_disagreement",
+              "url": "https://ratings.food.gov.uk/business/1538236"
+            }
+          ],
+          "confidence": "existing_evidence_needs_corroboration",
+          "independent_of_pin": false,
+          "listing": {
+            "postcode": "ST5 6JH",
+            "pub_name": "Roebuck"
+          },
+          "manual_action_required": false,
+          "next_action": "No pin check requested.",
+          "owner_pin_confirmed": false,
+          "owner_reviewed": false,
+          "pin": {
+            "lat": 53.016884354545454,
+            "lng": -2.269186627272727
+          },
+          "priority": 2,
+          "reasons": [],
+          "reference": {
+            "address": "86 Church Street, Silverdale, Newcastle Under Lyme",
+            "difference_metres": 95.4,
+            "lat": 53.016922,
+            "lng": -2.270611,
+            "name": "THE ROEBUCK",
+            "postcode": "ST5 6JH",
+            "queried_postcode": "ST5 6JH",
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/1538236"
+          },
+          "review_category": "informational",
+          "status": "coordinate_disagreement",
+          "warnings": [
+            "FSA coordinate is 95.4m from the accepted pin; informational only because the FSA geocode may be approximate"
+          ]
+        },
+        "listing": {
+          "area": "Staffordshire",
+          "country": "England",
+          "dispense": "H",
+          "last": "2026 Q1",
+          "notes": "",
+          "pg": "Perm",
+          "place_name": "Newcastle-U-L: Silverdale",
+          "postcode": "ST5 6JH",
+          "pub_name": "Roebuck"
+        },
+        "verification_attempt": {
+          "checked_at": "2026-11-16",
+          "evidence": {
+            "checked_at": "2026-11-16",
+            "difference_metres": 13.1,
+            "match": "venue_name_and_full_postcode",
+            "reference_address": "86 Church Street",
+            "reference_coordinate": {
+              "lat": 53.016997,
+              "lng": -2.269129
+            },
+            "reference_name": "Roebuck, Silverdale - Pub with Beer Garden",
+            "reference_postcode": "ST5 6JH",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/123054"
+          },
+          "sources": {
+            "camra": {
+              "status": "confirmed",
+              "url": "https://camra.org.uk/pubs/123054"
+            }
+          },
+          "status": "confirmed"
+        },
+        "verified_pin": {
+          "evidence": [
+            {
+              "checked_at": "2026-10-17",
+              "difference_metres": 13.1,
+              "disposition": "superseded_by_source_refresh",
+              "match": "venue_name_and_full_postcode",
+              "reference_address": "86 Church Street",
+              "reference_coordinate": {
+                "lat": 53.016997,
+                "lng": -2.269129
+              },
+              "reference_name": "Roebuck, Silverdale - Pub with Beer Garden",
+              "reference_postcode": "ST5 6JH",
+              "source": "camra",
+              "url": "https://camra.org.uk/pubs/123054"
+            },
+            {
+              "checked_at": "2026-11-03",
+              "difference_metres": 13.1,
+              "disposition": "superseded_by_source_refresh",
+              "match": "venue_name_and_full_postcode",
+              "reference_address": "86 Church Street",
+              "reference_coordinate": {
+                "lat": 53.016997,
+                "lng": -2.269129
+              },
+              "reference_name": "Roebuck, Silverdale - Pub with Beer Garden",
+              "reference_postcode": "ST5 6JH",
+              "source": "camra",
+              "url": "https://camra.org.uk/pubs/123054"
+            },
+            {
+              "checked_at": "2026-11-10",
+              "difference_metres": 13.1,
+              "disposition": "superseded_by_source_refresh",
+              "match": "venue_name_and_full_postcode",
+              "reference_address": "86 Church Street",
+              "reference_coordinate": {
+                "lat": 53.016997,
+                "lng": -2.269129
+              },
+              "reference_name": "Roebuck, Silverdale - Pub with Beer Garden",
+              "reference_postcode": "ST5 6JH",
+              "source": "camra",
+              "url": "https://camra.org.uk/pubs/123054"
+            },
+            {
+              "checked_at": "2026-11-16",
+              "difference_metres": 13.1,
+              "match": "venue_name_and_full_postcode",
+              "reference_address": "86 Church Street",
+              "reference_coordinate": {
+                "lat": 53.016997,
+                "lng": -2.269129
+              },
+              "reference_name": "Roebuck, Silverdale - Pub with Beer Garden",
+              "reference_postcode": "ST5 6JH",
+              "source": "camra",
+              "url": "https://camra.org.uk/pubs/123054"
+            }
+          ],
+          "lat": 53.016884354545454,
+          "lng": -2.269186627272727,
+          "premises_review": {
+            "basis": "The public road view and aerial comparison identify the venue at the recorded building.",
+            "building_url": "https://www.openstreetmap.org/way/143068288",
+            "checked_at": "2026-11-27",
+            "external_premises_checks": {
+              "numbered_address": [
+                "https://camra.org.uk/pubs/123054",
+                "https://ratings.food.gov.uk/business/1538236"
+              ]
+            },
+            "geometry_feature": "way/143068288",
+            "identity_sources": [
+              "https://www.google.com/maps/@?api=1&map_action=pano&pano=0kM2z5z-tLw2WVNjlBM2qg&heading=181&pitch=0&fov=75",
+              "https://camra.org.uk/pubs/123054"
+            ],
+            "os_openmap_buildings": [
+              "SJ_BUILDING.SHP#967534"
+            ],
+            "overture_feature_id": "ff1560fb-af2e-41a5-bb12-0c4dd8d216e1",
+            "point": {
+              "lat": 53.016884354545454,
+              "lng": -2.269186627272727
+            },
+            "precision": "building",
+            "secondary_place_ids": [
+              "ff1560fb-af2e-41a5-bb12-0c4dd8d216e1"
+            ],
+            "sources": [
+              "https://www.openstreetmap.org/way/143068288",
+              "https://camra.org.uk/pubs/123054",
+              "https://ratings.food.gov.uk/business/1538236",
+              "https://docs.overturemaps.org/blog/2026/11/18/release-notes/",
+              "https://osdatahub.os.uk/downloads/open/OpenMapLocal",
+              "https://www.google.com/maps/@?api=1&map_action=pano&pano=0kM2z5z-tLw2WVNjlBM2qg&heading=181&pitch=0&fov=75"
+            ],
+            "venue_key": "roebuck|newcastle-u-l: silverdale|st5 6jh"
+          },
+          "source": "openstreetmap-gb-extract"
+        }
+      },
+      "retired_record_sha256": "e70f7a565818ed11564c39f8af626f760c14b1d057b946ea5a1ba227e37452f5",
+      "retired_review": {
+        "active": false,
+        "first_seen": "2026-10-09",
+        "history": [
+          {
+            "date": "2026-10-09",
+            "reasons": [
+              "FSA named-address coordinate is 95.4m from the displayed pin; geocode may be approximate"
+            ],
+            "status": "review_needed"
+          },
+          {
+            "date": "2026-10-09",
+            "reasons": [],
+            "status": "resolved"
+          }
+        ],
+        "last_checked": "2026-11-26",
+        "manual_action_required": false,
+        "next_action": "No pin check requested",
+        "place_name": "Newcastle-U-L: Silverdale",
+        "postcode": "ST5 6JH",
+        "pub_name": "Roebuck",
+        "reasons": [],
+        "reference": {},
+        "research": {},
+        "review_category": "confirmed",
+        "source_checks": {
+          "camra": {
+            "status": "confirmed",
+            "url": "https://camra.org.uk/pubs/123054"
+          },
+          "fsa_independent": {
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/1538236"
+          }
+        },
+        "source_error": null,
+        "status": "resolved",
+        "unverified": false,
+        "venue_id": "v-69d2c947-bc3e-58da-9287-cd3fcb60250c"
+      },
+      "source_sha256": "fd8b8142a980df2e5ec724b7812be7afe9445b67cd413a280bf2b1bc85c753f4",
+      "survivor": "v-048cf24b-712c-540b-adf4-69019d361865"
     }
   },
   "schema_version": 1,
@@ -117103,217 +117446,6 @@
             "https://camra.org.uk/pubs/143919"
           ],
           "venue_key": "cricketers arms|oakamoor|st10 3ab"
-        },
-        "source": "openstreetmap-gb-extract"
-      }
-    },
-    "v-69d2c947-bc3e-58da-9287-cd3fcb60250c": {
-      "aliases": [
-        "roebuck|newcastle-u-l: silverdale|st5 6jh"
-      ],
-      "current_key": "roebuck|newcastle-u-l: silverdale|st5 6jh",
-      "google_check": {
-        "binding": [
-          "Roebuck",
-          "Newcastle-U-L: Silverdale",
-          "ST5 6JH",
-          53.016884354545454,
-          -2.269186627272727
-        ],
-        "date": "2026-11-27",
-        "outcome": "named_listing"
-      },
-      "google_listing": {
-        "checked_at": "2026-11-27",
-        "maps_url": "https://www.google.com/maps?cid=9238822942389187512",
-        "place_name": "Newcastle-U-L: Silverdale",
-        "postcode": "ST5 6JH",
-        "pub_name": "Roebuck"
-      },
-      "independent_location_check": {
-        "actionable": false,
-        "checked_at": "2026-11-26",
-        "comparisons": [
-          {
-            "address": "86 Church Street, Silverdale, Newcastle Under Lyme",
-            "difference_metres": 95.4,
-            "lat": 53.016922,
-            "lng": -2.270611,
-            "name": "THE ROEBUCK",
-            "postcode": "ST5 6JH",
-            "queried_postcode": "ST5 6JH",
-            "status": "coordinate_disagreement",
-            "url": "https://ratings.food.gov.uk/business/1538236"
-          }
-        ],
-        "confidence": "existing_evidence_needs_corroboration",
-        "independent_of_pin": false,
-        "listing": {
-          "postcode": "ST5 6JH",
-          "pub_name": "Roebuck"
-        },
-        "manual_action_required": false,
-        "next_action": "No pin check requested.",
-        "owner_pin_confirmed": false,
-        "owner_reviewed": false,
-        "pin": {
-          "lat": 53.016884354545454,
-          "lng": -2.269186627272727
-        },
-        "priority": 2,
-        "reasons": [],
-        "reference": {
-          "address": "86 Church Street, Silverdale, Newcastle Under Lyme",
-          "difference_metres": 95.4,
-          "lat": 53.016922,
-          "lng": -2.270611,
-          "name": "THE ROEBUCK",
-          "postcode": "ST5 6JH",
-          "queried_postcode": "ST5 6JH",
-          "status": "coordinate_disagreement",
-          "url": "https://ratings.food.gov.uk/business/1538236"
-        },
-        "review_category": "informational",
-        "status": "coordinate_disagreement",
-        "warnings": [
-          "FSA coordinate is 95.4m from the accepted pin; informational only because the FSA geocode may be approximate"
-        ]
-      },
-      "listing": {
-        "area": "Staffordshire",
-        "country": "England",
-        "dispense": "H",
-        "last": "2026 Q1",
-        "notes": "",
-        "pg": "Perm",
-        "place_name": "Newcastle-U-L: Silverdale",
-        "postcode": "ST5 6JH",
-        "pub_name": "Roebuck"
-      },
-      "verification_attempt": {
-        "checked_at": "2026-11-16",
-        "evidence": {
-          "checked_at": "2026-11-16",
-          "difference_metres": 13.1,
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "86 Church Street",
-          "reference_coordinate": {
-            "lat": 53.016997,
-            "lng": -2.269129
-          },
-          "reference_name": "Roebuck, Silverdale - Pub with Beer Garden",
-          "reference_postcode": "ST5 6JH",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/123054"
-        },
-        "sources": {
-          "camra": {
-            "status": "confirmed",
-            "url": "https://camra.org.uk/pubs/123054"
-          }
-        },
-        "status": "confirmed"
-      },
-      "verified_pin": {
-        "evidence": [
-          {
-            "checked_at": "2026-10-17",
-            "difference_metres": 13.1,
-            "disposition": "superseded_by_source_refresh",
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "86 Church Street",
-            "reference_coordinate": {
-              "lat": 53.016997,
-              "lng": -2.269129
-            },
-            "reference_name": "Roebuck, Silverdale - Pub with Beer Garden",
-            "reference_postcode": "ST5 6JH",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/123054"
-          },
-          {
-            "checked_at": "2026-11-03",
-            "difference_metres": 13.1,
-            "disposition": "superseded_by_source_refresh",
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "86 Church Street",
-            "reference_coordinate": {
-              "lat": 53.016997,
-              "lng": -2.269129
-            },
-            "reference_name": "Roebuck, Silverdale - Pub with Beer Garden",
-            "reference_postcode": "ST5 6JH",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/123054"
-          },
-          {
-            "checked_at": "2026-11-10",
-            "difference_metres": 13.1,
-            "disposition": "superseded_by_source_refresh",
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "86 Church Street",
-            "reference_coordinate": {
-              "lat": 53.016997,
-              "lng": -2.269129
-            },
-            "reference_name": "Roebuck, Silverdale - Pub with Beer Garden",
-            "reference_postcode": "ST5 6JH",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/123054"
-          },
-          {
-            "checked_at": "2026-11-16",
-            "difference_metres": 13.1,
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "86 Church Street",
-            "reference_coordinate": {
-              "lat": 53.016997,
-              "lng": -2.269129
-            },
-            "reference_name": "Roebuck, Silverdale - Pub with Beer Garden",
-            "reference_postcode": "ST5 6JH",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/123054"
-          }
-        ],
-        "lat": 53.016884354545454,
-        "lng": -2.269186627272727,
-        "premises_review": {
-          "basis": "The public road view and aerial comparison identify the venue at the recorded building.",
-          "building_url": "https://www.openstreetmap.org/way/143068288",
-          "checked_at": "2026-11-27",
-          "external_premises_checks": {
-            "numbered_address": [
-              "https://camra.org.uk/pubs/123054",
-              "https://ratings.food.gov.uk/business/1538236"
-            ]
-          },
-          "geometry_feature": "way/143068288",
-          "identity_sources": [
-            "https://www.google.com/maps/@?api=1&map_action=pano&pano=0kM2z5z-tLw2WVNjlBM2qg&heading=181&pitch=0&fov=75",
-            "https://camra.org.uk/pubs/123054"
-          ],
-          "os_openmap_buildings": [
-            "SJ_BUILDING.SHP#967534"
-          ],
-          "overture_feature_id": "ff1560fb-af2e-41a5-bb12-0c4dd8d216e1",
-          "point": {
-            "lat": 53.016884354545454,
-            "lng": -2.269186627272727
-          },
-          "precision": "building",
-          "secondary_place_ids": [
-            "ff1560fb-af2e-41a5-bb12-0c4dd8d216e1"
-          ],
-          "sources": [
-            "https://www.openstreetmap.org/way/143068288",
-            "https://camra.org.uk/pubs/123054",
-            "https://ratings.food.gov.uk/business/1538236",
-            "https://docs.overturemaps.org/blog/2026/11/18/release-notes/",
-            "https://osdatahub.os.uk/downloads/open/OpenMapLocal",
-            "https://www.google.com/maps/@?api=1&map_action=pano&pano=0kM2z5z-tLw2WVNjlBM2qg&heading=181&pitch=0&fov=75"
-          ],
-          "venue_key": "roebuck|newcastle-u-l: silverdale|st5 6jh"
         },
         "source": "openstreetmap-gb-extract"
       }

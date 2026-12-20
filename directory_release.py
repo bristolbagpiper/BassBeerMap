@@ -44,16 +44,22 @@ def references(value, identifiers):
 
 
 def checked_redirects(registry):
+    """Keep retired evidence outside the active venue and identity indexes."""
     redirects = registry.get(REDIRECTS, {})
     endpoints, issues = set(), set()
     if not isinstance(redirects, dict):
         raise ValueError('Invalid reviewed venue redirects')
+    if not redirects:
+        return redirects
+    venues = registry['venues']
+    claimed_keys = {key for entry in venues.values() for key in (entry['current_key'], *entry['aliases'])}
     for retired, record in redirects.items():
         survivor = record['survivor']
         pair = {retired, survivor}
         proof = record['authority']
         archived = record['locations']
-        if (len(pair) != 2 or pair & endpoints or not all(re.fullmatch(ID, item) for item in pair)
+        if (len(pair) != 2 or pair & endpoints or retired in venues or survivor not in venues
+                or not all(re.fullmatch(ID, item) for item in pair)
                 or proof['issue'] in issues
                 or set(record['observations']) != pair or set(archived) != pair
                 or not re.fullmatch(SHA, record['base'])
@@ -65,8 +71,13 @@ def checked_redirects(registry):
             raise ValueError('Invalid, overlapping or chained venue redirect')
         endpoints.update(pair)
         issues.add(proof['issue'])
+        retired_entry = record['retired_entry']
+        retired_key = retired_entry['current_key']
+        if retired_key in claimed_keys:
+            raise ValueError('A retired venue key has been claimed again')
+        claimed_keys.add(retired_key)
         for identifier, row in record['observations'].items():
-            entry = registry['venues'][identifier]
+            entry = retired_entry if identifier == retired else venues[identifier]
             key = venue_key(row)
             if (set(row) != set(FIELDS) or row != listing_fields(row)
                     or entry['current_key'] != key or entry['aliases'] != [key]
@@ -76,10 +87,13 @@ def checked_redirects(registry):
         first, second = archived[retired], archived[survivor]
         link = first['google_listing']['maps_url']
         street = first['directions_address']['street']
-        retired_pin = registry['venues'][retired]['verified_pin']
+        retired_pin = retired_entry['verified_pin']
+        retired_listing = retired_entry['google_listing']
         if (left['place_name'] == right['place_name'] or venue_key(left) == venue_key(right)
                 or any(left[field] != right[field] for field in FIELDS if field not in ('place_name', 'last'))
                 or not re.fullmatch(r'https://www\.google\.com/maps\?cid=[1-9][0-9]{0,19}', link)
+                or retired_listing.get('maps_url') != link
+                or any(retired_listing.get(field) != left[field] for field in ('pub_name', 'place_name', 'postcode'))
                 or not street.strip()
                 or any(location['precision'] != 'venue' or location['premises_precision'] != 'building'
                        or location['google_listing'] != {'maps_url': link}
@@ -87,7 +101,7 @@ def checked_redirects(registry):
                        or location['directions_address']['postcode'] != left['postcode']
                        or any(location[field] != retired_pin[field] for field in ('lat', 'lng'))
                        for location in (first, second))
-                or fingerprint(registry['venues'][retired]) != record['retired_record_sha256']):
+                or fingerprint(retired_entry) != record['retired_record_sha256']):
             raise ValueError('Reviewed venue redirect lost its original identity or evidence')
     return redirects
 
@@ -99,19 +113,22 @@ def check_transition(old, new, previous_rows):
     additions = after.keys() - before.keys()
     if not additions:
         return after
-    rows = {row.get('venue_id'): listing_fields(row) for row in previous_rows}
     for retired in additions:
         record = after[retired]
-        if any(rows.get(identifier) != row or old['venues'].get(identifier) != new['venues'][identifier]
-               for identifier, row in record['observations'].items()):
+        survivor = record['survivor']
+        previous_pair = [row for row in previous_rows if row.get('venue_id') in (retired, survivor)]
+        if (len(previous_pair) != 2
+                or {row['venue_id']: listing_fields(row) for row in previous_pair} != record['observations']
+                or old['venues'].get(retired) != record['retired_entry']
+                or old['venues'].get(survivor) != new['venues'][survivor]):
             raise ValueError('New redirect differs from the previously published pair')
     return after
 
 
-def project_groups(groups, registry, decisions):
+def project_groups(groups, redirects, decisions):
     from pdf_identity import identity_comparison
 
-    for retired, record in checked_redirects(registry).items():
+    for retired, record in redirects.items():
         survivor = record['survivor']
         old, keep = (record['observations'][item] for item in (retired, survivor))
         old_key, keep_key = venue_key(old), venue_key(keep)
@@ -191,8 +208,9 @@ def validate_pdf_listings(pdf, rows, metadata=None, *, registry=None, previous=N
                 source_sha256 = hashlib.sha256(Path(pdf).read_bytes()).hexdigest()
                 if any(redirects[key]['source_sha256'] != source_sha256 for key in additions):
                     return ['New reviewed venue redirect does not match the exact source PDF']
-            if redirects:
-                baseline_registry = dict(baseline_registry, **{REDIRECTS: redirects})
+                venues = {identifier: entry for identifier, entry in baseline_registry['venues'].items()
+                          if identifier not in additions}
+                baseline_registry = {**baseline_registry, 'venues': venues, REDIRECTS: redirects}
         pdf_sha256 = (hashlib.sha256(Path(pdf).read_bytes()).hexdigest()
                       if decisions and decisions.get('pdf_postcode_corrections') else None)
         projected, rebuilt, report = reconcile(observations, baseline_registry, decisions, baseline_rows,
@@ -277,6 +295,8 @@ def bootstrap_registry(root):
     existing = read_json(root / 'venue-registry.json', None)
     if existing is not None:
         return existing
+    if read_json(root / 'directory-release.json', {}).get('release_id'):
+        raise ValueError('Published directory is missing its venue registry; restore it before importing')
     registry = {'schema_version': 1, 'venues': {}}
     ledger = read_json(root / 'coordinate-verification.json', {'records': {}})['records']
     for key, record in ledger.items():
@@ -371,7 +391,8 @@ def reconcile(rows, registry, decisions, previous_rows=(), *, pdf_sha256=None):
         row = listing_fields(original)
         groups.setdefault(venue_key(row), []).append(row)
     try:
-        groups = project_groups(groups, registry, decisions)
+        redirects = checked_redirects(registry)
+        groups = project_groups(groups, redirects, decisions)
     except (ValueError, TypeError, KeyError) as error:
         return [], registry, {'errors': [f'Reviewed venue redirects: {error}']}
     duplicates = {key: {'observations': sorted_observations(group), 'disposition': 'unreconciled'}
@@ -384,7 +405,11 @@ def reconcile(rows, registry, decisions, previous_rows=(), *, pdf_sha256=None):
             if alias in aliases and aliases[alias] != identifier:
                 errors.append(f'{alias}: registry alias belongs to multiple venues')
             aliases[alias] = identifier
-    previous = {row.get('venue_id') or aliases.get(venue_key(row)): row for row in previous_rows}
+    # The staging baseline can still contain the original published CSV rows.
+    retired_keys = {record['retired_entry']['current_key'] for record in redirects.values()}
+    previous = {identifier: row for row in previous_rows
+                if (identifier := row.get('venue_id') or aliases.get(venue_key(row))) not in redirects
+                and venue_key(row) not in retired_keys}
     bound, reviewed, manual_holds = {}, {}, {}
     for key, group in groups.items():
         identifier = aliases.get(key)
@@ -444,7 +469,8 @@ def reconcile(rows, registry, decisions, previous_rows=(), *, pdf_sha256=None):
             errors.append(f'{key}: reviewed postcode correction does not match the exact source and venue')
             continue
         target = venue_key(dict(group[0], postcode=postcode))
-        if target in groups or target in correction_targets or aliases.get(target) not in (None, identifier):
+        if (target in groups or target in correction_targets or target in retired_keys
+                or aliases.get(target) not in (None, identifier)):
             errors.append(f'{key}: reviewed postcode correction conflicts with {target}')
             continue
         corrections[key] = correction
@@ -475,6 +501,9 @@ def reconcile(rows, registry, decisions, previous_rows=(), *, pdf_sha256=None):
         row = group[0]
         identifier = bound.get(key) or permanent_id(key)
         decision = reviewed.get(key)
+        if identifier in redirects:
+            errors.append(f'{key}: derived venue ID is reserved by a reviewed redirect')
+            continue
         if key not in bound and identifier in venues:
             errors.append(f'{key}: derived venue ID already exists without an identity binding')
             continue

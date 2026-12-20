@@ -221,6 +221,7 @@ def new_record(root, bundle, registry, base, survivor, retired, authority):
     return dict(survivor=survivor, observations=rows, locations=locations, base=base, authority=authority,
                 source_sha256=hashlib.sha256((root / PDF).read_bytes()).hexdigest(),
                 retired_review=registry['location_review']['records'].get(retired),
+                retired_entry=venues[retired],
                 retired_record_sha256=fingerprint(venues[retired]))
 
 
@@ -245,7 +246,11 @@ def stage(root, work, retired, record):
     baseline, target = work / 'input', work / 'release'
     copy_inputs(root, baseline)
     registry = read_json(baseline / 'venue-registry.json')
-    registry.setdefault(REDIRECTS, {})[retired] = record
+    redirects = registry.setdefault(REDIRECTS, {})
+    require(retired not in redirects and registry['venues'].get(retired) == record['retired_entry'],
+            'The original retired venue record is missing or changed')
+    redirects[retired] = record
+    del registry['venues'][retired]
     checked_redirects(registry)
     write_json(baseline / 'venue-registry.json', registry)
     raw = parse_pdf_rows(PdfReader(str(root / PDF)))
@@ -454,9 +459,12 @@ class Production:
                 'The original publication is outside the expected main history')
         commit = commits[0]
         paths = set(git('diff', '--name-only', record['base'], commit).splitlines())
+        published_registry = json.loads(_git_bytes(commit, 'venue-registry.json'))
+        parent_registry = json.loads(_git_bytes(record['base'], 'venue-registry.json'))
         require(paths <= set(OUTPUTS) and {'pubs.csv', 'directory-release.json', 'venue-registry.json'} <= paths
-                and json.loads(_git_bytes(commit, 'venue-registry.json')).get(REDIRECTS, {}).get(retired) == record
-                and retired not in json.loads(_git_bytes(record['base'], 'venue-registry.json')).get(REDIRECTS, {}),
+                and checked_redirects(published_registry).get(retired) == record
+                and retired not in checked_redirects(parent_registry)
+                and parent_registry['venues'].get(retired) == record['retired_entry'],
                 'The original checked publication could not be identified')
         return commit
 

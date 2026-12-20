@@ -10,13 +10,17 @@ from unittest.mock import patch
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
+from bass_maps_panel import observe_primary
 from bass_pin_review import pair_binding
-from directory_release import (REDIRECTS, listing_fields, read_json, read_rows, reconcile, venue_key,
-                               write_json, write_release, permanent_id, validate_pdf_listings)
+from directory_release import (REDIRECTS, bootstrap_registry, check_transition, fingerprint, listing_fields,
+                               read_json, read_rows, reconcile, venue_key, write_json, write_release,
+                               permanent_id, validate_pdf_listings)
 from request_pages_release import PagesReleaseError, VISITOR_CHECKS
 from tests.rehearse_venue_survivor import (BASE, OWNER_USER, PUBLISHED, ROOT, SIMULATED_ACTIONS_APP, Inventory, Offline,
                                           import_again, rehearse, request)
+from tests.test_bass_maps_panel import BrowserFixture, FEATURE, POINT, panel
 from venue_owner_intent import REPOSITORY, receipt_key
+from venue_owner_maps import MapsHold, cid_url, listing_cid
 from venue_owner_survivor import (LIVE_URL, RENDERED_VENUE, Production, SurvivorGitHub, check_run, execute,
                                   verify_public)
 from venue_review_cases import BOT
@@ -131,7 +135,11 @@ class SurvivorPublicationTests(unittest.TestCase):
         runtime = rehearse(self.source, self.output, self.api, REPLY, self.survivor, self.retired)
         registry = read_json(runtime.root / 'venue-registry.json')
         old = read_json(self.source / 'venue-registry.json')
-        self.assertEqual(old['venues'], registry['venues'])
+        archive = registry[REDIRECTS][self.retired]
+        self.assertEqual({identifier: entry for identifier, entry in old['venues'].items()
+                          if identifier != self.retired}, registry['venues'])
+        self.assertEqual(archive['retired_entry'], old['venues'][self.retired])
+        self.assertEqual(archive['retired_record_sha256'], fingerprint(old['venues'][self.retired]))
         self.assertEqual((runtime.root / PDF).read_bytes(), (self.source / PDF).read_bytes())
         bundle = read_json(runtime.root / 'directory-release.json')
         original = read_json(self.source / 'directory-release.json')
@@ -152,8 +160,9 @@ class SurvivorPublicationTests(unittest.TestCase):
                 self.assertNotIn(self.retired, public['locations'])
                 self.assertEqual(self.survivor in public['locations'], present)
                 self.assertEqual(public.get('venue_id_aliases', {}).get(self.retired), self.survivor if present else None)
-                self.assertEqual(read_json(result / 'venue-registry.json')['venues'][self.retired],
-                                 registry['venues'][self.retired])
+                reimported = read_json(result / 'venue-registry.json')
+                self.assertNotIn(self.retired, reimported['venues'])
+                self.assertEqual(reimported[REDIRECTS][self.retired], archive)
 
         changed = [dict(self.rows[0], place_name='Changed Lark'), *self.rows[1:]]
         altered = self.output / 'changed.pdf'
@@ -161,12 +170,81 @@ class SurvivorPublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'competing source observation'):
             import_again(runtime.root, self.output / 'changed', altered)
         tampered = copy.deepcopy(registry)
-        tampered['venues'][self.retired]['listing']['last'] = '2026 Q3'
+        tampered[REDIRECTS][self.retired]['retired_entry']['listing']['last'] = '2026 Q3'
         errors = validate_pdf_listings(runtime.root / PDF, bundle['rows'], registry=tampered)
         self.assertIn('redirect was rebound', errors[0])
         cyclic = copy.deepcopy(registry)
         cyclic[REDIRECTS][self.survivor] = dict(registry[REDIRECTS][self.retired], survivor=self.retired)
         self.assertTrue(reconcile(self.rows, cyclic, {})[2]['errors'])
+
+        resurrected = copy.deepcopy(registry)
+        resurrected['venues'][self.retired] = archive['retired_entry']
+        self.assertTrue(reconcile(self.rows, resurrected, {})[2]['errors'])
+        rebound = copy.deepcopy(registry)
+        rebound['venues'][self.rows[1]['venue_id']]['aliases'].extend(archive['retired_entry']['aliases'])
+        self.assertIn('retired venue key has been claimed again', reconcile(self.rows, rebound, {})[2]['errors'][0])
+
+        dropped = dict(registry, **{REDIRECTS: {}})
+        with self.assertRaisesRegex(ValueError, 'redirect was removed or changed'):
+            check_transition(registry, dropped, bundle['rows'])
+        rewritten = copy.deepcopy(registry)
+        amended = rewritten[REDIRECTS][self.retired]
+        amended['retired_entry']['verified_pin']['source'] = 'different-source'
+        amended['retired_record_sha256'] = fingerprint(amended['retired_entry'])
+        with self.assertRaisesRegex(ValueError, 'redirect was removed or changed'):
+            check_transition(registry, rewritten, bundle['rows'])
+        with self.assertRaisesRegex(ValueError, 'differs from the previously published pair'):
+            check_transition(old, rewritten, original['rows'])
+
+        different = dict(self.rows[1], pub_name='Unrelated Old Bell', place_name='Quill Town', postcode='BS3 1AA')
+        with patch('directory_release.permanent_id', return_value=self.retired):
+            _, _, report = reconcile([different], registry, {}, bundle['rows'])
+        self.assertIn('derived venue ID is reserved by a reviewed redirect', report['errors'][0])
+
+        missing = self.output / 'missing-archive'
+        missing.mkdir()
+        inactive = read_json(self.output / 'neither' / 'release' / 'directory-release.json')
+        write_json(missing / 'directory-release.json', inactive)
+        with self.assertRaisesRegex(ValueError, 'missing its venue registry'):
+            bootstrap_registry(missing)
+        self.assertEqual(bootstrap_registry(self.output / 'legacy'), {'schema_version': 1, 'venues': {}})
+
+    def test_maps_observation_passes_after_reimport_and_third_party_still_collides(self):
+        conflict = 'google-primary-ambiguous-identity-already-bound-to-another-venue'
+
+        def observe(root, third_party=False):
+            bundle = read_json(root / 'directory-release.json')
+            registry = read_json(root / 'venue-registry.json')
+            row, = (item for item in bundle['rows'] if item['venue_id'] == self.survivor)
+            location = bundle['locations'][self.survivor]
+            entry = registry['venues'][self.survivor]
+            cid = listing_cid(entry['google_listing']['maps_url'])
+            if third_party:
+                other = registry['venues'][self.rows[1]['venue_id']]
+                other['google_listing'] = dict(maps_url=cid_url(cid), **{
+                    field: other['listing'][field] for field in ('pub_name', 'place_name', 'postcode')})
+            address = location['directions_address']
+            page = panel(title=row['pub_name'], address=f'{address["street"]}, {row["place_name"]} {row["postcode"]}',
+                         feature=(FEATURE[0], int(cid)))
+            page['url'] = page['url'].replace(f'!3d{POINT["lat"]}!4d{POINT["lng"]}',
+                                              f'!3d{location["lat"]}!4d{location["lng"]}')
+            browser = BrowserFixture(page, page)
+            try:
+                return observe_primary(row, location, entry, registry, cid, browser=browser.browser)
+            finally:
+                self.assertEqual(browser.requests, [cid_url(cid), cid_url(cid)])
+
+        with self.assertRaisesRegex(MapsHold, conflict):
+            observe(self.source)
+        runtime = rehearse(self.source, self.output, self.api, REPLY, self.survivor, self.retired)
+        reimported = self.output / 'reimport' / 'release'
+        published = read_json(runtime.root / 'directory-release.json')['locations'][self.survivor]
+        observed = observe(runtime.root)
+        self.assertEqual(observed.link, published['google_listing']['maps_url'])
+        self.assertEqual(observed.point, {field: published[field] for field in ('lat', 'lng')})
+        self.assertEqual(observed, observe(reimported))
+        with self.assertRaisesRegex(MapsHold, conflict):
+            observe(reimported, third_party=True)
 
     def test_explicit_dispatch_owner_and_exact_issue_chain_are_required(self):
         for variant in ('consent', 'attempt', 'owner', 'edited', 'proposal', 'later', 'stale-head', 'foreign-case'):

@@ -49,8 +49,16 @@ def original_reply(workflow, found):
 
 
 def comment_proof(comment):
-    return {key: comment.get(key) for key in ('id', 'node_id', 'body', 'user', 'created_at', 'updated_at',
-                                             'html_url', 'issue_url', 'performed_via_github_app')}
+    proof = {key: comment.get(key) for key in ('id', 'node_id', 'body', 'user', 'created_at', 'updated_at',
+                                              'html_url', 'issue_url', 'performed_via_github_app')}
+    user, app = proof['user'], proof['performed_via_github_app']
+    if (isinstance(user, dict) and type(user.get('id')) is int and bot(user)
+            and isinstance(app, dict) and type(app.get('id')) is int and app['id'] == 15368
+            and app.get('slug') == 'github-actions' and isinstance(app.get('node_id'), str) and app['node_id'].strip()
+            and isinstance(app.get('client_id'), str)):
+        # GitHub lists this Actions app field but omits it on the single-comment endpoint.
+        proof['performed_via_github_app'] = {key: value for key, value in app.items() if key != 'client_id'}
+    return proof
 
 
 def exact_bot(workflow, issue, comment):

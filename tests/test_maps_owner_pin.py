@@ -15,7 +15,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
@@ -24,7 +24,7 @@ import bass_maps_owner as owner
 from bass_maps_assessment import panel_details
 from bass_maps_followthrough import initial_state, journal_comment, read_journal
 from bass_maps_interpretation import capture, consume, jobs, named_thread, pending
-from bass_maps_owner_pin import coordinates
+from bass_maps_owner_pin import comment_proof, coordinates, exact_bot, original_reply, public_receipt, published_text
 from bass_pin_review import DIRECTORY_ADDRESS_HOLD, PinCases
 from convert_pdf_to_csv import parse_pdf_rows
 from directory_release import distance_metres, read_json, reconcile, venue_key, write_json, write_release
@@ -303,6 +303,55 @@ def renderer(bundle, layouts, *, fail=False):
         yield Driver()
 
     return browser
+
+
+class CommentProofTests(unittest.TestCase):
+    def test_actions_receipts_allow_only_the_optional_list_client_id(self):
+        issue = issue_with('Fictional pin review')
+        owner_comment = comment_with(101, REPLY)
+        owner_comment.update(user={'id': OWNER_ID, 'login': REPOSITORY.split('/')[0], 'type': 'User'},
+                             performed_via_github_app=None)
+        key = receipt_key(issue, owner_comment)
+        app = dict(id=15368, slug='github-actions', node_id='fictional_app_node', name='GitHub Actions',
+                   owner={'login': 'github', 'id': 9919}, permissions={'issues': 'write'})
+        public = published_text(owner_comment, CANDIDATE) + f'\n\n<!-- bass-owner-decision:v1:public:{key}:{CANDIDATE} -->'
+        listed = dict(comment_with(102, public), performed_via_github_app=dict(app, client_id='fictional-client-id'))
+        direct = dict(deepcopy(listed), performed_via_github_app=deepcopy(app))
+        api = Mock()
+        api.request.return_value = direct
+        api.unedited.return_value = True
+        work = SimpleNamespace(api=api)
+        self.assertEqual(comment_proof(listed), comment_proof(direct))
+        self.assertEqual(listed['performed_via_github_app']['client_id'], 'fictional-client-id')
+        self.assertTrue(public_receipt(work, issue, [listed], owner_comment, key))
+        api.request.assert_called_once_with('GET', '/comments/102')
+        api.unedited.assert_called_once_with(listed)
+        api.unedited.return_value = False
+        self.assertFalse(exact_bot(work, issue, listed))
+        api.unedited.return_value = True
+
+        for changes in (
+            {'body': public + ' changed'}, {'updated_at': '2030-01-01T01:00:00Z'},
+            {'user': dict(direct['user'], id=42)}, {'performed_via_github_app': None},
+            *({'performed_via_github_app': dict(app, **fields)} for fields in (
+                {'id': 42}, {'id': '15368'}, {'slug': 'github-actions-copy'}, {'node_id': 'different_node'},
+                {'owner': {'login': 'different', 'id': 42}}, {'permissions': {'issues': 'read'}},
+            )),
+        ):
+            with self.subTest(changes=changes):
+                api.request.return_value = dict(direct, **changes)
+                self.assertFalse(public_receipt(work, issue, [listed], owner_comment, key))
+        for fields in ({'id': 0}, {'id': True}, {'id': 15368.0}, {'slug': 'other-app'}, {'node_id': ''}):
+            with self.subTest(app=fields):
+                other_app = dict(app, **fields)
+                self.assertNotEqual(comment_proof(dict(listed, performed_via_github_app=dict(
+                    other_app, client_id='fictional-client-id'))),
+                    comment_proof(dict(direct, performed_via_github_app=other_app)))
+        found = issue, {}, [owner_comment]
+        api.request.return_value = deepcopy(owner_comment)
+        self.assertEqual(original_reply(work, found), owner_comment)
+        api.request.return_value = dict(owner_comment, performed_via_github_app=app)
+        self.assertIsNone(original_reply(work, found))
 
 
 class OwnerPinTests(unittest.TestCase):

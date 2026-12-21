@@ -2,7 +2,7 @@
   "counts": {
     "verified_venue": 1119
   },
-  "generated_at": "2026-12-20",
+  "generated_at": "2026-12-21",
   "policy": {
     "max_evidence_age_days": 400,
     "venue_pin": "Building, site and reference positions have separate precision labels. Missing positions use the listed postcode."
@@ -22666,71 +22666,29 @@
       "venue_id": "v-dc8686e7-6bc9-527e-9a90-7f72211c77ba"
     },
     "curfew inn|bath|ba1 5dg": {
-      "coordinate_source": "food-standards-agency-fhrs",
+      "coordinate_source": "owner-reviewed-google-maps",
       "display_precision": "venue",
       "evidence": [
         {
-          "checked_at": "2026-10-19",
-          "difference_metres": 15.4,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "11 Cleveland Place West",
+          "checked_at": "2026-12-21",
+          "match": "owner_approved_current_named_panel_and_exact_google_marker",
+          "provider_premises_id": "4719551450553931259",
+          "reference_address": "11 Cleveland Pl, West, Bath BA1 5DG, United Kingdom",
           "reference_coordinate": {
-            "lat": 51.389971,
-            "lng": -2.357156
+            "lat": 51.3899428,
+            "lng": -2.357051
           },
-          "reference_name": "Curfew, Bath - Rugby-Oriented Pub",
+          "reference_name": "The Curfew - Bath",
           "reference_postcode": "BA1 5DG",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/116799"
-        },
-        {
-          "checked_at": "2026-11-03",
-          "difference_metres": 15.4,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "11 Cleveland Place West",
-          "reference_coordinate": {
-            "lat": 51.389971,
-            "lng": -2.357156
-          },
-          "reference_name": "Curfew, Bath - Rugby-Oriented Pub",
-          "reference_postcode": "BA1 5DG",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/116799"
-        },
-        {
-          "checked_at": "2026-11-10",
-          "difference_metres": 15.4,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "11 Cleveland Place West",
-          "reference_coordinate": {
-            "lat": 51.389971,
-            "lng": -2.357156
-          },
-          "reference_name": "Curfew, Bath - Rugby-Oriented Pub",
-          "reference_postcode": "BA1 5DG",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/116799"
-        },
-        {
-          "checked_at": "2026-11-17",
-          "difference_metres": 15.4,
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "11 Cleveland Place West",
-          "reference_coordinate": {
-            "lat": 51.389971,
-            "lng": -2.357156
-          },
-          "reference_name": "Curfew, Bath - Rugby-Oriented Pub",
-          "reference_postcode": "BA1 5DG",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/116799"
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/120#issuecomment-7918419739",
+          "reviewed_by": "bristolbagpiper",
+          "source": "google-maps-named-place",
+          "source_url": "https://www.google.com/maps?cid=4719551450553931259",
+          "url": "https://www.google.com/maps?cid=4719551450553931259"
         }
       ],
-      "lat": 51.389849,
-      "lng": -2.357052,
+      "lat": 51.3899428,
+      "lng": -2.357051,
       "place_name": "Bath",
       "postcode": "BA1 5DG",
       "premises_precision": "reference",

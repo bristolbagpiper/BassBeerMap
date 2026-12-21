@@ -1,6 +1,6 @@
 {
   "counts": {
-    "verified_venue": 1119
+    "verified_venue": 1118
   },
   "generated_at": "2026-12-21",
   "policy": {
@@ -8,7 +8,7 @@
     "venue_pin": "Building, site and reference positions have separate precision labels. Missing positions use the listed postcode."
   },
   "premises_counts": {
-    "building": 810,
+    "building": 809,
     "reference": 163,
     "site": 146
   },
@@ -59950,79 +59950,6 @@
       "pub_name": "Rose and Crown",
       "status": "verified_venue",
       "venue_id": "v-3173d6b2-8179-5952-84b7-c07d8193444a"
-    },
-    "rose and crown|grimsby: scartho|dn33 2hr": {
-      "coordinate_source": "openstreetmap-gb-extract",
-      "display_precision": "venue",
-      "evidence": [
-        {
-          "checked_at": "2026-10-11",
-          "difference_metres": 5.4,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "Louth Road",
-          "reference_coordinate": {
-            "lat": 53.536362,
-            "lng": -0.089709
-          },
-          "reference_name": "Rose & Crown, Scartho",
-          "reference_postcode": "DN33 2HR",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/173163"
-        },
-        {
-          "checked_at": "2026-11-03",
-          "difference_metres": 5.4,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "Louth Road",
-          "reference_coordinate": {
-            "lat": 53.536362,
-            "lng": -0.089709
-          },
-          "reference_name": "Rose & Crown, Scartho - Food Pub with Quiz",
-          "reference_postcode": "DN33 2HR",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/173163"
-        },
-        {
-          "checked_at": "2026-11-06",
-          "difference_metres": 5.4,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "Louth Road",
-          "reference_coordinate": {
-            "lat": 53.536362,
-            "lng": -0.089709
-          },
-          "reference_name": "Rose & Crown, Scartho - Food Pub with Quiz",
-          "reference_postcode": "DN33 2HR",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/173163"
-        },
-        {
-          "checked_at": "2026-11-13",
-          "difference_metres": 5.4,
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "Louth Road",
-          "reference_coordinate": {
-            "lat": 53.536362,
-            "lng": -0.089709
-          },
-          "reference_name": "Rose & Crown, Scartho - Food Pub with Quiz",
-          "reference_postcode": "DN33 2HR",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/173163"
-        }
-      ],
-      "lat": 53.5364103,
-      "lng": -0.08970504761904763,
-      "place_name": "Grimsby: Scartho",
-      "postcode": "DN33 2HR",
-      "premises_precision": "building",
-      "pub_name": "Rose and Crown",
-      "status": "verified_venue",
-      "venue_id": "v-22be00dc-148b-58ee-bdd5-b4bcfcc5ccca"
     },
     "rose and crown|scartho|dn33 2hr": {
       "coordinate_source": "openstreetmap-gb-extract",

@@ -19,7 +19,8 @@ from bass_maps_owner import context, publisher_batch, review, update
 from bass_pin_review import PinCases, compare, duplicate_leads
 from bass_pin_review_run import (IMPORT, MAIN, REVIEW, DailyPinGitHub, checkpoint, empty_progress, load_progress,
                                  main, request, run, select, summarize)
-from directory_release import distance_metres, read_json, read_rows, validate_release, write_release
+from directory_release import (build_bundle, build_ledger, distance_metres, fingerprint, permanent_id,
+                               read_json, read_rows, validate_release, venue_key, write_release)
 from tests.test_bass_maps_cases import BOT, OWNER, ROOT, build_projection, public_at, run as legacy_intake
 from tests.test_bass_maps_owner import OwnerApi
 from venue_inbox import InboxGitHub, make_plan, rehearse
@@ -35,6 +36,7 @@ NEWHALL = 'v-b16a1c6c-a684-5d5d-b81e-87a2a0464f7a'
 NEWHALL_BEFORE = {'lat': 52.7844, 'lng': -1.57129}
 PANEL = NamedPlace('11382366438743407460', 'Newhall Social Club',
                    '97 High St, Newhall, Swadlincote DE11 0HT', 52.7839139, -1.5707151)
+PAIR_PANEL = NamedPlace('7000000123456', 'Paper Wren Inn', '17 Aster Lane, West Lark BS9 9ZZ', 51.49, -2.60)
 DAY = date(2026, 12, 14)
 
 
@@ -257,8 +259,6 @@ class PinReviewTests(unittest.TestCase):
         write_before_release(cls.before_root)
         cls.public = public_at(cls.before_root)
         cls.ids = {row['venue_id']: row for row in cls.public[1]['rows']}
-        cls.roebucks = tuple(sorted(v for v, row in cls.ids.items()
-                                   if row['postcode'] == 'ST11 9BX' and row['pub_name'] in ('Roebuck', 'Roebuck Inn')))
         cls.legacy_payload = cls.legacy_packet(NEWHALL)
 
     @classmethod
@@ -278,7 +278,50 @@ class PinReviewTests(unittest.TestCase):
         self.work.visitor = lambda *args: self.readbacks.append(args)
         self.work.effect_on_main = lambda *_: False
         self.panel = PANEL
+        self.pair = ()
         self.evidence = Evidence(primary=self.observe, opener=self.forbidden)
+
+    def use_duplicate_fixture(self, *, include_newhall=False, survivor_only=False):
+        street, postcode = '17 Aster Lane', 'BS9 9ZZ'
+        rows, venues = [], {}
+        postcodes = {postcode: PAIR_PANEL.point}
+        for name, locality in ((PAIR_PANEL.title.removesuffix(' Inn'), 'Lark District: West Lark'),
+                               (PAIR_PANEL.title, 'West Lark')):
+            listing = dict(country='England', area='Example County', pub_name=name, place_name=locality,
+                           postcode=postcode, pg='Perm', last='2026 Q4', dispense='H', notes='')
+            key = venue_key(listing)
+            identifier = permanent_id(key)
+            rows.append(dict(listing, venue_id=identifier))
+            pin = dict(PAIR_PANEL.point, source='camra-primary', evidence=[dict(
+                source='camra', url='https://camra.org.uk/pubs/99999997', checked_at=DAY.isoformat(),
+                reference_coordinate=PAIR_PANEL.point, reference_postcode=postcode, reference_address=street)])
+            entry = venues[identifier] = dict(listing=listing, current_key=key, aliases=[key], verified_pin=pin)
+            if name == PAIR_PANEL.title:
+                entry['google_listing'] = {**{field: listing[field] for field in ('pub_name', 'place_name', 'postcode')},
+                                           'maps_url': PAIR_PANEL.link}
+        self.survivor, retired = (row['venue_id'] for row in rows)
+        self.pair = tuple(sorted((self.survivor, retired)))
+        if survivor_only:
+            rows.pop()
+            venues[self.survivor]['google_listing'] = venues.pop(retired)['google_listing']
+        metadata = dict(self.bundle['metadata'], new_or_returning=[venue_key(row) for row in rows])
+        if include_newhall:
+            row = self.ids[NEWHALL]
+            rows.append(row)
+            venues[NEWHALL] = self.registry['venues'][NEWHALL]
+            postcodes[row['postcode']] = self.bundle['locations'][NEWHALL]['postcode_location']
+        registry = {'venues': venues}
+        bundle = build_bundle(rows, metadata, postcodes, build_ledger(rows, registry), registry=registry)
+        if survivor_only:
+            # Model the published redirect and carried link while keeping the saved link bound to its old label.
+            bundle['locations'][self.survivor]['google_listing'] = {'maps_url': PAIR_PANEL.link}
+            bundle['venue_id_aliases'] = {retired: self.survivor}
+            del bundle['release_id']
+            bundle['release_id'] = fingerprint(bundle)
+        self.public = (dict(self.public[0], release_id=bundle['release_id']), bundle, registry)
+        self.work.bundle = self.bundle = bundle
+        self.work.registry = self.registry = registry
+        self.ids = {row['venue_id']: row for row in rows}
 
     def forbidden(self, *_args, **_kwargs):
         self.fail('Unexpected provider or publication request')
@@ -288,14 +331,12 @@ class PinReviewTests(unittest.TestCase):
             if self.panel is None:
                 raise MapsHold('google-primary-technical-browser-unavailable')
             return self.panel
-        if row['venue_id'] in self.roebucks:
-            place = NamedPlace('5115837639858896659', 'Roebuck Inn',
-                               '21 Cheadle Rd, Forsbrook ST11 9BX', 52.970962, -2.053606)
-            if row['pub_name'] == 'Roebuck Inn':
-                return place
+        if row['venue_id'] in self.pair:
+            if location.get('google_listing', {}).get('maps_url') == PAIR_PANEL.link:
+                return PAIR_PANEL
             raise MapsHold('google-primary-ambiguous-identity-already-bound-to-another-venue',
-                           observation=dict(kind='business', name=place.title, address=place.address,
-                                            cid=place.cid, marker=place.point))
+                           observation=dict(kind='business', name=PAIR_PANEL.title, address=PAIR_PANEL.address,
+                                            cid=PAIR_PANEL.cid, marker=PAIR_PANEL.point))
         if row['pub_name'] in ('Mid Boldon Club (PMC)', 'Bridge House'):
             # The brief supplies approximate distances and ambiguous titles.
             # These diagnostic points exercise the policy without claiming a live marker.
@@ -546,30 +587,50 @@ class PinReviewTests(unittest.TestCase):
         self.assertEqual(len(self.api.issues), 1)
         self.assertEqual(len(self.sent), 2)
 
-    def test_unverified_results_stay_in_coverage_and_the_bound_pair_gets_one_question(self):
+    def test_unverified_results_stay_in_retrospective_coverage(self):
         selected, _ = select(self.bundle, empty_progress('f' * 64), 'retrospective', '', DAY)
         self.assertEqual(len(selected), 34)
-        results, pairs = self.perform(selected, mode='retrospective')
+        results, _ = self.perform(selected, mode='retrospective')
         self.assertEqual(set(results), set(selected))
-        duplicates = [item for item in pairs if tuple(item['venues']) == self.roebucks]
-        self.assertEqual(len(duplicates), 1)
-        self.assertIsNotNone(duplicates[0]['issue'])
-        title = self.api.issues[duplicates[0]['issue']]['title']
-        self.assertTrue(self.api.issues[duplicates[0]['issue']]['body'].startswith(
-            'These listings may describe the same venue. See the latest review below. Both listings remain published.\n\n'))
-        self.assertIn('Roebuck Inn', title)
-        self.assertIn('Forsbrook', title)
         for row in ('Bridge House', 'Mid Boldon Club (PMC)'):
             venue = next(i for i in selected if self.ids[i]['pub_name'] == row)
             self.assertEqual(results[venue]['status'], 'ambiguous')
             self.assertIsNone(results[venue]['issue'])
             self.assertGreater(results[venue]['metres'], 10)
-        self.assertEqual([v for v in self.roebucks if v in results and results[v]['issue']], [])
+
+    def test_bound_pair_gets_one_question(self):
+        self.use_duplicate_fixture()
+        selected, _ = select(self.bundle, empty_progress('f' * 64), 'retrospective', '', DAY)
+        self.assertEqual(tuple(selected), self.pair)
+        results, pairs = self.perform(selected, mode='retrospective')
+        duplicate, = pairs
+        self.assertEqual(tuple(duplicate['venues']), self.pair)
+        self.assertIsNotNone(duplicate['issue'])
+        issue = self.api.issues[duplicate['issue']]
+        self.assertTrue(issue['body'].startswith(
+            'These listings may describe the same venue. See the latest review below. Both listings remain published.\n\n'))
+        self.assertIn(PAIR_PANEL.title, issue['title'])
+        self.assertIn('West Lark', issue['title'])
+        self.assertIn(f'CID {PAIR_PANEL.cid} with both IDs.', issue['body'])
+        other, = set(self.pair) - {self.survivor}
+        self.assertEqual(results[self.survivor]['status'], 'ambiguous')
+        self.assertEqual(results[self.survivor]['problem']['reason'],
+                         'google-primary-ambiguous-identity-already-bound-to-another-venue')
+        self.assertEqual(results[other]['status'], 'within')
+        self.assertEqual([venue for venue in self.pair if results[venue]['issue']], [])
         self.assertEqual(sum('two separate venues' in message['body'] for message in self.sent), 1)
-        self.assertEqual({label['name'] for label in self.api.issues[duplicates[0]['issue']]['labels']}, {'Action required'})
+        self.assertEqual({label['name'] for label in issue['labels']}, {'Action required'})
         self.api.writes.clear()
         self.perform(selected, mode='retrospective')
         self.assertFalse(self.api.writes)
+
+    def test_survivor_alone_does_not_recreate_the_pair(self):
+        self.use_duplicate_fixture(survivor_only=True)
+        self.assertEqual(duplicate_leads(self.bundle, self.registry, {}), {})
+        results, pairs = self.perform([self.survivor])
+        self.assertEqual(results[self.survivor]['status'], 'within')
+        self.assertEqual(pairs, [])
+        self.assertFalse(self.api.issues or self.api.writes or self.sent)
 
     def test_same_pdf_adopts_a_legacy_highlight_without_recreating_the_case(self):
         venue = next(venue for venue, row in self.ids.items() if row['pub_name'] == 'Bridge House'
@@ -588,22 +649,23 @@ class PinReviewTests(unittest.TestCase):
         self.assertFalse(self.sent)
 
     def test_established_duplicate_pair_does_not_consume_another_recheck_slot(self):
-        _, reports = self.perform(list(self.roebucks))
-        number = next(report['issue'] for report in reports if tuple(report['venues']) == self.roebucks)
+        self.use_duplicate_fixture()
+        _, reports = self.perform(self.pair)
+        number = next(report['issue'] for report in reports if tuple(report['venues']) == self.pair)
         cases = PinCases(self.work, self.public[0], write=True, allow_mail=True)
         held, _, pairs = cases.investigations(DAY)
-        self.assertTrue(set(self.roebucks) <= held)
-        self.assertEqual(pairs[number], (self.roebucks, 'owner-decision-ready', None))
-        first, second = self.roebucks
+        self.assertTrue(set(self.pair) <= held)
+        self.assertEqual(pairs[number], (self.pair, 'owner-decision-ready', None))
+        first, second = self.pair
         incomplete = {first: {'status': 'ambiguous'}, second: {'status': 'unreached'}}
         self.api.writes.clear()
-        cases.recheck_pair(number, self.roebucks, incomplete, DAY)
+        cases.recheck_pair(number, self.pair, incomplete, DAY)
         self.assertFalse(self.api.writes)
         completed = dict(incomplete, **{second: {'status': 'unavailable'}})
         for offset in range(3):
             day = DAY + timedelta(days=offset)
-            cases.recheck_pair(number, self.roebucks, completed, day)
-            cases.recheck_pair(number, self.roebucks, completed, day)
+            cases.recheck_pair(number, self.pair, completed, day)
+            cases.recheck_pair(number, self.pair, completed, day)
         cases = PinCases(self.work, self.public[0], write=True, allow_mail=True)
         self.assertEqual(cases.investigations(DAY + timedelta(days=3))[2][number][1], 'owner-decision-ready')
         self.assertEqual(self.api.writes, [])
@@ -643,8 +705,9 @@ class PinReviewTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
 
     def test_duplicate_detection_requires_business_evidence_beyond_colocation(self):
+        self.use_duplicate_fixture()
         locations = self.bundle['locations']
-        a, b = self.roebucks
+        a, b = self.pair
         rows = [dict(self.ids[a], pub_name='Bakery'), dict(self.ids[b], pub_name='Chemist')]
         points = {key: dict(locations[key], google_listing={}) for key in (a, b)}
         registry = {'venues': {key: dict(self.registry['venues'][key], google_listing={}, verified_pin={})
@@ -737,12 +800,13 @@ class PinReviewTests(unittest.TestCase):
         self.assertIn(f'uses: ./{REVIEW}', (ROOT / IMPORT).read_text(encoding='utf-8'))
 
     def test_summary_logs_real_comparison_and_duplicate_without_raw_evidence(self):
-        results, pairs = self.perform((NEWHALL, *self.roebucks), mode='dry-run')
+        self.use_duplicate_fixture(include_newhall=True)
+        results, pairs = self.perform((NEWHALL, *self.pair), mode='dry-run')
         self.assertFalse(self.api.writes or self.sent)
         identity = self.public[0]
         attack = 'https://provider.invalid/secret\n::warning::user text\x1b\x00\u202e'
         results[NEWHALL]['panel']['address'] = attack
-        results[self.roebucks[0]]['problem'] = {'reason': 'secret-token'}
+        results[self.pair[0]]['problem'] = {'reason': 'secret-token'}
         results[attack] = dict(status=attack, metres=float('inf'), issue=attack, disposition=attack,
                                failure=attack, problem={'reason': 'secret-token'})
         pairs[0]['issue'] = 42
@@ -760,7 +824,7 @@ class PinReviewTests(unittest.TestCase):
                              ('gap', 'would-ask-maps_point', 'maps_point', None))
             self.assertAlmostEqual(venue['metres'], 66.5, delta=.2)
             duplicate = next(record for record in records if record['record'] == 'pair')
-            self.assertEqual(duplicate['venues'], list(self.roebucks))
+            self.assertEqual(duplicate['venues'], list(self.pair))
             self.assertEqual(duplicate['outcome'], 'would-open-duplicate')
             self.assertEqual(duplicate['issue'], 42)
             self.assertEqual(duplicate['reason'], 'possible-duplicate')
@@ -777,5 +841,5 @@ class PinReviewTests(unittest.TestCase):
             self.assertIn('| Venue ID | Panel comparison', report)
             self.assertIn('Possible duplicate pairs', report)
             for forbidden in ('https://', 'secret', '::warning::', 'user text', '\x1b', '\x00', '\u202e',
-                              PANEL.address, PANEL.cid):
+                              PANEL.address, PANEL.cid, PAIR_PANEL.address, PAIR_PANEL.cid):
                 self.assertNotIn(forbidden, output.getvalue() + report)

@@ -6,8 +6,10 @@ Link a reviewed name or postcode change to the existing venue ID.
 
 ## Import gate
 
-The daily source-check/upload workflow downloads the current source PDF before
-running the import pipeline; identical scheduled PDFs skip conversion and
+The daily WordPress poll starts at 06:17 London time through
+[Windows Task Scheduler](WINDOWS_DIRECTORY_CLOCK.md). The daily source-check/upload
+workflow downloads the current source PDF before
+running the import pipeline; identical polled PDFs skip conversion and
 tests, while upstream changes are picked up on the next daily check. The
 fetcher follows the newest homepage edition, uses the WordPress post date to
 order same-month corrections (including collision slugs such as `-1`), and
@@ -367,9 +369,9 @@ CAMRA and Google are the two main comparison sources; FSA supplies supporting
 information only. Google disagreements flag a manual review and never move a
 pin automatically. A CAMRA match is not a claim that Google has also checked it.
 
-`Map validation` runs daily at 06:47 UTC and supports manual dispatch. Its
-historical filename is `weekly-map-validation.yml`. All GitHub cron times are
-UTC; London summer time is one hour later. Scheduled starts can be delayed. It
+`Map validation` starts daily at 06:47 London time through
+[Windows Task Scheduler](WINDOWS_DIRECTORY_CLOCK.md) and supports manual dispatch.
+Its historical filename is `weekly-map-validation.yml`. It
 validates committed release assets and reads the visitor-facing release bundle
 back from the live map. It has read-only repository permission: it does not
 recheck sources, create candidate data, write map/alert state, publish, or send

@@ -251,7 +251,7 @@ class GoogleJobIntegrationTests(unittest.TestCase):
 
     def test_scheduled_map_check_is_read_only_and_does_not_run_google_research(self):
         workflow = (ROOT / '.github/workflows/weekly-map-validation.yml').read_text()
-        self.assertIn('  schedule:', workflow)
+        self.assertNotIn('  schedule:', workflow)
         self.assertIn('  workflow_dispatch:', workflow)
         self.assertNotIn('  workflow_run:', workflow)
         self.assertIn('python audit_map_health.py --integrity-only', workflow)

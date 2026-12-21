@@ -26,7 +26,7 @@ class WorkflowStructureTests(unittest.TestCase):
 
     def test_scheduled_map_integrity_check_is_read_only_and_independent_of_local_google(self):
         source = self.read('weekly-map-validation.yml')
-        self.assertIn('  schedule:', source)
+        self.assertNotIn('  schedule:', source)
         self.assertNotIn('  workflow_run:', source)
         self.assertIn('python audit_map_health.py --integrity-only', source)
         self.assertIn('contents: read', source)

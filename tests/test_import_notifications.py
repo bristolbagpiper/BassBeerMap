@@ -81,7 +81,7 @@ class ImportNotificationTests(unittest.TestCase):
         self.assertIn("steps.source_fingerprint.outputs.unchanged == 'true'", text)
         self.assertNotIn("email_change_report", text)
         self.assertNotIn("send_change_report_email.py", text)
-        self.assertIn('cron: "17 6 * * *"', text)
+        self.assertNotIn('  schedule:', text)
         self.assertIn("if: failure() && steps.canonical_event.outputs.current != 'false'", text)
         self.assertNotIn('github.event_name != "workflow_dispatch"', text)
         self.assertIn("const title = 'BassBeerMap update rejected'", text)

@@ -87,7 +87,7 @@ class PdfSourceSelectorTests(unittest.TestCase):
         self.assertRegex((repo / 'requirements.txt').read_text(encoding='utf-8'),
                          r'(?m)^pypdf==[0-9]+(?:\.[0-9]+)+$')
         self.assertIn('python validate_directory_release.py --check-pdf', ci)
-        self.assertIn('cron: "17 6 * * *"', importer)
+        self.assertNotIn('  schedule:', importer)
         self.assertIn('--source-pdf "$PDF_SOURCE_PATH" --google', importer)
 
     def test_unchanged_source_guard_uses_event_baseline_and_selected_upload(self):

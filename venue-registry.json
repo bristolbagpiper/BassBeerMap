@@ -36700,6 +36700,31 @@
           ]
         }
       ],
+      "reviewed_postal_address": {
+        "checked_at": "2026-12-21",
+        "directory_postcode": "CF37 4PE",
+        "google_panel": {
+          "address": "Llanover St, Pontypridd CF37 4PE, United Kingdom",
+          "cid": "12504309124327504658",
+          "link": "https://www.google.com/maps?cid=12504309124327504658",
+          "marker": {
+            "lat": 51.6046394,
+            "lng": -3.3362902
+          },
+          "name": "The Llanover Arms",
+          "outward_postcode": null,
+          "place_id": "",
+          "postcode": "CF37 4PE",
+          "street": "Llanover St"
+        },
+        "postcode": "CF37 4PE",
+        "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/137#issuecomment-7918376000",
+        "reviewed_by": "bristolbagpiper",
+        "scope": "maps-directions",
+        "source_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/137#issuecomment-7918376000",
+        "street": "Llanover St",
+        "venue_key": "llanover arms|pontypridd|cf37 4pe"
+      },
       "verification_attempt": {
         "checked_at": "2026-11-20",
         "reason": "Manual map evidence needs a fresh human address/map check",

@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import quote_plus
 from uuid import UUID
 from zipfile import ZipFile
 
@@ -20,9 +21,11 @@ from bass_maps_cases import (APP_ACTOR, APP_LOGIN, CASE_LIMIT, DISPATCH_LIMIT, I
                              RECEIPT_VERSION, REPO, TRADING, case_key, digest, encode, google_result, named_marker,
                              parse_utc, payloads, project, sha256, signatures, snapshot, validate_payload)
 from bass_maps_recheck import ON_DEMAND, REQUESTS, due_requests, on_demand_queue, outcome_file, retain_results
+from bass_maps_trading_overlap import dispatch as overlap_dispatch, reconcile as settle_overlap
 from build_place_review_queue import build_queue
+from directory_release import fingerprint
 from hermes_bass_maps_cases import API, DISPATCH, RECEIPT, RUN_NAME, WORKFLOW, Actions, consume, reconcile, verify_receipt
-from hermes_google_audit import MAIN_REF, PUBLIC_RELEASE, on_demand_audit, read_json
+from hermes_google_audit import MAIN_REF, PUBLIC_RELEASE, RAW_ROOT, on_demand_audit, read_json
 from hermes_google_browser import _record
 from hermes_google_review import build_status
 from hermes_google_runner import atomic_json, execute
@@ -148,6 +151,224 @@ def build_projection(public, *, ids, now=NOW, trading_status=None):
                    audit_id='e' * 32, browser_execution_id='b' * 32, counts=status['counts'], batch=batch,
                    findings=['deliberately not the full findings'])
     return current, observations, status
+
+
+class OverlapIssues(MemoryIssues):
+    """Copy of the issue inventory with GitHub's issue/comment readback fields."""
+
+    def __init__(self, head):
+        super().__init__(head)
+        self.drop_comment = False
+        self.extra_after_comment = False
+        self.edited_issue = False
+        self.mutations = []
+
+    def seed(self, *args, **kwargs):
+        issue = super().seed(*args, **kwargs)
+        issue.update(comments=0, locked=False, labels=[], state_reason=None, closed_at=None, closed_by=None,
+                     created_at='2026-12-09T11:01:00Z', updated_at='2026-12-09T11:01:00Z')
+        return issue
+
+    def add_comment(self, number, body, user=OWNER):
+        item = super().add_comment(number, body, user)
+        stamp = f'2026-12-09T11:{item["id"] + 1:02d}:00Z'
+        item.update(created_at=stamp, updated_at=stamp)
+        self.issues[number].update(comments=len(self.thread_comments(number)), updated_at=stamp)
+        return item
+
+    def request(self, method, endpoint, payload=None):
+        if method != 'GET':
+            self.mutations.append((method, endpoint, copy.deepcopy(payload)))
+        result = super().request(method, endpoint, payload)
+        if method == 'POST' and '/comments' in endpoint:
+            if self.drop_comment:
+                raise OSError('Connection lost after accepting the settlement comment')
+            if self.extra_after_comment:
+                self.add_comment(int(endpoint.split('/')[1]), 'New reply')
+        if method == 'PATCH':
+            stamp = '2026-12-09T11:10:00Z'
+            issue = self.issues[int(endpoint.lstrip('/'))]
+            issue.update(closed_at=stamp, updated_at=stamp)
+            return copy.deepcopy(issue)
+        return result
+
+    def unedited(self, comment):
+        return comment['created_at'] == comment['updated_at']
+
+    def unedited_issue(self, issue):
+        return not self.edited_issue
+
+
+class TradingOverlapTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.public = public_at()
+        identity, bundle, registry = cls.public
+        cls.head = identity['source_commit']
+        cls.venue, = [key for key, notice in bundle['trading_notices'].items()
+                      if notice['source'] == 'Operator statement' and 'review_by' not in notice]
+        location = bundle['locations'][cls.venue]
+        name = registry['venues'][cls.venue]['google_listing']['matched_name']
+        cls.cid = int(location['google_listing']['maps_url'].split('=')[1])
+        cls.lat, lng = location['lat'], location['lng']
+        cls.url = (f'https://www.google.com/maps/place/{quote_plus(name)}/@{cls.lat},{lng},20z/'
+                   f'data=!1s0x123:0x{cls.cid:x}!8m2!3d{cls.lat}!4d{lng}')
+        cls.payload = cls.package('CLOSED_TEMPORARILY')
+        # Create the original issue and separate anchor through the real intake
+        # renderer. An undated notice adds no lines to the audit issue body.
+        notices = {key: value for key, value in bundle['trading_notices'].items() if key != cls.venue}
+        cls.inventory = OverlapIssues(cls.head)
+        result = run(cls.inventory, cls.payload, (identity, dict(bundle, trading_notices=notices), registry))
+        cls.number = result['cases'][0]['issue']
+        cls.inventory.writes.clear()
+        cls.inventory.mutations.clear()
+
+    @classmethod
+    def package(cls, status, more=(), url=None):
+        snapshot, observations, report = build_projection(
+            cls.public, ids=[(cls.venue, 'trading_conflict', url or cls.url), *more], trading_status=status)
+        return next(payloads(snapshot, report, project(snapshot, observations, report, cls.public)))
+
+    def setUp(self):
+        self.api = copy.deepcopy(self.inventory)
+        identity, bundle, registry = self.public
+        self.assets = {MAIN_REF: {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': self.head}},
+                       PUBLIC_RELEASE: bundle, f'{RAW_ROOT}/{self.head}/directory-release.json': bundle,
+                       f'{RAW_ROOT}/{self.head}/venue-registry.json': registry}
+
+    def settlement(self, token=None):
+        return settle_overlap(self.api, self.assets.__getitem__, self.head, self.number, token)
+
+    def test_covered_audit_uses_installed_receipt_without_writing(self):
+        api = OverlapIssues(self.head)
+        result = run(api, self.payload, self.public)
+        item, = result['cases']
+        self.assertEqual((item['disposition'], item['issue'], item['reason']),
+                         ('separate_trading_review', None, 'published_operator_cessation'))
+        receipt = dict(result, v=RECEIPT_VERSION, run_id=1, correlation='1' * 32,
+                       audit=self.payload['audit'], browser=self.payload['browser'], part=self.payload['part'],
+                       payload_sha256=digest(self.payload))
+        self.assertEqual(verify_receipt(receipt, self.payload, 1, '1' * 32), receipt)
+        self.assertEqual(api.writes, [])
+
+    def test_other_audit_evidence_still_creates_case(self):
+        for payload in (
+            self.package('CLOSED_PERMANENTLY'),
+            self.package('CLOSED_TEMPORARILY', url=self.url.replace(f':0x{self.cid:x}!', f':0x{self.cid + 1:x}!')),
+            self.package('CLOSED_TEMPORARILY', url=self.url.replace(f'!3d{self.lat}!', f'!3d{self.lat + 0.001:.5f}!')),
+            dict(self.payload, part=2, parts=2),
+        ):
+            with self.subTest(payload=payload):
+                result = run(OverlapIssues(self.head), validate_payload(payload), self.public)
+                self.assertEqual(result['cases'][0]['disposition'], 'created')
+        both = copy.deepcopy(self.payload)
+        named = copy.deepcopy(both['cases'][0])
+        named[3:] = [IDENTITY, [[IDENTITY, named[4][0][1], self.url]]]
+        both['cases'].insert(0, named)
+        result = run(OverlapIssues(self.head), validate_payload(both), self.public)
+        self.assertEqual(result['cases'][1]['disposition'], 'created')
+
+    def test_preview_close_and_idempotent_readback(self):
+        result, token = self.settlement()
+        self.assertEqual(result, 'preview')
+        self.assertEqual(self.api.writes, [])
+        self.assertEqual(self.settlement(token), ('closed', token))
+        self.assertEqual(self.settlement(token), ('already-closed', token))
+        self.assertEqual(self.api.writes, [('POST', f'/{self.number}/comments'), ('PATCH', f'/{self.number}')])
+        self.assertEqual(self.api.mutations[1][2], {'state': 'closed', 'state_reason': 'completed'})
+        original = self.inventory.issues[self.number]
+        self.assertEqual(self.api.issues[self.number]['body'], original['body'])
+        self.assertEqual(self.api.issues[self.number]['title'], original['title'])
+        self.assertEqual(self.api.issues[self.number]['labels'], original['labels'])
+
+    def test_promoted_code_uses_original_main_revision_and_live_release(self):
+        prior_head, bundle, registry = self.head, *self.public[1:]
+        live_head = 'b' * 40
+        self.api.commit = live_head
+        self.assets[MAIN_REF]['object']['sha'] = live_head
+        self.assets[f'{RAW_ROOT}/{live_head}/directory-release.json'] = bundle
+        self.assets[f'{RAW_ROOT}/{live_head}/venue-registry.json'] = registry
+        self.api.compare = lambda path: {'status': 'ahead', 'merge_base_commit': {'sha': prior_head}}
+        result, token = settle_overlap(self.api, self.assets.__getitem__, live_head, self.number)
+        self.assertEqual(result, 'preview')
+        self.assertIn(f'/compare/{prior_head}...{live_head}', self.api.reads)
+        self.assertEqual(settle_overlap(self.api, self.assets.__getitem__, live_head, self.number, token),
+                         ('closed', token))
+
+    def test_lost_comment_response_recovers_without_duplicate(self):
+        _, token = self.settlement()
+        self.api.drop_comment = True
+        with self.assertRaises(OSError):
+            self.settlement(token)
+        self.api.drop_comment = False
+        self.assertEqual(self.settlement(token), ('closed', token))
+        self.assertEqual([method for method, _ in self.api.writes], ['POST', 'PATCH'])
+
+    def test_reply_arrives_after_receipt_and_blocks_closure(self):
+        _, token = self.settlement()
+        self.api.extra_after_comment = True
+        with self.assertRaises(ValueError):
+            self.settlement(token)
+        self.assertEqual(self.api.issues[self.number]['state'], 'open')
+        self.assertEqual([method for method, _ in self.api.writes], ['POST'])
+
+    def test_negative_inventory_changes_make_no_writes(self):
+        _, token = self.settlement()
+        for change in ('fingerprint', 'head', 'reply', 'body', 'anchor', 'edited', 'new-activity', 'competing'):
+            with self.subTest(change=change):
+                self.api = copy.deepcopy(self.inventory)
+                issue = self.api.issues[self.number]
+                anchor = self.api.comments[0]
+                expected = token
+                if change == 'fingerprint':
+                    expected = '0' * 64
+                elif change == 'head':
+                    self.api.commit = 'b' * 40
+                elif change == 'reply':
+                    self.api.add_comment(self.number, 'Any reply')
+                elif change == 'body':
+                    issue['body'] = issue['body'].replace('temporarily closed', 'permanently closed')
+                elif change == 'anchor':
+                    anchor['body'] = anchor['body'].replace(f':{issue["id"]}:', ':42:')
+                elif change == 'edited':
+                    self.api.edited_issue = True
+                elif change == 'new-activity':
+                    issue['updated_at'] = '2026-12-09T11:09:00Z'
+                else:
+                    marker = f'<!-- bass-maps-audit-case:{self.venue}:trading-observation -->'
+                    self.api.seed(999, marker, BOT)
+                with self.assertRaises(ValueError):
+                    self.settlement(expected)
+                self.assertEqual(self.api.writes, [])
+
+    def test_live_review_date_or_incompatible_notice_holds(self):
+        identity, bundle, registry = self.public
+        for update in ({'review_by': '2027-01-01'}, {'text': 'The premises reopened.'}):
+            with self.subTest(update=update):
+                notices = dict(bundle['trading_notices'])
+                notices[self.venue] = dict(notices[self.venue], **update)
+                new_bundle = {**bundle, 'trading_notices': notices}
+                del new_bundle['release_id']
+                new_bundle['release_id'] = fingerprint(new_bundle)
+                self.assets[PUBLIC_RELEASE] = new_bundle
+                self.assets[f'{RAW_ROOT}/{self.head}/directory-release.json'] = new_bundle
+                with self.assertRaises(ValueError):
+                    self.settlement()
+                self.assertEqual(self.api.writes, [])
+
+    def test_dispatch_requires_owner_protected_main_and_isolated_inputs(self):
+        env = dict(GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_RUN_ATTEMPT='1', GITHUB_REPOSITORY=REPO,
+                   GITHUB_REF='refs/heads/main', GITHUB_REF_PROTECTED='true',
+                   GITHUB_ACTOR_ID=str(OWNER['id']), GITHUB_SHA=self.head)
+        event = dict(ref='main', sender=OWNER, repository=dict(full_name=REPO, default_branch='main', owner=OWNER),
+                     inputs=dict(maps_issue=str(self.number), maps_overlap='preview'))
+        self.assertEqual(overlap_dispatch(env, event), (self.number, None))
+        with self.assertRaises(ValueError):
+            overlap_dispatch(dict(env, GITHUB_REF_PROTECTED='false'), event)
+        with self.assertRaises(ValueError):
+            overlap_dispatch(env, dict(event, sender=STRANGER))
+        with self.assertRaises(ValueError):
+            overlap_dispatch(env, dict(event, inputs=dict(event['inputs'], maps_reply_comment='1')))
 
 
 class CaseTests(unittest.TestCase):

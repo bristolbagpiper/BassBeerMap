@@ -1,20 +1,25 @@
 """Issue-only Actions consumer for authenticated BassBeerMap audit evidence."""
 
+from datetime import date, datetime
 import json
 import os
 from pathlib import Path
 import re
 from urllib.error import HTTPError
+from urllib.parse import unquote_plus, urlsplit
 
 from hermes_google_audit import INPUT_FILES, MAIN_REF, PUBLIC_RELEASE, RAW_ROOT, public_json
 
 from bass_maps_cases import (APP_ACTOR, APP_LOGIN, HEX, INPUT_LIMIT, MAX_RECHECKS, MAX_RECHECK_AGE, MAX_SNAPSHOT_AGE,
-                             RECEIPT_VERSION, REPO, TRADING, UUID, VENUE, baseline,
-                             case_key, digest, load_strict, matches, parse_utc, read_bytes, signatures, utc_now,
+                             RECEIPT_VERSION, REPO, TEMPORARY, TRADING, UUID, VENUE, baseline,
+                             case_key, digest, feature, google_result, load_strict, matches, named_marker, parse_utc,
+                             read_bytes, signatures, utc_now,
                              validate_payload)
 from bass_maps_case_evidence import describe
-from bass_maps_followthrough import (SETTLED, initial_state, journal_comment, next_due, read_journal,
+from bass_maps_followthrough import (SETTLED, accepted_cid, initial_state, journal_comment, next_due, read_journal,
                                      receipt_followup, request_for, resolve_state)
+from directory_release import distance_metres
+from hermes_google_review import marker_signature
 from venue_owner_intent import OWNER_ID, bot, identity as venue_case_identity, latest_owner, original, receipt_key
 from venue_owner_transport import BassGitHub, open_exact
 from venue_review_cases import owner_user
@@ -149,6 +154,41 @@ def presentation_key(case):
     return digest([case[2], results])
 
 
+def covered_trading_observation(case, row, location, entry, notice, today):
+    """An exact temporary-closure observation already covered by published operator cessation."""
+    identifier, binding, evidence, codes, observations = case
+    if (codes != TRADING | TEMPORARY or len(observations) != 1
+            or set(notice) != {'venue_id', 'source', 'source_url', 'text', 'published_at'}
+            or notice['venue_id'] != identifier or notice['source'] != 'Operator statement'
+            or not re.fullmatch(r'https://[^/\s<>@?#:]+(?:/[^\s<>]*)?', notice['source_url'])):
+        return False
+    statement = re.fullmatch(r'The operator says the ' + re.escape(row['pub_name'])
+                             + r' stopped trading as a pub on ([1-9]\d? [A-Z][a-z]+ \d{4})\.', notice['text'])
+    if not statement:
+        return False
+    flag, day, url = observations[0]
+    try:
+        ended = datetime.strptime(statement[1], '%d %B %Y').date()
+        published, observed = map(date.fromisoformat, (notice['published_at'], day))
+    except ValueError:
+        return False
+    if (not ended <= published <= observed <= today or flag != codes
+            or not url.startswith('https://') or google_result(url) != url):
+        return False
+    listing = entry.get('google_listing') or {}
+    label = unquote_plus(urlsplit(url).path.split('/')[3])
+    names = {row['pub_name'].casefold()}
+    if (listing.get('maps_url') == (location.get('google_listing') or {}).get('maps_url')
+            and listing.get('postcode') == row['postcode'] and listing.get('matched_name')):
+        names.add(listing['matched_name'].casefold())
+    marker = marker_signature(binding, url)
+    point = named_marker(url)
+    cid = accepted_cid(location)
+    return bool(cid and feature(url) == cid and label.casefold() in names and marker
+                and point and distance_metres(location, point) <= 50
+                and evidence == digest([binding, [(codes, marker)]]))
+
+
 class Intake:
     def __init__(self, api, payload, public, *, now=None):
         self.api, self.payload, self.now = api, payload, now or utc_now()
@@ -239,6 +279,20 @@ class Intake:
             return dict(result, disposition='case_identity_conflict', issues=sorted(set(numbers + self.conflicts[key])))
         if len(numbers) > 1:
             return dict(result, disposition='duplicate_trusted_cases', issues=sorted(numbers))
+        named = (identifier, 'named-listing')
+        # The installed producer sorts by venue then kind before splitting. A
+        # named case could precede a trading case at a dispatch-part boundary.
+        first = self.payload['cases'][0]
+        if (not numbers and codes == TRADING | TEMPORARY
+                and not (self.payload['part'] > 1 and first == case)
+                and not any(case_key(other) == named for other in self.payload['cases'])
+                and named not in self.conflicts
+                and not any(self.issues[n]['state'] == 'open' for n in self.index.get(named, []))
+                and covered_trading_observation(case, self.rows[identifier], self.bundle['locations'][identifier],
+                                                self.registry['venues'][identifier], notice, self.now.date())):
+            self.check_main()
+            return dict(result, disposition='separate_trading_review', issue=None, review_by=None,
+                        reason='published_operator_cessation')
         marker = f'<!-- bass-maps-audit-case:{identifier}:{key[1]} -->'
         evidence_tag = f'<!-- bass-maps-audit-evidence:v1:{identifier}:{key[1]}:{evidence} -->'
         version = presentation_key(case)

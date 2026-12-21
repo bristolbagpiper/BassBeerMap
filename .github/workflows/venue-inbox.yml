@@ -54,6 +54,10 @@ jobs:
        (github.event_name == 'workflow_run' && github.event.action == 'completed' &&
         github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.head_repository.id == github.event.repository.id &&
+        !(github.event.workflow_run.event == 'workflow_dispatch' &&
+          github.event.workflow_run.display_title == 'Maps trading overlap' &&
+          (github.event.workflow_run.path == '.github/workflows/trading-notice-review.yml' ||
+           github.event.workflow_run.path == '.github/workflows/trading-notice-review.yml@refs/heads/main')) &&
         contains(fromJSON('["success","failure","timed_out"]'), github.event.workflow_run.conclusion) &&
         (github.event.workflow_run.event != 'issue_comment' || github.event.workflow_run.actor.id == 85064083) &&
         (github.event.workflow_run.name != 'Bass Maps audit cases' || github.event.workflow_run.actor.id == 366681427) &&

@@ -400,6 +400,8 @@ def workflow_mode(env, event):
                 and run.get('head_branch') == 'main'
                 and run.get('conclusion') in ('success', 'failure', 'timed_out')
                 and (run.get('head_repository') or {}).get('id') == repository['id']
+                and (path, source, run.get('display_title')) !=
+                    ('.github/workflows/trading-notice-review.yml', 'workflow_dispatch', 'Maps trading overlap')
                 and (source != 'issue_comment' or actor == OWNER_ID)
                 and (path != WORKFLOW_PATH or
                      (actor == OWNER_ID and run.get('display_title') in (

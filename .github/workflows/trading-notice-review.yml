@@ -1,4 +1,5 @@
 name: Trading notice review
+run-name: ${{ inputs.maps_overlap && 'Maps trading overlap' || github.workflow }}
 
 on:
   schedule:
@@ -14,6 +15,9 @@ on:
         type: string
       maps_reconcile:
         description: Offline inventory fingerprint for retiring one obsolete Maps notice
+        type: string
+      maps_overlap:
+        description: Preview one covered Maps trading observation, or apply its preview fingerprint
         type: string
       maps_reply_comment:
         description: Original owner comment ID for the Maps #56 retention replay
@@ -46,7 +50,7 @@ permissions:
 jobs:
   review:
     if: >-
-      (github.event_name != 'issue_comment' && github.ref == 'refs/heads/main' && !inputs.maps_issue && !inputs.maps_reply_comment && !inputs.maps_reconcile &&
+      (github.event_name != 'issue_comment' && github.ref == 'refs/heads/main' && !inputs.maps_issue && !inputs.maps_reply_comment && !inputs.maps_reconcile && !inputs.maps_overlap &&
        !inputs.replay_replies && (!inputs.replay_kind || inputs.replay_kind == 'none')) ||
       (github.event_name == 'issue_comment' && github.ref == 'refs/heads/main' &&
        !github.event.issue.pull_request && github.event.issue.state == 'open' &&
@@ -133,7 +137,7 @@ jobs:
       github.repository == 'bristolbagpiper/BassBeerMap' && github.actor_id == '85064083' &&
       github.event.sender.id == 85064083 && github.run_attempt == '1' && inputs.maps_issue != '' &&
       inputs.owner_decision == '' && inputs.issue_number == '' && inputs.delivery_resolution == 'none' &&
-      !inputs.replay_replies && (!inputs.replay_kind || inputs.replay_kind == 'none')
+      !inputs.maps_overlap && !inputs.replay_replies && (!inputs.replay_kind || inputs.replay_kind == 'none')
     permissions:
       contents: read
       issues: write
@@ -173,11 +177,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python venue_owner_workflow.py maps-reconcile
+  maps-trading-overlap:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.repository == 'bristolbagpiper/BassBeerMap' &&
+      github.actor_id == '85064083' && github.event.sender.id == 85064083 &&
+      github.run_attempt == '1' && inputs.maps_issue && inputs.maps_overlap &&
+      !inputs.maps_reply_comment && !inputs.maps_reconcile && !inputs.owner_decision &&
+      !inputs.issue_number && inputs.delivery_resolution == 'none' &&
+      !inputs.replay_replies && inputs.replay_kind == 'none'
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: directory-data
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Preview or settle the selected Maps trading observation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B bass_maps_trading_overlap.py
   reply-replay:
     if: >-
       github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
       github.repository == 'bristolbagpiper/BassBeerMap' && github.actor_id == '85064083' &&
-      github.event.sender.id == 85064083 && github.run_attempt == '1' &&
+      github.event.sender.id == 85064083 && github.run_attempt == '1' && !inputs.maps_overlap &&
       (inputs.replay_replies || (inputs.replay_kind && inputs.replay_kind != 'none'))
     concurrency:
       group: directory-data

@@ -292,6 +292,24 @@ class TestVenueInbox(unittest.TestCase):
         for forbidden in ('issue_comment:', 'issues:', 'schedule:', 'secrets.', 'actions: write', 'contents: write'):
             self.assertNotIn(forbidden, workflow.replace('issues: write', '').replace('issues: read', ''))
 
+    def test_trading_overlap_workflow_cannot_trigger_inbox_apply(self):
+        env = dict(GITHUB_ACTIONS='true', GITHUB_REPOSITORY=inbox.REPOSITORY, GITHUB_REF=inbox.BRANCH,
+                   GITHUB_EVENT_NAME='workflow_run')
+        repo = dict(id=12, full_name=inbox.REPOSITORY, default_branch='main')
+        path = '.github/workflows/trading-notice-review.yml'
+        run = dict(path=path, event='workflow_dispatch', head_branch='main', head_repository=repo,
+                   conclusion='success', actor={'id': inbox.OWNER_ID}, display_title='Trading notice review')
+        event = dict(action='completed', repository=repo, workflow_run=run)
+        self.assertEqual(inbox.workflow_mode(env, event), ('apply', None, ''))
+        for source in (path, path + '@' + inbox.BRANCH):
+            with self.subTest(source=source), self.assertRaises(inbox.InboxError):
+                inbox.workflow_mode(env, dict(event, workflow_run=dict(run, path=source,
+                                                                      display_title='Maps trading overlap')))
+        root = Path(inbox.__file__).parent
+        self.assertIn("inputs.maps_overlap && 'Maps trading overlap'", (root / path).read_text(encoding='utf-8'))
+        workflow = (root / '.github/workflows/venue-inbox.yml').read_text(encoding='utf-8')
+        self.assertIn("github.event.workflow_run.display_title == 'Maps trading overlap'", workflow)
+
     def test_pin_workflow_run_uses_producer_path_with_dynamic_run_names(self):
         env = dict(GITHUB_ACTIONS='true', GITHUB_REPOSITORY=inbox.REPOSITORY, GITHUB_REF=inbox.BRANCH,
                    GITHUB_EVENT_NAME='workflow_run')

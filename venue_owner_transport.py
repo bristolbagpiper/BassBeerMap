@@ -57,17 +57,24 @@ class BassGitHub(VenueIssues):
             'ref': 'main', 'inputs': {'owner_decision': json.dumps(check_payload(payload), separators=(',', ':'))}})
 
     def unedited(self, comment):
-        node = comment.get('node_id')
+        return self._unedited(comment, 'IssueComment')
+
+    def unedited_issue(self, issue):
+        return self._unedited(issue, 'Issue')
+
+    def _unedited(self, item, kind):
+        node = item.get('node_id')
         if not self.token or not isinstance(node, str) or not re.fullmatch(r'[a-zA-Z0-9_+=/-]{1,160}', node):
             return False
         result = self._json('https://api.github.com/graphql', 'POST', {'variables': {'id': node}, 'query':
-            'query($id: ID!) { node(id: $id) { ... on IssueComment { id url body createdAt updatedAt lastEditedAt } } }'})
+            'query($id: ID!) { node(id: $id) { ... on ' + kind +
+            ' { id url body createdAt updatedAt lastEditedAt } } }'})
         if result.get('errors'):
-            raise RuntimeError('GitHub comment edit metadata is unavailable')
+            raise RuntimeError('GitHub edit metadata is unavailable')
         current = result.get('data', {}).get('node') or {}
-        return (current.get('id') == node and current.get('url') == comment['html_url']
-                and current.get('body') == comment['body'] and current.get('createdAt') == comment['created_at']
-                and current.get('updatedAt') == comment['updated_at'] and 'lastEditedAt' in current
+        return (current.get('id') == node and current.get('url') == item['html_url']
+                and current.get('body') == item['body'] and current.get('createdAt') == item['created_at']
+                and current.get('updatedAt') == item['updated_at'] and 'lastEditedAt' in current
                 and current['lastEditedAt'] is None)
 
 

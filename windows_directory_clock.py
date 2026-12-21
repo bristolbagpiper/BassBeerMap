@@ -11,11 +11,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from urllib.parse import urlencode
 from urllib.request import Request
-from uuid import UUID
+from uuid import UUID, uuid4
 
 
 ROOT = Path(__file__).resolve().parent
@@ -40,6 +39,30 @@ ACTIVE = ('queued', 'in_progress', 'requested', 'waiting', 'pending')
 HEX40 = r'[0-9a-f]{40}'
 HEX64 = r'[0-9a-f]{64}'
 LIMIT = 4_000_000
+STAGE_ACL_CHECK = """
+$ErrorActionPreference = 'Stop'
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+if ($sid -cne $env:BASS_DIRECTORY_SID) { exit 1 }
+$root = Get-Item -LiteralPath $env:BASS_DIRECTORY_STAGE -Force
+$reparse = [IO.FileAttributes]::ReparsePoint
+if (!$root.PSIsContainer -or ($root.Attributes -band $reparse)) { exit 1 }
+$full = [Security.AccessControl.FileSystemRights]::FullControl
+$inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+    [Security.AccessControl.InheritanceFlags]::ObjectInherit
+foreach ($item in @($root) + @(Get-ChildItem -LiteralPath $root.FullName -Force)) {
+    if ($item.Attributes -band $reparse) { exit 1 }
+    $acl = Get-Acl -LiteralPath $item.FullName
+    $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    if ($acl.AreAccessRulesProtected -or
+        $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $sid -or
+        @($rules | Where-Object { !$_.IsInherited -or $_.IdentityReference.Value -cne $sid -or
+            $_.AccessControlType -ne 'Allow' }).Count) { exit 1 }
+    $grant = @($rules | Where-Object { ($_.FileSystemRights -band $full) -eq $full -and
+        $_.PropagationFlags -eq 'None' -and
+        (!$item.PSIsContainer -or ($_.InheritanceFlags -band $inherit) -eq $inherit) })
+    if (!$grant.Count) { exit 1 }
+}
+"""
 
 
 def need(condition, code):
@@ -76,6 +99,45 @@ def config_at(root, seal):
         need(re.fullmatch(r'[a-z][a-z0-9_]*\.(py|ps1)', name)
              and digest(plain(root / name).read_bytes()) == expected, 'payload_changed')
     return config
+
+
+def check_stage_acl(ps, path, sid):
+    checked = subprocess.run([str(ps), '-NoProfile', '-NonInteractive', '-Command', STAGE_ACL_CHECK],
+                             env=dict(os.environ, BASS_DIRECTORY_STAGE=str(plain(path)), BASS_DIRECTORY_SID=sid),
+                             capture_output=True, timeout=30)
+    need(checked.returncode == 0, 'private_stage_inheritance_required')
+
+
+def publish_stage(ps, target, sid, files, raw):
+    # Default-mode mkdir inherits the protected parent DACL. On Windows,
+    # Python 3.14's tempfile mode 0700 sets a different protected DACL.
+    prepared = target.parent / f'.directory-stage-{uuid4().hex}'
+    prepared.mkdir()
+    runs = prepared / 'runs'
+    config = prepared / CONFIG
+    created = []
+    try:
+        runs.mkdir()
+        with config.open('xb'):
+            created.append(config)
+        check_stage_acl(ps, prepared, sid)
+        for name, data in files.items():
+            path = prepared / name
+            with path.open('xb') as stream:
+                created.append(path)
+                stream.write(data)
+        config.write_bytes(raw)
+        check_stage_acl(ps, prepared, sid)
+        plain(prepared).rename(target)
+    except BaseException:
+        plain(prepared)
+        for path in created:
+            path.unlink(missing_ok=True)
+        if runs.exists():
+            plain(runs).rmdir()
+        prepared.rmdir()
+        raise
+    check_stage_acl(ps, target, sid)
 
 
 def stage(args):
@@ -168,14 +230,7 @@ def stage(args):
                   files={name: digest(raw) for name, raw in files.items()})
     raw = json.dumps(config, ensure_ascii=True, sort_keys=True).encode('ascii')
     seal = digest(raw)
-    with TemporaryDirectory(dir=base, prefix='.directory-stage-') as scratch:
-        prepared = Path(scratch) / revision
-        prepared.mkdir()
-        (prepared / 'runs').mkdir()
-        for name, data in files.items():
-            (prepared / name).write_bytes(data)
-        (prepared / CONFIG).write_bytes(raw)
-        prepared.rename(target)
+    publish_stage(ps, target, sid, files, raw)
     config_at(target, seal)
     print(json.dumps(dict(state='staged', revision=revision, seal=seal)))
 

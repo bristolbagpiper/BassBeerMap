@@ -4,6 +4,7 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -23,6 +24,67 @@ REVISION = 'b' * 40
 BOT = dict(id=clock.ACTOR, login=clock.LOGIN, type='Bot')
 TOKEN = 'ghs_fixture-only'
 APP_CLASS = app.OwnerReplyApp
+
+
+@unittest.skipUnless(os.name == 'nt', 'Windows ACL inheritance')
+class DirectoryStagingTests(unittest.TestCase):
+    def test_private_stage_inherits_before_config_write_and_after_rename(self):
+        from windows_maps import system_powershell
+
+        ps = system_powershell()
+        sid = subprocess.check_output(
+            [str(ps), '-NoProfile', '-NonInteractive', '-Command',
+             '[Security.Principal.WindowsIdentity]::GetCurrent().User.Value'],
+            timeout=15).decode('ascii').strip()
+        with TemporaryDirectory(dir=REPO) as scratch:
+            base = Path(scratch).resolve() / 'BassBeerMap-DirectoryClock'
+            base.mkdir()
+            # Replace the DACL on this new fixture directory only. Changing
+            # inheritance on its existing ACL can leave explicit foreign ACEs.
+            fixture_acl = """
+$ErrorActionPreference = 'Stop'
+$path = $env:BASS_DIRECTORY_FIXTURE
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+if ($sid.Value -cne $env:BASS_DIRECTORY_FIXTURE_SID) { throw 'Unexpected fixture user' }
+$inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+    [Security.AccessControl.InheritanceFlags]::ObjectInherit
+$full = [Security.AccessControl.FileSystemRights]::FullControl
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($sid)
+$acl.SetAccessRuleProtection($true, $false)
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+    $sid, $full, $inherit, 'None', 'Allow'))
+Set-Acl -LiteralPath $path -AclObject $acl
+$actual = Get-Acl -LiteralPath $path
+$rules = @($actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+if (!$actual.AreAccessRulesProtected -or
+    $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $sid.Value -or
+    $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -cne $sid.Value -or
+    $rules[0].IsInherited -or $rules[0].AccessControlType -ne 'Allow' -or
+    $rules[0].FileSystemRights -ne $full -or $rules[0].InheritanceFlags -ne $inherit -or
+    $rules[0].PropagationFlags -ne 'None') { throw 'Unexpected private fixture ACL' }
+"""
+            subprocess.run([str(ps), '-NoProfile', '-NonInteractive', '-Command', fixture_acl],
+                           env=dict(os.environ, BASS_DIRECTORY_FIXTURE=str(base),
+                                    BASS_DIRECTORY_FIXTURE_SID=sid),
+                           check=True, timeout=30)
+            target = base / REVISION
+            raw = b'fixture config'
+            checks = []
+            native_check = clock.check_stage_acl
+
+            def verified(ps, path, sid):
+                native_check(ps, path, sid)
+                checks.append((path, (path / clock.CONFIG).read_bytes()))
+
+            with patch.object(clock, 'check_stage_acl', side_effect=verified):
+                clock.publish_stage(ps, target, sid, {clock.ENTRY: b'fixture payload'}, raw)
+
+            staging = checks[0][0]
+            self.assertEqual(staging.parent, base)
+            self.assertNotEqual(staging, target)
+            self.assertEqual(checks, [(staging, b''), (staging, raw), (target, raw)])
+            self.assertEqual(list(base.iterdir()), [target])
 
 
 class Reply(io.BytesIO):

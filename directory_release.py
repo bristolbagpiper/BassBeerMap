@@ -441,6 +441,43 @@ def applied_alias(key, decision):
     return decision
 
 
+def owner_postcode_reference_matches(row, old, entry):
+    """Recognize the exact postcode alias recorded by a named CAMRA approval."""
+    key = venue_key(row)
+    pin = entry.get('verified_pin') or {}
+    issue = pin.get('metadata_issue') or {}
+    if (key not in entry['aliases'] or entry['current_key'] != venue_key(old)
+            or key != venue_key(dict(old, postcode=row['postcode'])) or not POSTCODE_RE.fullmatch(row['postcode'])
+            or pin.get('source') != 'owner-reviewed-camra' or issue.get('field') != 'postcode'
+            or issue.get('listed') != old['postcode'] or issue.get('reference') != row['postcode']
+            or issue.get('use_reference_for_directions') is True):
+        return False
+
+    approval = (entry.get('location_approvals') or [{}])[-1]
+    point = {axis: pin.get(axis) for axis in ('lat', 'lng')}
+    comment = approval.get('comment_id')
+    url = approval.get('review_url') or ''
+    source = issue.get('source_url')
+    if (approval.get('venue_key') != entry['current_key'] or approval.get('approved_point') != point
+            or not re.fullmatch(r'https://camra\.org\.uk/pubs/[a-z0-9-]+', str(source or ''))
+            or approval.get('source_url') != source or not approval.get('reviewed_by')
+            or type(comment) is not int or comment < 1
+            or not re.fullmatch(rf'https://github\.com/[^/\s]+/[^/\s]+/issues/[1-9]\d*#issuecomment-{comment}', url)):
+        return False
+
+    for item in active_evidence(pin):
+        if (item.get('source') == 'camra' and item.get('url') == source
+                and item.get('reference_postcode') == row['postcode'] and item.get('reference_coordinate') == point
+                and all(item.get(field) == approval.get(field) for field in ('review_url', 'reviewed_by', 'checked_at'))
+                and item.get('reference_name')
+                and ((item.get('match') == 'owner_reviewed_named_address_and_map' and item.get('reference_address'))
+                     or (item.get('match') == 'owner_reviewed_named_locality_and_map'
+                         and (item.get('reference_locality') or '').strip().casefold() == row['place_name'].casefold()))
+                and evidence_valid(dict(pin, evidence=[item]))):
+            return True
+    return False
+
+
 def reconcile(rows, registry, decisions, previous_rows=(), *, pdf_sha256=None):
     """Project the source while keeping unresolved identities local to their venues."""
     from pdf_identity import compact, normal, plan_identity_changes
@@ -519,8 +556,10 @@ def reconcile(rows, registry, decisions, previous_rows=(), *, pdf_sha256=None):
         fresh_alias = (decision and decision['previous_key'] == entry['current_key']
                        and applied_alias(key, decision) not in entry.get('identity_reviews', [])
                        and (not corrected or compact(decision['reference_postcode']) == compact(group[0]['postcode'])))
+        catches_up = (changed_key and len(group) == 1 and not corrected and key not in correction_decisions and not hold
+                      and owner_postcode_reference_matches(group[0], old, entry))
         # Remember the identity without silently replacing its accepted address.
-        if ((changed_key and (not fresh_alias or (address and address['venue_key'] != key)))
+        if ((changed_key and (not (fresh_alias or catches_up) or (address and address['venue_key'] != key)))
                 or (any(normal(row['country']) != normal(old.get('country')) for row in group)
                     and (address or entry.get('verified_pin')))):
             forced.setdefault(key, set()).add(identifier)

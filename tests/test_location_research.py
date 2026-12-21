@@ -74,6 +74,79 @@ class ResearchAndApprovalTests(unittest.TestCase):
         self.assertEqual(rows[0]['venue_id'], self.identifier)
         self.assertNotIn('metadata_issue', registry['venues'][self.identifier]['verified_pin'])
 
+    def test_pdf_catches_up_to_owner_review_with_current_listing_details(self):
+        source = dict(self.source, postcode='BS1 1AB')
+        with patch('approve_location.fetch_text'), patch('approve_location.parse_camra', return_value=source):
+            self.stage_approval()
+        approved = read_json(self.stage / 'venue-registry.json')
+        corrected = dict(self.listing, postcode='BS1 1AB', last='2026 Q4', notes='Garden open')
+        competing, _, report = reconcile([self.listing, corrected], approved, {}, [self.listing])
+        self.assertEqual(competing, [self.listing])
+        hold, = report['pdf_identity_holds'].values()
+        self.assertEqual(set(hold['observations']), {venue_key(self.listing), venue_key(corrected)})
+
+        rows, registry, report = reconcile([corrected], approved, {}, [self.listing])
+        self.assertEqual(report['errors'], [])
+        self.assertFalse(report['pdf_identity_holds'])
+        self.assertEqual(rows, [corrected])
+        entry = registry['venues'][self.identifier]
+        original_entry = approved['venues'][self.identifier]
+        pin = copy.deepcopy(original_entry['verified_pin'])
+        del pin['metadata_issue']
+        self.assertEqual(entry['verified_pin'], pin)
+        self.assertEqual(entry['location_approvals'], original_entry['location_approvals'])
+
+        replay, replay_registry, report = reconcile([corrected], registry, {}, rows)
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(replay, rows)
+        self.assertEqual(replay_registry, registry)
+
+        removed, inactive, report = reconcile([], registry, {}, rows)
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(removed, [])
+        disputed, _, report = reconcile([self.listing], inactive, {}, removed)
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(disputed, [])
+        self.assertIn(venue_key(self.listing), report['pdf_identity_holds'])
+        returned, _, report = reconcile([corrected], inactive, {}, removed)
+        self.assertFalse(report['pdf_identity_holds'])
+        self.assertEqual(returned, rows)
+
+    def test_postcode_alias_without_active_owner_proof_stays_on_hold(self):
+        source = dict(self.source, postcode='BS1 1AB')
+        with patch('approve_location.fetch_text'), patch('approve_location.parse_camra', return_value=source):
+            self.stage_approval()
+        approved = read_json(self.stage / 'venue-registry.json')
+        corrected = dict(self.listing, postcode='BS1 1AB')
+        key = venue_key(corrected)
+        for missing in ('inactive evidence', 'missing receipt', 'wrong point', 'wrong reference postcode',
+                        'disputed pin', 'old address scope', 'directions only'):
+            with self.subTest(missing=missing):
+                registry = copy.deepcopy(approved)
+                entry = registry['venues'][self.identifier]
+                pin = entry['verified_pin']
+                if missing == 'inactive evidence':
+                    pin['evidence'][0]['disposition'] = 'superseded_by_source_refresh'
+                    pin['evidence'].append(dict(pin['evidence'][0], disposition='rejected'))
+                elif missing == 'missing receipt':
+                    entry['location_approvals'] = []
+                elif missing == 'wrong point':
+                    entry['location_approvals'][0]['approved_point']['lat'] += 0.0001
+                elif missing == 'wrong reference postcode':
+                    pin['evidence'][0]['reference_postcode'] = 'BS1 1AD'
+                elif missing == 'disputed pin':
+                    pin['review_required'] = True
+                elif missing == 'old address scope':
+                    entry['reviewed_postal_address'] = {'venue_key': venue_key(self.listing),
+                        'street': self.source['address'], 'postcode': self.listing['postcode']}
+                else:
+                    pin['metadata_issue']['use_reference_for_directions'] = True
+                rows, held, report = reconcile([corrected], registry, {}, [self.listing])
+                self.assertEqual(report['errors'], [])
+                self.assertEqual(rows, [self.listing])
+                self.assertIn(key, report['pdf_identity_holds'])
+                self.assertEqual(held['venues'], registry['venues'])
+
     def test_owner_can_review_recorded_full_source_name_variant(self):
         source = dict(self.source, name='Example Inn Rose Lane, Bristol - Local Pub')
         self.registry['venues'][self.identifier]['location_research'] = {'proposals': [dict(source, url=self.url)]}

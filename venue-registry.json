@@ -14409,6 +14409,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2026-12-21",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -14417,7 +14424,9 @@
         "place_name": "Forsbrook",
         "postcode": "ST11 9BX",
         "pub_name": "Roebuck Inn",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -14432,7 +14441,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-b77e6566-4f76-5238-b933-edde55b6da8a"
       },
@@ -20607,6 +20616,535 @@
       },
       "source_sha256": "fd8b8142a980df2e5ec724b7812be7afe9445b67cd413a280bf2b1bc85c753f4",
       "survivor": "v-048cf24b-712c-540b-adf4-69019d361865"
+    },
+    "v-b77e6566-4f76-5238-b933-edde55b6da8a": {
+      "authority": {
+        "binding": "54a2f9a0a536ece4d448578d6a0f64623dcf6dbc482163a4508b871458f72ec6",
+        "confirmation": 7889202876,
+        "issue": 94,
+        "issue_id": 7007720518,
+        "originals": "1dd465b5e33b770d03a07fab1bd82789cdef14251043d59819ce8d44ee2fb0ca",
+        "premises_anchor": {
+          "body": "### Duplicate evidence recorded\n\n- Same saved venue point and street, with matching business evidence.\n- The directory or a bound Google business panel associates CID 5115837639858896659 with both IDs.\n\n<!-- bass-pin-duplicate-record:v1:7007720518:v-b77e6566-4f76-5238-b933-edde55b6da8a:v-c6c3244b-77ac-5da3-bdb3-27f94da4b0ab:ff1bbedca32bdc5773a257a07d7d23054dfc84d6c9fb713ae2df5ae6c2b86b5f -->",
+          "created_at": "2026-12-14T18:00:16Z",
+          "html_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/94#issuecomment-7708785424",
+          "id": 7708785424,
+          "issue_url": "https://api.github.com/repos/bristolbagpiper/BassBeerMap/issues/94",
+          "node_id": "IC_kwDOR3Ktm88AAAABy3q7EA",
+          "performed_via_github_app": {
+            "created_at": "2018-07-30T09:30:17Z",
+            "description": "Automate your workflow from idea to production",
+            "events": [
+              "branch_protection_rule",
+              "check_run",
+              "check_suite",
+              "create",
+              "delete",
+              "deployment",
+              "deployment_status",
+              "discussion",
+              "discussion_comment",
+              "fork",
+              "gollum",
+              "issues",
+              "issue_comment",
+              "label",
+              "merge_group",
+              "milestone",
+              "page_build",
+              "public",
+              "pull_request",
+              "pull_request_review",
+              "pull_request_review_comment",
+              "push",
+              "registry_package",
+              "release",
+              "repository",
+              "repository_dispatch",
+              "status",
+              "watch",
+              "workflow_dispatch",
+              "workflow_run"
+            ],
+            "external_url": "https://help.github.com/en/actions",
+            "html_url": "https://github.com/apps/github-actions",
+            "id": 15368,
+            "name": "GitHub Actions",
+            "node_id": "MDM6QXBwMTUzNjg=",
+            "owner": {
+              "avatar_url": "https://avatars.githubusercontent.com/u/9919?v=4",
+              "events_url": "https://api.github.com/users/github/events{/privacy}",
+              "followers_url": "https://api.github.com/users/github/followers",
+              "following_url": "https://api.github.com/users/github/following{/other_user}",
+              "gists_url": "https://api.github.com/users/github/gists{/gist_id}",
+              "gravatar_id": "",
+              "html_url": "https://github.com/github",
+              "id": 9919,
+              "login": "github",
+              "node_id": "MDEyOk9yZ2FuaXphdGlvbjk5MTk=",
+              "organizations_url": "https://api.github.com/users/github/orgs",
+              "received_events_url": "https://api.github.com/users/github/received_events",
+              "repos_url": "https://api.github.com/users/github/repos",
+              "site_admin": false,
+              "starred_url": "https://api.github.com/users/github/starred{/owner}{/repo}",
+              "subscriptions_url": "https://api.github.com/users/github/subscriptions",
+              "type": "Organization",
+              "url": "https://api.github.com/users/github",
+              "user_view_type": "public"
+            },
+            "permissions": {
+              "actions": "write",
+              "administration": "read",
+              "artifact_metadata": "write",
+              "attestations": "write",
+              "checks": "write",
+              "code_quality": "write",
+              "contents": "write",
+              "copilot_requests": "write",
+              "deployments": "write",
+              "discussions": "write",
+              "drives": "write",
+              "issues": "write",
+              "merge_queues": "write",
+              "metadata": "read",
+              "models": "read",
+              "packages": "write",
+              "pages": "write",
+              "pull_requests": "write",
+              "repository_hooks": "write",
+              "repository_projects": "write",
+              "security_events": "write",
+              "statuses": "write",
+              "vulnerability_alerts": "read"
+            },
+            "slug": "github-actions",
+            "updated_at": "2026-06-18T16:17:48Z"
+          },
+          "updated_at": "2026-12-14T18:00:16Z",
+          "user": {
+            "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
+            "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events{/privacy}",
+            "followers_url": "https://api.github.com/users/github-actions%5Bbot%5D/followers",
+            "following_url": "https://api.github.com/users/github-actions%5Bbot%5D/following{/other_user}",
+            "gists_url": "https://api.github.com/users/github-actions%5Bbot%5D/gists{/gist_id}",
+            "gravatar_id": "",
+            "html_url": "https://github.com/apps/github-actions",
+            "id": 41898282,
+            "login": "github-actions[bot]",
+            "node_id": "MDM6Qm90NDE4OTgyODI=",
+            "organizations_url": "https://api.github.com/users/github-actions%5Bbot%5D/orgs",
+            "received_events_url": "https://api.github.com/users/github-actions%5Bbot%5D/received_events",
+            "repos_url": "https://api.github.com/users/github-actions%5Bbot%5D/repos",
+            "site_admin": false,
+            "starred_url": "https://api.github.com/users/github-actions%5Bbot%5D/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/github-actions%5Bbot%5D/subscriptions",
+            "type": "Bot",
+            "url": "https://api.github.com/users/github-actions%5Bbot%5D",
+            "user_view_type": "public"
+          }
+        },
+        "premises_cid": "5115837639858896659",
+        "presentation_sha256": "d81487c77a578b2c059d6825971d03d38828d9638771ea9a9bac6ef75abd4031",
+        "proposal": 7875852134,
+        "reply": 7889168721
+      },
+      "base": "51cb86b3194138fa6c4b5f096c7ecf089a355ab4",
+      "locations": {
+        "v-b77e6566-4f76-5238-b933-edde55b6da8a": {
+          "checked_at": "2026-11-23",
+          "directions_address": {
+            "checked_at": "2026-11-23",
+            "postcode": "ST11 9BX",
+            "street": "21 Cheadle Road"
+          },
+          "google_listing": {
+            "maps_url": "https://www.google.com/maps?cid=5115837639858896659"
+          },
+          "lat": 52.970962,
+          "lng": -2.053606,
+          "postcode_location": {
+            "lat": 52.970655,
+            "lng": -2.054545
+          },
+          "precision": "venue",
+          "premises_precision": "building"
+        },
+        "v-c6c3244b-77ac-5da3-bdb3-27f94da4b0ab": {
+          "checked_at": "2026-12-03",
+          "directions_address": {
+            "checked_at": "2026-12-03",
+            "postcode": "ST11 9BX",
+            "street": "21 Cheadle Road"
+          },
+          "lat": 52.970962,
+          "lng": -2.053606,
+          "new_or_returning": true,
+          "postcode_location": {
+            "lat": 52.970655,
+            "lng": -2.054545
+          },
+          "precision": "venue",
+          "premises_precision": "reference"
+        }
+      },
+      "observations": {
+        "v-b77e6566-4f76-5238-b933-edde55b6da8a": {
+          "area": "Staffordshire",
+          "country": "England",
+          "dispense": "H",
+          "last": "2026 Q2",
+          "notes": "",
+          "pg": "Perm",
+          "place_name": "Forsbrook",
+          "postcode": "ST11 9BX",
+          "pub_name": "Roebuck Inn"
+        },
+        "v-c6c3244b-77ac-5da3-bdb3-27f94da4b0ab": {
+          "area": "Staffordshire",
+          "country": "England",
+          "dispense": "H",
+          "last": "2026 Q4",
+          "notes": "",
+          "pg": "Perm",
+          "place_name": "Stoke: Forsbrook",
+          "postcode": "ST11 9BX",
+          "pub_name": "Roebuck"
+        }
+      },
+      "retired_entry": {
+        "aliases": [
+          "roebuck inn|forsbrook|st11 9bx"
+        ],
+        "current_key": "roebuck inn|forsbrook|st11 9bx",
+        "google_check": {
+          "binding": [
+            "Roebuck Inn",
+            "Forsbrook",
+            "ST11 9BX",
+            52.970962,
+            -2.053606
+          ],
+          "date": "2026-11-27",
+          "outcome": "named_listing"
+        },
+        "google_listing": {
+          "checked_at": "2026-11-27",
+          "maps_url": "https://www.google.com/maps?cid=5115837639858896659",
+          "place_name": "Forsbrook",
+          "postcode": "ST11 9BX",
+          "pub_name": "Roebuck Inn"
+        },
+        "independent_location_check": {
+          "actionable": false,
+          "checked_at": "2026-11-26",
+          "comparisons": [
+            {
+              "address": "Cheadle Road, Forsbrook, Stoke-On-Trent",
+              "difference_metres": 74.7,
+              "lat": 52.9706001281738,
+              "lng": -2.05454611778259,
+              "name": "Roebuck Inn",
+              "postcode": "ST11 9BX",
+              "queried_postcode": "ST11 9BX",
+              "status": "coordinate_disagreement",
+              "url": "https://ratings.food.gov.uk/business/1259581"
+            }
+          ],
+          "confidence": "existing_evidence_needs_corroboration",
+          "independent_of_pin": true,
+          "listing": {
+            "postcode": "ST11 9BX",
+            "pub_name": "Roebuck Inn"
+          },
+          "manual_action_required": false,
+          "next_action": "No pin check requested.",
+          "owner_pin_confirmed": false,
+          "owner_reviewed": false,
+          "pin": {
+            "lat": 52.970962,
+            "lng": -2.053606
+          },
+          "priority": 2,
+          "reasons": [],
+          "reference": {
+            "address": "Cheadle Road, Forsbrook, Stoke-On-Trent",
+            "difference_metres": 74.7,
+            "lat": 52.9706001281738,
+            "lng": -2.05454611778259,
+            "name": "Roebuck Inn",
+            "postcode": "ST11 9BX",
+            "queried_postcode": "ST11 9BX",
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/1259581"
+          },
+          "review_category": "informational",
+          "status": "coordinate_disagreement",
+          "warnings": [
+            "FSA coordinate is 74.7m from the accepted pin; informational only because the FSA geocode may be approximate"
+          ]
+        },
+        "listing": {
+          "area": "Staffordshire",
+          "country": "England",
+          "dispense": "H",
+          "last": "2026 Q2",
+          "notes": "",
+          "pg": "Perm",
+          "place_name": "Forsbrook",
+          "postcode": "ST11 9BX",
+          "pub_name": "Roebuck Inn"
+        },
+        "verification_attempt": {
+          "checked_at": "2026-11-23",
+          "evidence": {
+            "checked_at": "2026-11-23",
+            "difference_metres": 0.0,
+            "match": "venue_name_and_full_postcode",
+            "reference_address": "21 Cheadle Road",
+            "reference_coordinate": {
+              "lat": 52.970962,
+              "lng": -2.053606
+            },
+            "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
+            "reference_postcode": "ST11 9BX",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/143885"
+          },
+          "sources": {
+            "camra": {
+              "status": "confirmed",
+              "url": "https://camra.org.uk/pubs/143885"
+            }
+          },
+          "status": "confirmed"
+        },
+        "verified_pin": {
+          "evidence": [
+            {
+              "checked_at": "2026-10-24",
+              "difference_metres": 0.0,
+              "disposition": "superseded_by_source_refresh",
+              "match": "venue_name_and_full_postcode",
+              "reference_address": "21 Cheadle Road",
+              "reference_coordinate": {
+                "lat": 52.970962,
+                "lng": -2.053606
+              },
+              "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
+              "reference_postcode": "ST11 9BX",
+              "source": "camra",
+              "url": "https://camra.org.uk/pubs/143885"
+            },
+            {
+              "checked_at": "2026-11-03",
+              "difference_metres": 0.0,
+              "disposition": "superseded_by_source_refresh",
+              "match": "venue_name_and_full_postcode",
+              "reference_address": "21 Cheadle Road",
+              "reference_coordinate": {
+                "lat": 52.970962,
+                "lng": -2.053606
+              },
+              "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
+              "reference_postcode": "ST11 9BX",
+              "source": "camra",
+              "url": "https://camra.org.uk/pubs/143885"
+            },
+            {
+              "checked_at": "2026-11-11",
+              "difference_metres": 0.0,
+              "disposition": "superseded_by_source_refresh",
+              "match": "venue_name_and_full_postcode",
+              "reference_address": "21 Cheadle Road",
+              "reference_coordinate": {
+                "lat": 52.970962,
+                "lng": -2.053606
+              },
+              "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
+              "reference_postcode": "ST11 9BX",
+              "source": "camra",
+              "url": "https://camra.org.uk/pubs/143885"
+            },
+            {
+              "checked_at": "2026-11-23",
+              "difference_metres": 0.0,
+              "match": "venue_name_and_full_postcode",
+              "reference_address": "21 Cheadle Road",
+              "reference_coordinate": {
+                "lat": 52.970962,
+                "lng": -2.053606
+              },
+              "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
+              "reference_postcode": "ST11 9BX",
+              "source": "camra",
+              "url": "https://camra.org.uk/pubs/143885"
+            }
+          ],
+          "lat": 52.970962,
+          "lng": -2.053606,
+          "premises_review": {
+            "basis": "The public road view and aerial comparison identify the venue at the recorded building.",
+            "building_url": "https://www.openstreetmap.org/way/686357875",
+            "checked_at": "2026-11-27",
+            "external_premises_checks": {
+              "numbered_address": [
+                "https://camra.org.uk/pubs/143885"
+              ]
+            },
+            "geometry_feature": "way/686357875",
+            "identity_sources": [
+              "https://www.google.com/maps/@?api=1&map_action=pano&pano=sTl5ufAuObInqSsUX-8RiQ&heading=304&pitch=0&fov=75",
+              "https://camra.org.uk/pubs/143885"
+            ],
+            "os_openmap_buildings": [
+              "SJ_BUILDING.SHP#665749"
+            ],
+            "point": {
+              "lat": 52.970962,
+              "lng": -2.053606
+            },
+            "precision": "building",
+            "sources": [
+              "https://www.openstreetmap.org/way/686357875",
+              "https://camra.org.uk/pubs/143885",
+              "https://osdatahub.os.uk/downloads/open/OpenMapLocal",
+              "https://www.google.com/maps/@?api=1&map_action=pano&pano=sTl5ufAuObInqSsUX-8RiQ&heading=304&pitch=0&fov=75"
+            ],
+            "venue_key": "roebuck inn|forsbrook|st11 9bx"
+          },
+          "source": "camra-pubs-location-audit"
+        }
+      },
+      "retired_record_sha256": "82260e650322c9b4b275931ccdcd0c2bcbd834fde546c956f1aff40f467661e5",
+      "retired_review": {
+        "active": false,
+        "first_seen": "2026-10-09",
+        "history": [
+          {
+            "date": "2026-10-09",
+            "reasons": [
+              "FSA named-address coordinate is 74.7m from the displayed pin; geocode may be approximate"
+            ],
+            "status": "review_needed"
+          },
+          {
+            "date": "2026-10-09",
+            "reasons": [],
+            "status": "resolved"
+          }
+        ],
+        "last_checked": "2026-11-26",
+        "manual_action_required": false,
+        "next_action": "No pin check requested",
+        "place_name": "Forsbrook",
+        "postcode": "ST11 9BX",
+        "pub_name": "Roebuck Inn",
+        "reasons": [],
+        "reference": {},
+        "research": {},
+        "review_category": "confirmed",
+        "source_checks": {
+          "camra": {
+            "status": "confirmed",
+            "url": "https://camra.org.uk/pubs/143885"
+          },
+          "fsa_independent": {
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/1259581"
+          }
+        },
+        "source_error": null,
+        "status": "resolved",
+        "unverified": false,
+        "venue_id": "v-b77e6566-4f76-5238-b933-edde55b6da8a"
+      },
+      "source_sha256": "fd8b8142a980df2e5ec724b7812be7afe9445b67cd413a280bf2b1bc85c753f4",
+      "survivor": "v-c6c3244b-77ac-5da3-bdb3-27f94da4b0ab",
+      "survivor_entry": {
+        "aliases": [
+          "roebuck|stoke: forsbrook|st11 9bx"
+        ],
+        "current_key": "roebuck|stoke: forsbrook|st11 9bx",
+        "google_check": {
+          "binding": [
+            "Roebuck",
+            "Stoke: Forsbrook",
+            "ST11 9BX",
+            52.970962,
+            -2.053606
+          ],
+          "date": "2026-12-03",
+          "outcome": "identity_conflict"
+        },
+        "listing": {
+          "area": "Staffordshire",
+          "country": "England",
+          "dispense": "H",
+          "last": "2026 Q4",
+          "notes": "",
+          "pg": "Perm",
+          "place_name": "Stoke: Forsbrook",
+          "postcode": "ST11 9BX",
+          "pub_name": "Roebuck"
+        },
+        "verification_attempt": {
+          "checked_at": "2026-12-03",
+          "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+          "source_warnings": [],
+          "sources": {
+            "camra": {
+              "address": "21 Cheadle Road",
+              "lat": 52.970962,
+              "lng": -2.053606,
+              "locality": "Forsbrook",
+              "name": "Roebuck Inn, Forsbrook - Village Local with Garden",
+              "postcode": "ST11 9BX",
+              "status": "matched",
+              "url": "https://camra.org.uk/pubs/143885"
+            },
+            "fsa": {
+              "difference_metres": 74.7,
+              "lat": 52.9706001281738,
+              "lng": -2.05454611778259,
+              "status": "coordinate_disagreement",
+              "url": "https://ratings.food.gov.uk/business/1259581"
+            }
+          },
+          "status": "confirmed"
+        },
+        "verified_pin": {
+          "additional_checks": {
+            "fsa": {
+              "difference_metres": 74.7,
+              "lat": 52.9706001281738,
+              "lng": -2.05454611778259,
+              "status": "coordinate_disagreement",
+              "url": "https://ratings.food.gov.uk/business/1259581"
+            }
+          },
+          "evidence": [
+            {
+              "checked_at": "2026-12-03",
+              "match": "primary_named_venue_full_postcode_and_address",
+              "reference_address": "21 Cheadle Road",
+              "reference_coordinate": {
+                "lat": 52.970962,
+                "lng": -2.053606
+              },
+              "reference_locality": "Forsbrook",
+              "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
+              "reference_postcode": "ST11 9BX",
+              "source": "camra",
+              "url": "https://camra.org.uk/pubs/143885"
+            }
+          ],
+          "lat": 52.970962,
+          "lng": -2.053606,
+          "source": "camra-primary"
+        }
+      },
+      "survivor_record_sha256": "f706fe1bc73e24adfefc8b543d570329e6a8ad84c4d014475f52ed08b98259fd",
+      "survivor_review": null
     }
   },
   "schema_version": 1,
@@ -192226,210 +192764,6 @@
         "source": "reviewed-premises-location"
       }
     },
-    "v-b77e6566-4f76-5238-b933-edde55b6da8a": {
-      "aliases": [
-        "roebuck inn|forsbrook|st11 9bx"
-      ],
-      "current_key": "roebuck inn|forsbrook|st11 9bx",
-      "google_check": {
-        "binding": [
-          "Roebuck Inn",
-          "Forsbrook",
-          "ST11 9BX",
-          52.970962,
-          -2.053606
-        ],
-        "date": "2026-11-27",
-        "outcome": "named_listing"
-      },
-      "google_listing": {
-        "checked_at": "2026-11-27",
-        "maps_url": "https://www.google.com/maps?cid=5115837639858896659",
-        "place_name": "Forsbrook",
-        "postcode": "ST11 9BX",
-        "pub_name": "Roebuck Inn"
-      },
-      "independent_location_check": {
-        "actionable": false,
-        "checked_at": "2026-11-26",
-        "comparisons": [
-          {
-            "address": "Cheadle Road, Forsbrook, Stoke-On-Trent",
-            "difference_metres": 74.7,
-            "lat": 52.9706001281738,
-            "lng": -2.05454611778259,
-            "name": "Roebuck Inn",
-            "postcode": "ST11 9BX",
-            "queried_postcode": "ST11 9BX",
-            "status": "coordinate_disagreement",
-            "url": "https://ratings.food.gov.uk/business/1259581"
-          }
-        ],
-        "confidence": "existing_evidence_needs_corroboration",
-        "independent_of_pin": true,
-        "listing": {
-          "postcode": "ST11 9BX",
-          "pub_name": "Roebuck Inn"
-        },
-        "manual_action_required": false,
-        "next_action": "No pin check requested.",
-        "owner_pin_confirmed": false,
-        "owner_reviewed": false,
-        "pin": {
-          "lat": 52.970962,
-          "lng": -2.053606
-        },
-        "priority": 2,
-        "reasons": [],
-        "reference": {
-          "address": "Cheadle Road, Forsbrook, Stoke-On-Trent",
-          "difference_metres": 74.7,
-          "lat": 52.9706001281738,
-          "lng": -2.05454611778259,
-          "name": "Roebuck Inn",
-          "postcode": "ST11 9BX",
-          "queried_postcode": "ST11 9BX",
-          "status": "coordinate_disagreement",
-          "url": "https://ratings.food.gov.uk/business/1259581"
-        },
-        "review_category": "informational",
-        "status": "coordinate_disagreement",
-        "warnings": [
-          "FSA coordinate is 74.7m from the accepted pin; informational only because the FSA geocode may be approximate"
-        ]
-      },
-      "listing": {
-        "area": "Staffordshire",
-        "country": "England",
-        "dispense": "H",
-        "last": "2026 Q2",
-        "notes": "",
-        "pg": "Perm",
-        "place_name": "Forsbrook",
-        "postcode": "ST11 9BX",
-        "pub_name": "Roebuck Inn"
-      },
-      "verification_attempt": {
-        "checked_at": "2026-11-23",
-        "evidence": {
-          "checked_at": "2026-11-23",
-          "difference_metres": 0.0,
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "21 Cheadle Road",
-          "reference_coordinate": {
-            "lat": 52.970962,
-            "lng": -2.053606
-          },
-          "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
-          "reference_postcode": "ST11 9BX",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/143885"
-        },
-        "sources": {
-          "camra": {
-            "status": "confirmed",
-            "url": "https://camra.org.uk/pubs/143885"
-          }
-        },
-        "status": "confirmed"
-      },
-      "verified_pin": {
-        "evidence": [
-          {
-            "checked_at": "2026-10-24",
-            "difference_metres": 0.0,
-            "disposition": "superseded_by_source_refresh",
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "21 Cheadle Road",
-            "reference_coordinate": {
-              "lat": 52.970962,
-              "lng": -2.053606
-            },
-            "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
-            "reference_postcode": "ST11 9BX",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/143885"
-          },
-          {
-            "checked_at": "2026-11-03",
-            "difference_metres": 0.0,
-            "disposition": "superseded_by_source_refresh",
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "21 Cheadle Road",
-            "reference_coordinate": {
-              "lat": 52.970962,
-              "lng": -2.053606
-            },
-            "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
-            "reference_postcode": "ST11 9BX",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/143885"
-          },
-          {
-            "checked_at": "2026-11-11",
-            "difference_metres": 0.0,
-            "disposition": "superseded_by_source_refresh",
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "21 Cheadle Road",
-            "reference_coordinate": {
-              "lat": 52.970962,
-              "lng": -2.053606
-            },
-            "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
-            "reference_postcode": "ST11 9BX",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/143885"
-          },
-          {
-            "checked_at": "2026-11-23",
-            "difference_metres": 0.0,
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "21 Cheadle Road",
-            "reference_coordinate": {
-              "lat": 52.970962,
-              "lng": -2.053606
-            },
-            "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
-            "reference_postcode": "ST11 9BX",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/143885"
-          }
-        ],
-        "lat": 52.970962,
-        "lng": -2.053606,
-        "premises_review": {
-          "basis": "The public road view and aerial comparison identify the venue at the recorded building.",
-          "building_url": "https://www.openstreetmap.org/way/686357875",
-          "checked_at": "2026-11-27",
-          "external_premises_checks": {
-            "numbered_address": [
-              "https://camra.org.uk/pubs/143885"
-            ]
-          },
-          "geometry_feature": "way/686357875",
-          "identity_sources": [
-            "https://www.google.com/maps/@?api=1&map_action=pano&pano=sTl5ufAuObInqSsUX-8RiQ&heading=304&pitch=0&fov=75",
-            "https://camra.org.uk/pubs/143885"
-          ],
-          "os_openmap_buildings": [
-            "SJ_BUILDING.SHP#665749"
-          ],
-          "point": {
-            "lat": 52.970962,
-            "lng": -2.053606
-          },
-          "precision": "building",
-          "sources": [
-            "https://www.openstreetmap.org/way/686357875",
-            "https://camra.org.uk/pubs/143885",
-            "https://osdatahub.os.uk/downloads/open/OpenMapLocal",
-            "https://www.google.com/maps/@?api=1&map_action=pano&pano=sTl5ufAuObInqSsUX-8RiQ&heading=304&pitch=0&fov=75"
-          ],
-          "venue_key": "roebuck inn|forsbrook|st11 9bx"
-        },
-        "source": "camra-pubs-location-audit"
-      }
-    },
     "v-b7c11321-26c2-50f7-bf51-278b423daa8f": {
       "aliases": [
         "weavers arms|bulkington|cv12 9jz"
@@ -205088,6 +205422,13 @@
         "date": "2026-12-03",
         "outcome": "identity_conflict"
       },
+      "google_listing": {
+        "checked_at": "2026-11-27",
+        "maps_url": "https://www.google.com/maps?cid=5115837639858896659",
+        "place_name": "Forsbrook",
+        "postcode": "ST11 9BX",
+        "pub_name": "Roebuck Inn"
+      },
       "listing": {
         "area": "Staffordshire",
         "country": "England",
@@ -205152,6 +205493,36 @@
         ],
         "lat": 52.970962,
         "lng": -2.053606,
+        "premises_review": {
+          "basis": "The public road view and aerial comparison identify the venue at the recorded building.",
+          "building_url": "https://www.openstreetmap.org/way/686357875",
+          "checked_at": "2026-11-27",
+          "external_premises_checks": {
+            "numbered_address": [
+              "https://camra.org.uk/pubs/143885"
+            ]
+          },
+          "geometry_feature": "way/686357875",
+          "identity_sources": [
+            "https://www.google.com/maps/@?api=1&map_action=pano&pano=sTl5ufAuObInqSsUX-8RiQ&heading=304&pitch=0&fov=75",
+            "https://camra.org.uk/pubs/143885"
+          ],
+          "os_openmap_buildings": [
+            "SJ_BUILDING.SHP#665749"
+          ],
+          "point": {
+            "lat": 52.970962,
+            "lng": -2.053606
+          },
+          "precision": "building",
+          "sources": [
+            "https://www.openstreetmap.org/way/686357875",
+            "https://camra.org.uk/pubs/143885",
+            "https://osdatahub.os.uk/downloads/open/OpenMapLocal",
+            "https://www.google.com/maps/@?api=1&map_action=pano&pano=sTl5ufAuObInqSsUX-8RiQ&heading=304&pitch=0&fov=75"
+          ],
+          "venue_key": "roebuck inn|forsbrook|st11 9bx"
+        },
         "source": "camra-primary"
       }
     },

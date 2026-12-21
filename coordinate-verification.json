@@ -1,6 +1,6 @@
 {
   "counts": {
-    "verified_venue": 1118
+    "verified_venue": 1117
   },
   "generated_at": "2026-12-21",
   "policy": {
@@ -9,7 +9,7 @@
   },
   "premises_counts": {
     "building": 809,
-    "reference": 163,
+    "reference": 162,
     "site": 146
   },
   "records": {
@@ -59543,79 +59543,6 @@
       "status": "verified_venue",
       "venue_id": "v-1317a9d6-3297-5920-aa3b-fb04e14b4fdc"
     },
-    "roebuck inn|forsbrook|st11 9bx": {
-      "coordinate_source": "camra-pubs-location-audit",
-      "display_precision": "venue",
-      "evidence": [
-        {
-          "checked_at": "2026-10-24",
-          "difference_metres": 0.0,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "21 Cheadle Road",
-          "reference_coordinate": {
-            "lat": 52.970962,
-            "lng": -2.053606
-          },
-          "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
-          "reference_postcode": "ST11 9BX",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/143885"
-        },
-        {
-          "checked_at": "2026-11-03",
-          "difference_metres": 0.0,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "21 Cheadle Road",
-          "reference_coordinate": {
-            "lat": 52.970962,
-            "lng": -2.053606
-          },
-          "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
-          "reference_postcode": "ST11 9BX",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/143885"
-        },
-        {
-          "checked_at": "2026-11-11",
-          "difference_metres": 0.0,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "21 Cheadle Road",
-          "reference_coordinate": {
-            "lat": 52.970962,
-            "lng": -2.053606
-          },
-          "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
-          "reference_postcode": "ST11 9BX",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/143885"
-        },
-        {
-          "checked_at": "2026-11-23",
-          "difference_metres": 0.0,
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "21 Cheadle Road",
-          "reference_coordinate": {
-            "lat": 52.970962,
-            "lng": -2.053606
-          },
-          "reference_name": "Roebuck Inn, Forsbrook - Village Local with Garden",
-          "reference_postcode": "ST11 9BX",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/143885"
-        }
-      ],
-      "lat": 52.970962,
-      "lng": -2.053606,
-      "place_name": "Forsbrook",
-      "postcode": "ST11 9BX",
-      "premises_precision": "building",
-      "pub_name": "Roebuck Inn",
-      "status": "verified_venue",
-      "venue_id": "v-b77e6566-4f76-5238-b933-edde55b6da8a"
-    },
     "roebuck|burton u-t: central|de14 1bt": {
       "coordinate_source": "camra-pubs-location-audit",
       "display_precision": "venue",
@@ -59800,7 +59727,7 @@
       "lng": -2.053606,
       "place_name": "Stoke: Forsbrook",
       "postcode": "ST11 9BX",
-      "premises_precision": "reference",
+      "premises_precision": "building",
       "pub_name": "Roebuck",
       "status": "verified_venue",
       "venue_id": "v-c6c3244b-77ac-5da3-bdb3-27f94da4b0ab"

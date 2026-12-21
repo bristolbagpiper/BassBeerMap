@@ -14408,6 +14408,13 @@
           "date": "2026-10-09",
           "reasons": [],
           "status": "resolved"
+        },
+        {
+          "date": "2026-12-21",
+          "reasons": [
+            "Venue removed from the current directory"
+          ],
+          "status": "removed"
         }
       ],
       "last_checked": "2026-11-26",
@@ -14416,7 +14423,9 @@
       "place_name": "Forsbrook",
       "postcode": "ST11 9BX",
       "pub_name": "Roebuck Inn",
-      "reasons": [],
+      "reasons": [
+        "Venue removed from the current directory"
+      ],
       "reference": {},
       "research": {},
       "review_category": "confirmed",
@@ -14431,7 +14440,7 @@
         }
       },
       "source_error": null,
-      "status": "resolved",
+      "status": "removed",
       "unverified": false,
       "venue_id": "v-b77e6566-4f76-5238-b933-edde55b6da8a"
     },

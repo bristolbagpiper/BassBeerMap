@@ -8,7 +8,8 @@ import unicodedata
 from dataclasses import dataclass, replace
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
-from directory_release import active_evidence, distance_metres, point_valid, reviewed_trading_name
+from directory_release import (REDIRECTS, active_evidence, checked_redirects, distance_metres, point_valid,
+                               redirect_counterpart, reviewed_trading_name)
 from hermes_google_browser import GOOGLE_CHALLENGE, _point_from_url
 from owner_location_review import primary_title
 from venue_owner_intent import POSTCODE, google_cid, postcode, words
@@ -489,6 +490,19 @@ def observe_primary(row, location, entry, registry, cid=None, *, browser=anonymo
     if (not isinstance(venues, dict) or not isinstance(venue, str) or not venue or venues.get(venue) != entry or
             not (_name(name) and locality and CODE.fullmatch(code))):
         raise MapsHold(AMBIGUOUS + 'invalid-venue-context')
+    redirects = registry.get(REDIRECTS, {})
+    if any(record['survivor'] == venue for record in redirects.values()):
+        try:
+            counterpart = redirect_counterpart(row, checked_redirects(registry))
+        except (KeyError, TypeError, ValueError) as error:
+            raise MapsHold(AMBIGUOUS + 'invalid-venue-context') from error
+        if counterpart:
+            other_town, _, other_district = counterpart['place_name'].partition(':')
+            if other_town := words(other_town):
+                locality.add(other_town)
+            if (other_district := words(other_district)) and other_district not in {
+                    'central', 'city centre', 'town centre', 'north', 'south', 'east', 'west'}:
+                locality.add(other_district)
 
     public = location.get('google_listing') or {}
     stored = entry.get('google_listing') or {}

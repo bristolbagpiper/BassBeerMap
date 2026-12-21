@@ -5,7 +5,8 @@ import json
 import re
 from datetime import date, datetime
 
-from venue_review_cases import BINDING, BOT, DIGEST, MANAGED_END, MARKER, SHA, VENUE_ID, digest, owner_user, trusted_issue
+from venue_review_cases import (BINDING, BOT, DIGEST, MANAGED_END, MARKER, SHA, VENUE_ID, WRITABLE_VENUE_KINDS,
+                                digest, owner_user, trusted_issue)
 
 
 REPOSITORY = 'bristolbagpiper/BassBeerMap'
@@ -60,7 +61,8 @@ def identity(issue):
     body = issue['body']
     venues = MARKER.findall(body)
     trading = TRADING.search(body)
-    if len(venues) == 1 and not trading and '<!-- bassbeermap-notification-state:' not in body:
+    if (len(venues) == 1 and venues[0][0] in WRITABLE_VENUE_KINDS
+            and not trading and '<!-- bassbeermap-notification-state:' not in body):
         return (*venues[0], None)
     if trading and not venues and bot(issue.get('user')):
         try:
@@ -129,6 +131,8 @@ def bound_case(issue, tag, cases, bundle):
         if state.get('decision') or state.get('attempt') or state.get('verified') or bundle['trading_notices'].get(venue) != state['notice']:
             return None
         return digest(state['notice'])
+    if kind not in WRITABLE_VENUE_KINDS:
+        return None
     case = cases.get((kind, venue))
     bindings = BINDING.findall(issue['body'])
     if case and len(bindings) == 1 and bindings[0][1] == case['digest'] and MANAGED_END in issue['body']:

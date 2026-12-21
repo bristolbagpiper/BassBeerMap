@@ -8,10 +8,22 @@ import { deflateSync } from 'node:zlib';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { runWorkflow } = await import(pathToFileURL(path.join(root, 'trading_notice_workflow.mjs')));
 const { caseKey, readCase } = await import(pathToFileURL(path.join(root, 'trading_notice_review.mjs')));
+const { venueMarker } = await import(pathToFileURL(path.join(root, 'venue_reply_follow_up.mjs')));
 const OWNER = { id: 17, login: 'repo-owner', type: 'User' };
 const BOT = { id: 41898282, login: 'github-actions[bot]', type: 'Bot' };
 const COMMIT = 'a'.repeat(40);
 const DEC_03 = Date.parse('2026-12-03T12:00:00Z');
+
+test('evidence-only PDF identity markers cannot route actionable venue follow-up', () => {
+  const id = 'v-01234567-abcd-1234-abcd-0123456789ab';
+  const evidenceOnly = `<!-- bass-venue-review:pdf-identity:${id} -->`;
+  const coordinate = `<!-- bass-venue-review:coordinate:${id} -->`;
+  const issue = { state: 'open', user: BOT };
+  const bot = user => user.id === BOT.id;
+  assert.equal(venueMarker({ ...issue, body: coordinate }, OWNER, bot), coordinate);
+  assert.equal(venueMarker({ ...issue, body: evidenceOnly }, OWNER, bot), undefined);
+  assert.equal(venueMarker({ ...issue, body: `${coordinate}\n${evidenceOnly}` }, OWNER, bot), undefined);
+});
 
 function mockGitHub(issueFiveBody, repository = 'acme/BassBeerMap') {
   const issues = new Map([[5, { number: 5, title: 'Existing owner review queue', body: issueFiveBody,

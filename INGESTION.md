@@ -116,6 +116,30 @@ After the reviewed input is on main through the owner's checked maintenance rout
 upstream PDF with a single row can resolve naturally through the next normal import.
 Issue #5 tracks delivery reservations and acknowledgements.
 
+### Later editions of an owner-confirmed duplicate
+
+The duplicate approval preserves the permanent survivor ID, the original pair
+and its review evidence. When the PDF lists one of the two confirmed identities,
+the map uses that row's current locality, availability, last sighting, dispense
+and notes. The survivor keeps its verified pin, saved Maps destination and link
+from the retired ID. When both confirmed identities are absent, the map removes
+the listing and its links until a confirmed row returns.
+
+When both confirmed identities appear with consistent listing details, the map
+uses the approved primary locality. It carries the most recent current sighting
+when the observations have changed. Reprinting or reordering the original two
+observations preserves the approved publication. The published PDF and the
+candidate artifact retain both source rows.
+
+A competing name or locality, repeated confirmed key, or disagreement about
+listing details puts the affected rows on hold. The previous public listing
+remains visible during the hold if it was already on the map. Other validated
+changes can publish. The automated venue issue includes the incoming rows and
+asks the owner to confirm the premises and disputed details. Record the answer
+on that issue and ask the directory editor for a corrected edition. Check that
+the next release clears the hold before closing the issue. The original approval
+and its evidence stay in the registry throughout.
+
 ### Review a held PDF postcode
 
 A `pdf_postcode_holds` decision records one exact PDF observation, the last

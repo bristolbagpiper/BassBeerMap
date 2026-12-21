@@ -1,5 +1,6 @@
 // Coordinate and held-postcode replies stay with the existing evidence and approval route.
 const VENUE_CASE = /^<!-- bass-venue-review:(coordinate|pdf-postcode):v-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} -->$/gm;
+const EVIDENCE_ONLY_CASE = '<!-- bass-venue-review:pdf-identity:';
 const LEGACY_QUEUE = '<!-- bassbeermap-notification-state:';
 
 const ownerUser = (user, owner) => Number.isSafeInteger(owner?.id) && owner.id > 0 &&
@@ -12,7 +13,7 @@ function venueMarker(issue, owner, bot) {
   const body = issue.body ?? '';
   const markers = [...body.matchAll(VENUE_CASE)];
   const trading = body.includes('<!-- bassbeermap-trading-review:');
-  if (markers.length === 1 && !trading && !body.includes(LEGACY_QUEUE)) return markers[0][0];
+  if (markers.length === 1 && !trading && !body.includes(LEGACY_QUEUE) && !body.includes(EVIDENCE_ONLY_CASE)) return markers[0][0];
 }
 
 function ownerComments(issue, comments, owner) {

@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from coordinate_sources import resolve_new_pin
-from directory_release import (bootstrap_registry, read_json, read_rows, reconcile,
+from directory_release import (REDIRECTS, bootstrap_registry, read_json, read_rows, reconcile,
                                validate_pdf_listings, validate_release, write_json, write_release, venue_key)
 from build_change_report import build_report
 from build_coordinate_review_queue import build_queue
@@ -57,7 +57,8 @@ def stage_import(candidate, root, staging, check_sources=True, source_pdf=None, 
         previous_registry = bootstrap_registry(root)
         pdf = Path(source_pdf) if source_pdf else root / 'latest-bass-directory.pdf'
         pdf_sha256 = (hashlib.sha256(pdf.read_bytes()).hexdigest()
-                      if pdf.exists() and decisions.get('pdf_postcode_corrections') else None)
+                      if pdf.exists() and (previous_registry.get(REDIRECTS)
+                                           or decisions.get('pdf_postcode_corrections')) else None)
         rows, registry, reconciliation = reconcile(raw, previous_registry, decisions, previous, pdf_sha256=pdf_sha256)
         write_json(staging / 'reconciliation-report.json', reconciliation)
         if reconciliation['errors']:

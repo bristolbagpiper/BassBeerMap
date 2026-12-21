@@ -430,6 +430,8 @@ def postcode_review_key(key, review):
 
 def identity_postcode_review(dispute):
     """Keep the same mail receipt when a detected postcode dispute gains an explicit hold."""
+    if dispute.get('reviewed_pairs'):
+        return None
     observations, candidates = dispute['observations'], dispute['candidates']
     if len(observations) != 1 or len(candidates) != 1:
         return None
@@ -501,6 +503,11 @@ def notification_items(report):
                       for identifier, item in sorted(review['candidates'].items())]
         # A new edition or a different trading sighting is not a new identity question.
         evidence = [sorted(review['observations']), candidates]
+        if pairs := review.get('reviewed_pairs'):
+            evidence += [pairs, {key: [{field: value for field, value in row.items() if field != 'last'}
+                                       for row in rows] for key, rows in review['observations'].items()}]
+            name = review['candidates'][min(pairs)]['listing']['pub_name']
+            review = dict(review, pub_name=name)
         conflict = hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
         items[PDF_IDENTITY_PREFIX + conflict] = review
     return items
@@ -546,7 +553,47 @@ def format_pdf_postcode_review(item):
     ])
 
 
+def format_reviewed_pair_question(item):
+    field_names = {'country': 'country', 'area': 'directory area', 'pub_name': 'venue name',
+                   'postcode': 'postcode', 'pg': 'Bass availability', 'dispense': 'dispense method', 'notes': 'notes'}
+    methods = {'H': 'Handpump', 'G': 'Gravity', 'E': 'Electric', 'J': 'Jug', 'B': 'Banked', 'P': 'Powered pump'}
+
+    def name(row):
+        return f"{row['pub_name']}, {row['place_name']} {row['postcode']}"
+
+    def describe(row):
+        availability = {'Perm': 'Permanent', 'Guest': 'Guest'}[row['pg']]
+        dispense = ' / '.join(methods[code] for code in row['dispense'].split('/'))
+        area = ', '.join(filter(None, (row['area'], row['country'])))
+        return (f"{name(row)} · {area} · {availability} · {dispense} · "
+                f"Last sighting {row['last']} · Notes: {row['notes'] or 'none recorded'}")
+
+    lines = []
+    for identifier, question in sorted(item['reviewed_pairs'].items()):
+        candidate = item['candidates'][identifier]
+        lines.append(name(candidate['listing']))
+        if fields := question['differing_fields']:
+            labels = ', '.join(field_names[field] for field in fields)
+            lines.append(f"Can you confirm the correct listing details? The rows disagree on {labels}.")
+        if question['repeated_key']:
+            lines.append('Which of the repeated rows gives the current listing details?')
+        if competing := question['competing_keys']:
+            names = ', '.join(name(item['observations'][key][0]) for key in competing)
+            lines.append(f"Do these rows describe the same premises or separate venues? Confirm the name and full address for {names}.")
+        if candidate['published']:
+            lines.append('Listing kept on the map while this is checked: ' + describe(candidate['listing']))
+        lines.append('')
+    lines += ['Incoming PDF rows', *[describe(row) for _, rows in sorted(item['observations'].items()) for row in rows],
+              '', 'Record the verified details on the case and ask the directory editor for a corrected edition.',
+              'Check the next release before closing the case.']
+    if item.get('case_url'):
+        lines += ['', 'Owner case: ' + item['case_url']]
+    return '\n'.join(lines)
+
+
 def format_pdf_identity_review(item):
+    if item.get('reviewed_pairs'):
+        return format_reviewed_pair_question(item)
     lines = ['Which existing premises, if any, do the incoming listings refer to?', '', 'Incoming PDF rows']
     for key, rows in sorted(item['observations'].items()):
         lines += [key, *[json.dumps(row, ensure_ascii=False, sort_keys=True) for row in rows]]

@@ -60,19 +60,25 @@ def connected_disputes(edges):
         yield sorted(keys), sorted(identifiers)
 
 
-def plan_identity_changes(groups, venues, previous, bound):
+def plan_identity_changes(groups, venues, previous, bound, *, projected=(), forced=None):
     """Only a one-to-one equivalent source and published identity can auto-link."""
     bound_keys = defaultdict(set)
     for key, identifier in bound.items():
         bound_keys[identifier].add(key)
 
-    edges = {key: {identifier} for identifier, keys in bound_keys.items() if len(keys) > 1 for key in keys}
+    edges = {key: set(identifiers) for key, identifiers in (forced or {}).items()}
+    for identifier, keys in bound_keys.items():
+        if keys & (forced or {}).keys() or (identifier not in projected and len(keys) > 1):
+            for key in keys:
+                edges.setdefault(key, set()).add(identifier)
     equivalent = {}
     for key, group in groups.items():
         if key in bound:
             continue
         source = group[0]
         for identifier, entry in venues.items():
+            if identifier in projected:
+                continue
             old = previous.get(identifier, entry['listing'])
             plausible, same, conflicting_postcode, alias = identity_comparison(source, old)
             established = bound_keys.get(identifier, ())
@@ -90,7 +96,7 @@ def plan_identity_changes(groups, venues, previous, bound):
     auto, holds = {}, []
     for keys, identifiers in connected_disputes(edges):
         key, identifier = keys[0], identifiers[0]
-        if len(keys) == len(identifiers) == 1 and (key, identifier) in equivalent:
+        if len(keys) == len(identifiers) == 1 and key not in (forced or {}) and (key, identifier) in equivalent:
             review = {'kind': 'pdf_equivalence', 'source_key': key, 'previous_key': venue_key(previous[identifier]),
                       'reference_postcode': groups[key][0]['postcode'], 'preserve_premises_review': True,
                       'observations': groups[key]}

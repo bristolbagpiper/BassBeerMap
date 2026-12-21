@@ -7,10 +7,11 @@ import time
 from datetime import date, timedelta
 from urllib.parse import urlencode, unquote, urlsplit
 
-from directory_release import distance_metres, point_valid, reviewed_trading_name
+from directory_release import checked_redirects, distance_metres, point_valid, redirect_counterpart, reviewed_trading_name
 from hermes_google_browser import _DOM_READ, _point_from_url, _postcode_in_text, GOOGLE_CHALLENGE
 
 IDENTITY = ('pub_name', 'place_name', 'postcode')
+CID_URL = r'https://www\.google\.com/maps\?cid=[1-9]\d{0,19}'
 MAX_PER_IMPORT = 20
 MAX_SECONDS_PER_IMPORT = 12 * 60
 
@@ -20,9 +21,26 @@ def public_link(row, record):
         return None
     if 'place_id' in record and re.fullmatch(r'[A-Za-z0-9_-]{10,256}', record['place_id']):
         return {'place_id': record['place_id']}
-    if re.fullmatch(r'https://www\.google\.com/maps\?cid=[1-9]\d{0,19}', record.get('maps_url', '')):
+    if re.fullmatch(CID_URL, record.get('maps_url', '')):
         return {'maps_url': record['maps_url']}
     raise ValueError(f'{row["pub_name"]}: invalid Google business identifier')
+
+
+def reviewed_destination(row, counterpart, record):
+    """Use a saved link bound to either confirmed label."""
+    try:
+        return public_link(row, record) or public_link(counterpart, record)
+    except (TypeError, ValueError):
+        return None
+
+
+def same_reviewed_destination(saved, link, observed):
+    # A saved CID identifies even panels that omit the optional Place ID.
+    cid = saved.get('maps_url')
+    place_id = link.get('place_id')
+    if isinstance(cid, str) and re.fullmatch(CID_URL, cid):
+        return cid == observed.get('maps_url') and (not place_id or observed.get('place_id') in (None, place_id))
+    return place_id == observed.get('place_id')
 
 
 def norm(name):
@@ -162,25 +180,38 @@ def targets(rows, registry, previous_rows, today, previous_registry=None, pendin
     previous = {r['venue_id']: r for r in previous_rows}
     priority_queue = []
     ordinary_queue = []
+    redirects = checked_redirects(registry)
     for row in rows:
         key = row['venue_id']
         entry = registry['venues'][key]
+        pending = entry.get('google_priority_pending') is True
+        if pending_only and not pending:
+            continue
+        counterpart = redirect_counterpart(row, redirects)
+        saved = entry.get('google_listing')
+        link = reviewed_destination(row, counterpart, saved) if counterpart else public_link(row, saved)
         pin = entry.get('verified_pin') or {}
         point = [pin.get('lat'), pin.get('lng')]
         check = entry.get('google_check') or {}
         binding = [row[k] for k in IDENTITY] + point
-        legacy_changed = any(previous.get(key, {}).get(k) != row[k] for k in IDENTITY)
-        if check.get('binding') is not None and check.get('binding') != binding:
+        prior = previous.get(key, {})
+        equivalent_locality = bool(link and counterpart and all(prior.get(k) == counterpart[k] for k in IDENTITY))
+        counterpart_binding = [counterpart[k] for k in IDENTITY] + point if link and counterpart else None
+        legacy_changed = not equivalent_locality and any(prior.get(k) != row[k] for k in IDENTITY)
+        if check.get('binding') is not None and check['binding'] not in (binding, counterpart_binding):
             legacy_changed = True
         old_entry = _previous_entry(previous_registry, key)
-        material_changed = (old_entry is not None and
-                            material_identity(row, entry) != material_identity(
-                                old_entry.get('listing') or row, old_entry))
-        pending = entry.get('google_priority_pending') is True
-        priority = pending or legacy_changed or material_changed
-        if pending_only and not pending:
-            continue
-        unresolved = not public_link(row, entry.get('google_listing'))
+        material_changed = False
+        if old_entry is not None:
+            before = material_identity(old_entry.get('listing') or row, old_entry)
+            after = material_identity(row, entry)
+            if equivalent_locality and before[:3] == [counterpart[k] for k in IDENTITY]:
+                before[1] = after[1]
+            material_changed = before != after
+        lost_link = bool(counterpart and not link and old_entry
+                         and reviewed_destination(row, counterpart, old_entry.get('google_listing')))
+        priority = pending or legacy_changed or material_changed or lost_link
+        unresolved = not link
         if not priority and (priority_only or not unresolved):
             continue
         last = check.get('date', '')
@@ -206,6 +237,7 @@ def check_google(rows, registry, previous_rows, today=None, only=None, previous_
     results = {}
     if not queue:
         return results
+    redirects = checked_redirects(registry)
     # Durable intent is recorded before browser startup so a crash or startup failure
     # leaves every selected priority available to the next pending-only invocation.
     for priority, _, _, key, _, _ in queue:
@@ -237,21 +269,27 @@ def check_google(rows, registry, previous_rows, today=None, only=None, previous_
                     break
                 entry = registry['venues'][key]
                 previous = entry.get('google_listing') or {}
-                previous_link = public_link(row, previous)
+                counterpart = redirect_counterpart(row, redirects)
+                protected_link = reviewed_destination(row, counterpart, previous) if counterpart else None
+                previous_link = protected_link if counterpart else public_link(row, previous)
                 pin = dict(entry.get('verified_pin') or {})
                 if alternate := reviewed_trading_name(row, entry):
                     pin['alternate_name'] = alternate
                 bound_pin = dict(pin, confirmed_google_name=previous.get('matched_name')) if previous_link else pin
                 observations = []
-                outcome, listing = inspect(row, bound_pin, previous_link, observations=observations)
+                lookup_row = (counterpart if protected_link and
+                              all(previous.get(k) == counterpart[k] for k in IDENTITY) else row)
+                outcome, listing = inspect(lookup_row, bound_pin, previous_link, observations=observations)
                 direct_outcome = outcome if previous_link else None
-                if previous_link and outcome not in ('named_listing', 'unavailable', 'provider_limit'):
+                if protected_link and listing and not same_reviewed_destination(previous, protected_link, listing):
+                    outcome, listing = 'destination_conflict', None
+                if previous_link and not protected_link and outcome not in ('named_listing', 'unavailable', 'provider_limit'):
                     outcome, listing = inspect(row, pin, observations=observations)
                     previous_link = None
                     bound_pin = pin
                     if outcome == 'ambiguous' and direct_outcome == 'identity_conflict':
                         entry.pop('google_listing', None)
-                if listing and not (previous_link or {}).get('place_id') and public_link(row, listing) != previous_link:
+                if listing and not protected_link and not (previous_link or {}).get('place_id') and public_link(row, listing) != previous_link:
                     # Maps can identify a building and its tenant separately.
                     # Open the exact visitor URL before saving a newly found ID.
                     candidate = public_link(row, listing)
@@ -275,9 +313,9 @@ def check_google(rows, registry, previous_rows, today=None, only=None, previous_
                               (other.get('google_listing') or {}).get('maps_url') == listing['maps_url'])
                     if any(not same_premises(entry, other) for other in others):
                         entry['google_check']['outcome'] = results[key] = 'shared_listing'
-                    elif not previous_link or not previous_link.get('place_id'):
+                    elif not protected_link and (not previous_link or not previous_link.get('place_id')):
                         entry['google_listing'] = listing
-                elif outcome in ('identity_conflict', 'destination_conflict') and direct_outcome != 'pin_conflict':
+                elif not protected_link and outcome in ('identity_conflict', 'destination_conflict') and direct_outcome != 'pin_conflict':
                     entry.pop('google_listing', None)
                 if outcome in ('named_listing', 'ambiguous', 'identity_conflict', 'pin_conflict',
                                'destination_conflict', 'shared_listing'):

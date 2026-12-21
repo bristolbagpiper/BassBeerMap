@@ -9,15 +9,16 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from directory_release import RELEASE_FILES, read_json, read_rows, validate_release
-from location_review import PDF_POSTCODE_PREFIX, notification_items
+from directory_release import REDIRECTS, RELEASE_FILES, read_json, read_rows, validate_release
+from location_review import PDF_IDENTITY_PREFIX, PDF_POSTCODE_PREFIX, format_pdf_identity_review, notification_items
 from owner_location_review import listing_snapshot
 
 
 VENUE_ID = r'v-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 SHA = r'[0-9a-f]{40}'
 DIGEST = r'[0-9a-f]{64}'
-MARKER = re.compile(rf'^<!-- bass-venue-review:(coordinate|pdf-postcode):({VENUE_ID}) -->$', re.M)
+MARKER = re.compile(rf'^<!-- bass-venue-review:(coordinate|pdf-postcode|pdf-identity):({VENUE_ID}) -->$', re.M)
+WRITABLE_VENUE_KINDS = ('coordinate', 'pdf-postcode')
 BINDING = re.compile(rf'^<!-- bass-venue-evidence:v1:({SHA}):({DIGEST}) -->$', re.M)
 MANAGED_END = '\n<!-- bass-venue-review-managed-end -->'
 BOT = {'login': 'github-actions[bot]', 'id': 41898282, 'type': 'Bot'}
@@ -70,7 +71,9 @@ def load_cases(root):
     """Use only actionable release records and real stable venue identities."""
     root = Path(root)
     report = read_json(root / 'location-review.json')
-    registry = read_json(root / 'venue-registry.json')['venues']
+    state = read_json(root / 'venue-registry.json')
+    registry = state['venues']
+    reviewed_survivors = {review['survivor'] for review in state.get(REDIRECTS, {}).values()}
     rows = {row['venue_id']: row for row in read_rows(root / 'pubs.csv')}
     released = read_json(root / 'directory-release.json')['locations']
     ledger = read_json(root / 'coordinate-verification.json')['records']
@@ -91,6 +94,18 @@ def load_cases(root):
             identifier = item['venue_id']
             record = {}
             kind = 'pdf-postcode'
+        elif key.startswith(PDF_IDENTITY_PREFIX) and (pairs := item.get('reviewed_pairs')):
+            identifier = min(pairs)
+            if not pairs.keys() <= reviewed_survivors or not pairs.keys() <= item['candidates'].keys():
+                raise ValueError('PDF identity case does not identify a reviewed pair')
+            kind = 'pdf-identity'
+            case = dict(kind=kind, venue_id=identifier, point=released.get(identifier, {}),
+                        listing=item['candidates'][identifier]['listing'], item_key=key, detail=item,
+                        digest=digest(material(item)))
+            if (kind, identifier) in cases:
+                raise ValueError('Multiple actionable evidence sets claim one venue case')
+            cases[kind, identifier] = case
+            continue
         else:
             continue
         if not re.fullmatch(VENUE_ID, identifier) or identifier not in rows or identifier not in registry or identifier not in released:
@@ -262,24 +277,29 @@ def _case_body(case, revision, api, original=''):
     listing, point = case['listing'], case['point']
     title = f"{listing['pub_name']} · {listing['place_name']}"
     lines = [case_marker(case), f"<!-- bass-venue-evidence:v1:{revision}:{case['digest']} -->", '',
-             f"## {safe_text(title)}", '', f"Venue ID `{case['venue_id']}` · Published postcode "
-             f"{safe_text(listing['postcode'])}",
-             f"Evidence checked against [release `{revision[:12]}`](https://github.com/{api.repository}/tree/{revision})."]
-    if point.get('lat') is not None and point.get('lng') is not None:
-        lat, lng = point['lat'], point['lng']
-        lines += [f"Published point [{lat}, {lng}](https://www.google.com/maps/search/?api=1&query={lat},{lng}) "
-                  f"({safe_text(point.get('precision') or 'see the release')})."]
-    lines.extend(['[Find the named venue on Maps](https://www.google.com/maps/search/?api=1&query='
-                  + quote(f"{listing['pub_name']} {listing['place_name']} {listing['postcode']}") + ')', ''])
-    if case['kind'] == 'coordinate':
-        lines.extend(_coordinate_instructions(case, token))
+             f"## {safe_text(title)}", '']
+    evidence = f"Evidence checked against [release `{revision[:12]}`](https://github.com/{api.repository}/tree/{revision})."
+    if case['kind'] == 'pdf-identity':
+        lines += [evidence, '']
+        lines.extend(safe_text(line) for line in format_pdf_identity_review(case['detail']).splitlines())
+        lines += ['', f'[Read the source PDF](https://github.com/{api.repository}/blob/{revision}/latest-bass-directory.pdf)']
     else:
-        from venue_postcode_review import postcode_instructions
-        lines.extend(postcode_instructions(case, api.owner, token, api.repository))
-    lines += ['', f"`{api.owner}` can record an inconclusive check here and keep the case open.",
-              f'`/review-venue {token} hold <reason or evidence still needed>`', '',
-              'Keep the published pin while the evidence is unresolved. Close this case after checking the outcome '
-              'against the published release and recording what was verified here.']
+        lines += [f"Venue ID `{case['venue_id']}` · Published postcode {safe_text(listing['postcode'])}", evidence]
+        if point.get('lat') is not None and point.get('lng') is not None:
+            lat, lng = point['lat'], point['lng']
+            lines += [f"Published point [{lat}, {lng}](https://www.google.com/maps/search/?api=1&query={lat},{lng}) "
+                      f"({safe_text(point.get('precision') or 'see the release')})."]
+        lines.extend(['[Find the named venue on Maps](https://www.google.com/maps/search/?api=1&query='
+                      + quote(f"{listing['pub_name']} {listing['place_name']} {listing['postcode']}") + ')', ''])
+        if case['kind'] == 'coordinate':
+            lines.extend(_coordinate_instructions(case, token))
+        else:
+            from venue_postcode_review import postcode_instructions
+            lines.extend(postcode_instructions(case, api.owner, token, api.repository))
+        lines += ['', f"`{api.owner}` can record an inconclusive check here and keep the case open.",
+                  f'`/review-venue {token} hold <reason or evidence still needed>`', '',
+                  'Keep the published pin while the evidence is unresolved. Close this case after checking the outcome '
+                  'against the published release and recording what was verified here.']
     body = '\n'.join(lines) + MANAGED_END + original
     if len(body) > 64000:
         raise ValueError('Venue case exceeds the GitHub issue body limit')
@@ -322,7 +342,8 @@ def sync_cases(api, cases, commit):
             saved = api.request('PATCH', f'/{number}', {'body': body})
         else:
             row = case['listing']
-            label = 'Check mapped venue' if case['kind'] == 'coordinate' else 'Verify held PDF postcode'
+            label = {'coordinate': 'Check mapped venue', 'pdf-postcode': 'Verify held PDF postcode',
+                     'pdf-identity': 'Verify held PDF observations'}[case['kind']]
             saved = api.request('POST', '', {'title': f"{label}: {row['pub_name']} · {row['place_name']}", 'body': body})
             number = saved.get('number')
         if not trusted_issue(saved, api.owner, api.owner_id) or saved['number'] != number or saved.get('body') != body or saved.get('state') != 'open':
@@ -357,6 +378,8 @@ def bind_response(api, event, cases):
             or not live_comment.get('created_at') or live_comment.get('created_at') != live_comment.get('updated_at')):
         raise ValueError('The original owner comment could not be verified on this ticket')
     case = cases[markers[0]]
+    if case['kind'] not in WRITABLE_VENUE_KINDS:
+        raise ValueError('This case asks for verification and a corrected source edition')
     bindings = BINDING.findall(body)
     event_body = issue.get('body') or ''
     if (len(bindings) != 1 or bindings != BINDING.findall(event_body)

@@ -140,6 +140,21 @@ class DuplicateImportTests(unittest.TestCase):
                 self.assertFalse(pending_pdf_duplicates(updated))
                 baseline, registry = rows, updated
 
+        for future, expected in (([dict(observations[0], notes='New evidence'), observations[1]],
+                                  dict(observations[1], venue_id=identifier)),
+                                 ([observations[0]], dict(observations[0], venue_id=identifier)),
+                                 ([], None)):
+            with self.subTest(source_count=len(future)):
+                rows, registry, report = reconcile([unrelated, *future], registry, decisions, baseline)
+                self.assertFalse(report['errors'])
+                self.assertCountEqual(rows, [unrelated, expected] if expected else [unrelated])
+                if len(future) == 2:
+                    self.assertEqual(report['pdf_duplicates'][key]['disposition'], 'retained')
+                else:
+                    self.assertNotIn(key, report['pdf_duplicates'])
+                self.assertEqual(registry['venues'][identifier]['verified_pin'], pin)
+                baseline = rows
+
 
 class DuplicateMailTests(unittest.TestCase):
     def setUp(self):

@@ -10,6 +10,7 @@ from venue_owner_maps import PLACE_ID, MapsHold, cid_url, listing_cid
 
 
 OUTWARD = re.compile(r'\b[A-Z]{1,2}\d[A-Z\d]?(?=\s*(?:,\s*(?:UK|United Kingdom))?$)', re.I)
+FULL_POSTCODE = re.compile(rf'\b{POSTCODE}\b', re.I)
 PIN_REVIEW_METRES = 10
 STREET_TYPES = ('alley|avenue|bank|brae|broadway|close|court|crescent|drive|gate|green|grove|'
                 'heol|hill|lane|mews|parade|passage|place|quay|road|row|square|street|stryd|terrace|'
@@ -89,7 +90,7 @@ def split_panel_street(value):
 
 def panel_details(place, *, allow_country_suffix=False):
     title, address = plain(place.title, 160), plain(place.address, 300)
-    codes = list(re.finditer(rf'\b{POSTCODE}\b', address, re.I))
+    codes = list(FULL_POSTCODE.finditer(address))
     code = codes[0] if len(codes) == 1 else OUTWARD.search(address) if not codes else None
     tail = address[code.end():] if code else ''
     prefix = address[:code.start()] if code else ''
@@ -132,8 +133,8 @@ def checked_panel(evidence, row, location, entry, registry, cid=None, *, full=Fa
     return place, details
 
 
-def visitor_approval(place):
-    panel = panel_details(place)
+def visitor_approval(place, *, allow_country_suffix=False):
+    panel = panel_details(place, allow_country_suffix=allow_country_suffix)
     require_full_panel(panel)
     return dict(google_link={'maps_url': place.link}, google_title=place.title, google_address=place.address,
                 google_postcode=panel['postcode'], google_place_id=place.place_id,
@@ -157,11 +158,59 @@ def published_postcode(row, location):
     return (location.get('directions_address') or {}).get('postcode') or row['postcode']
 
 
+def street_with_known_locality(value, localities):
+    if parts := street_parts(value):
+        return parts
+    street, comma, tail = value.partition(',')
+    if comma:
+        if ',' not in tail and street_text(tail) in localities:
+            return street_parts(street)
+        return None
+    for town in localities:
+        if parts := street_parts(street_line(value, town)):
+            return parts
+    return None
+
+
 def different_directions(row, location, panel):
     current = (location.get('directions_address') or {}).get('street')
-    return (published_postcode(row, location).replace(' ', '').upper() != panel['postcode'].replace(' ', '').upper()
-            or bool(current and panel['street'] and not same_street(current, panel['street'],
-                                                                   locality=row.get('place_name', ''))))
+    effective = postcode(published_postcode(row, location))
+    if effective != postcode(panel['postcode']):
+        return True
+    if not current:
+        return False
+    embedded = list(FULL_POSTCODE.finditer(current))
+    if not embedded:
+        return bool(panel['street'] and not same_street(current, panel['street'], locality=row.get('place_name', '')))
+    if any(postcode(code[0]) != effective for code in embedded):
+        return True
+    if not panel['street']:
+        return False
+    return not repeated_postcode_agrees(row, current, panel)
+
+
+def repeated_postcode_agrees(row, current, panel):
+    embedded = list(FULL_POSTCODE.finditer(current))
+    if len(embedded) != 1:
+        return False
+    code = embedded[0]
+    effective = postcode(panel['postcode'])
+    if postcode(code[0]) != effective or current[code.end():].strip():
+        return False
+    # An address stored in the street field may repeat the published postcode.
+    # Compare both street segments before their postcodes. The parsed panel
+    # street alone cannot rule out a separate unit, direction or locality.
+    prefix = current[:code.start()].strip().removesuffix(',').rstrip()
+    checked = street_parts(panel['street'])
+    address = panel.get('address', '')
+    observed = FULL_POSTCODE.search(address)
+    if checked is None or not observed or postcode(observed[0]) != effective:
+        return False
+    towns = {street_text(part) for part in row.get('place_name', '').split(':')}
+    towns = sorted((town for town in towns if locality_name(town) and town.split()[0] not in DIRECTIONS),
+                   key=lambda town: (-len(town), town))
+    panel_prefix = address[:observed.start()].strip().removesuffix(',').rstrip()
+    return street_with_known_locality(prefix, towns) == checked == street_with_known_locality(panel_prefix, towns)
 
 
 def published_details(row, location):

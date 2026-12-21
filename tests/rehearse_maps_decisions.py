@@ -9,14 +9,14 @@ import re
 
 from bass_maps_case_intake import case_identity, issue_comment, issue_number
 from bass_maps_followthrough import read_journal
-from bass_maps_owner import review
+from bass_maps_owner import context, reconcile, reconciliation_token, review
 from bass_pin_review import DUPLICATE, PAIR_LEGACY_OPENING, PAIR_PREVIOUS_OPENING, PAIR_QUESTION
 from directory_release import read_json
 from tests.rehearse_maps_inventory import load_fixture, public_snapshot
 from venue_inbox_maps import present
 from venue_owner_evidence import Evidence
 from venue_owner_intent import REPOSITORY, bot
-from venue_owner_maps import MapsHold
+from venue_owner_maps import MapsHold, NamedPlace
 from venue_owner_workflow import Workflow
 from venue_review_cases import BOT
 
@@ -181,12 +181,52 @@ def rehearse(issues, comments, number, bundle, registry, day):
                 verification='Recorded evidence only. Live Maps, GitHub and Pages were unavailable in this rehearsal.')
 
 
+def rehearse_formatting(issues, comments, number, bundle, registry, place):
+    api = Inventory(issues, comments, number)
+    work = workflow(api, bundle, registry, [])
+    work.send = forbidden
+    visitor_reads = []
+
+    def visitor(row, location, approval, site, *, ordinary_directions):
+        if not ordinary_directions:
+            raise AssertionError('Expected the ordinary visitor directions check')
+        visitor_reads.append((row['venue_id'], location, approval, site))
+
+    work.visitor = visitor
+    evidence = Evidence(opener=forbidden, primary=lambda *_: place)
+    found = context(work, number)
+    report = dict(issue=number, token=None, result='reconciliation-held',
+                  verification='Recorded panel and simulated visitor, Pages and GitHub readback only.')
+    if not found or ((found[1].get('question') or {}).get('proposal') or {}).get('action') != 'maps-directions':
+        return report
+    token = reconciliation_token(found)
+    report['result'] = reconcile(work, number, token, evidence=evidence)
+    report['simulated_visitor_reads'] = len(visitor_reads)
+    report['writes'] = list(api.writes)
+    if report['result'] == 'closed':
+        report['repeat'] = reconcile(work, number, token, evidence=evidence)
+        if (len(visitor_reads) != 1 or api.writes != ['comment', 'issue'] or report['repeat'] != 'already-reconciled'
+                or api.comments[number][:-1] != found[2]
+                or any(api.issues[number][field] != found[0][field] for field in ('title', 'body'))):
+            raise AssertionError('Unexpected retirement or replay footprint')
+        report['token'] = token
+    elif api.writes:
+        raise AssertionError('A held retirement wrote to the simulated inventory')
+    if (work.bundle, work.registry) != (bundle, registry):
+        raise AssertionError('Retirement changed the simulated release')
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--issues', type=Path, required=True)
     parser.add_argument('--comments', type=Path, required=True)
     parser.add_argument('--issue', type=int)
+    parser.add_argument('--formatting-panel', type=Path,
+                        help='Rehearse token-guarded retirement using a recorded NamedPlace JSON object')
     args = parser.parse_args()
+    if args.formatting_panel and args.issue is None:
+        parser.error('Formatting retirement requires exactly one --issue')
     issues, comments = load_fixture(args.issues, args.comments)
     if any(not issue_number(issue) or issue.get('comments') != len(comments[str(issue['number'])]) for issue in issues):
         parser.error('Provide complete REST issue and comment records for every issue.')
@@ -198,9 +238,13 @@ def main():
     before = public_snapshot()
     bundle = read_json(ROOT / 'directory-release.json')
     registry = read_json(ROOT / 'venue-registry.json')
-    day = date.today()
-    print(json.dumps([rehearse(issues, comments, number, bundle, registry, day) for number in sorted(numbers)],
-                     indent=2))
+    if args.formatting_panel:
+        place = NamedPlace(**read_json(args.formatting_panel))
+        report = rehearse_formatting(issues, comments, args.issue, bundle, registry, place)
+    else:
+        day = date.today()
+        report = [rehearse(issues, comments, number, bundle, registry, day) for number in sorted(numbers)]
+    print(json.dumps(report, indent=2))
     if public_snapshot() != before:
         raise AssertionError('Release files changed during rehearsal')
 

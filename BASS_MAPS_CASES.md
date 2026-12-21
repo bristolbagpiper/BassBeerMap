@@ -84,6 +84,16 @@ Verify that the run reported `closed`, the issue is closed as completed, and one
 
 The receipt reader in the Maps case consumer must include this change for a scheduled audit to clear stale local follow-ups for venues absent from its projection. Use the existing case-consumer release process. The receipt format remains compatible with earlier readers, which continue to refresh venues included in the projection.
 
+### Retire a directions notice caused by a repeated postcode
+
+Use the same owner-only `maps_issue` and `maps_reconcile` inputs for a delivered, unanswered first pin-review question about a repeated postcode. The workflow checks the original bot history and accepted delivery, current directory and registry binding, fresh exact Maps panel, and the public venue marker and directions link. It appends a no-change disposition and closes the original issue as completed. If the panel, thread, or current release cannot be verified, leave the case open.
+
+Rehearse with complete copied REST inventory and a recorded panel JSON object containing `cid`, `title`, `address`, `lat`, `lng`, and optionally `place_id`. The command prints the scoped token only after the simulated closure and a quiet repeat. GitHub edit history, Pages and visitor readback are simulated. The protected action performs those checks again using live evidence.
+
+~~~powershell
+python -B -m tests.rehearse_maps_decisions --issues <issues.json> --comments <comments.json> --issue <number> --formatting-panel <recorded-panel.json>
+~~~
+
 ## Scheduled publisher investigation follow-up
 
 The scheduled publisher classifies the open, anchored journal inventory before taking its four-case batch. Authenticated, due approvals and pending verification or closure take precedence, followed by due technical assessments and then other actionable work. Each priority group rotates by date. If the batch would leave a priority group out, one slot goes to an otherwise unrepresented group. The original approval and publication paths verify the reply, evidence, candidate and rendered result again before any effect.

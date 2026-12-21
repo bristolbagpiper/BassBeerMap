@@ -7,11 +7,11 @@ import unittest
 from contextlib import contextmanager
 from itertools import count
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, quote, urlsplit
 
 from bass_maps_panel import _DOM_READ, observe_primary
-from venue_owner_maps import MAPS, MapsHold, NamedPlace, cid_url, verify_visitor
+from venue_owner_maps import MAPS, MapsHold, NamedPlace, cid_url, verify_visitor, visitor_popup
 
 
 ROW = {'venue_id': 'v-test', 'pub_name': 'Crown & Anchor', 'place_name': 'Testwick: Lower Testwick',
@@ -487,6 +487,23 @@ for (const heading of [first, second, 'Sponsored Hotel and Spa']) {
                 patch('venue_owner_maps.open_panel', return_value=expected) as legacy:
             verify_visitor(ROW, POINT, approval, 'https://example.invalid/', browser=browser.browser)
         legacy.assert_called_once_with(browser, cid_url(CID), ROW, ADDRESS, ROW['postcode'])
+
+    def test_ordinary_visitor_readback_binds_displayed_identity_to_exact_url_and_point(self):
+        point = LOCATION.copy()
+        site = 'https://example.invalid/'
+        href = cid_url(CID)
+        identity = (ROW['pub_name'], ROW['place_name'], ROW['postcode'])
+        shown = [ROW['pub_name'], ROW['postcode'], f"Open in Google Maps, {ROW['pub_name']}, {ROW['place_name']}"]
+        with patch('venue_owner_maps.open_venue_popup', return_value='return null;') as opened:
+            driver = Mock()
+            driver.execute_script.side_effect = [href, shown]
+            self.assertEqual(visitor_popup(driver, ROW['venue_id'], point, href, site, identity=identity), href)
+            opened.assert_called_once_with(driver, ROW['venue_id'], point, site, precision='venue')
+            for address, display, failure in ((cid_url('42'), shown, 'google-button-mismatch'),
+                                              (href, ['Other Tap', *shown[1:]], 'identity-mismatch')):
+                driver.execute_script.side_effect = [address, display]
+                with self.assertRaisesRegex(MapsHold, failure):
+                    visitor_popup(driver, ROW['venue_id'], point, href, site, identity=identity)
 
     def test_saved_audit_comment_urls_do_not_substitute_for_a_panel(self):
         fixture = Path(__file__).resolve().parents[1] / '.audit-fixture'

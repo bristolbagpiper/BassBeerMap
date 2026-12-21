@@ -69,7 +69,7 @@ jobs:
                              ".github/workflows/bass-pin-review.yml@refs/heads/main"]'), github.event.workflow_run.path) &&
           ((github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.workflow_id == 453941745 &&
             github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.status == 'completed' &&
-            github.event.workflow_run.conclusion == 'success' &&
+            contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion) &&
             github.event.workflow_run.actor.id == 366681427 &&
             github.event.workflow_run.actor.login == 'bassbeermap-owner-replies[bot]' &&
             github.event.workflow_run.actor.type == 'Bot' &&

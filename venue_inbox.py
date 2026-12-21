@@ -404,7 +404,8 @@ def workflow_mode(env, event):
                 and (path != WORKFLOW_PATH or
                      (actor == OWNER_ID and run.get('display_title') in (
                          'Maps pin review · pilot', 'Maps pin review · retrospective')) or
-                     (run.get('status') == 'completed' and run.get('conclusion') == 'success' and daily_run(run)))
+                     (run.get('status') == 'completed' and run.get('conclusion') in ('success', 'failure')
+                      and daily_run(run)))
                 and (path != '.github/workflows/bass-maps-audit-cases.yml' or actor == APP_ACTOR)):
             return 'apply', None, ''
     raise InboxError('Untrusted inbox workflow trigger')

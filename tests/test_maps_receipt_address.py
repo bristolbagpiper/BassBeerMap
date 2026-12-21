@@ -1,6 +1,8 @@
 """Offline checks for intake diagnostics and the pin/publisher address boundary."""
 
 from contextlib import redirect_stdout
+from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timezone
 from io import BytesIO, StringIO
 import json
@@ -10,17 +12,23 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 import bass_maps_case_intake as intake
-from bass_maps_assessment import different_directions, panel_details, same_street
-from bass_maps_followthrough import initial_state
+from bass_maps_assessment import different_directions, panel_details, published_postcode, same_street, visitor_approval
+from bass_maps_followthrough import initial_state, read_journal
 import bass_maps_owner as owner
 from bass_maps_cases import AMBIGUOUS, signatures
 from bass_pin_review import compare, material
 from bass_pin_review_run import run
 from hermes_bass_maps_cases import verify_receipt
 from hermes_google_audit import MAIN_REF, PUBLIC_RELEASE, RAW_ROOT
+from pin_review_clock import DAILY_TITLE, WORKFLOW_ID, WORKFLOW_PATH
 from tests.test_bass_maps_owner import OwnerApi
-from venue_owner_maps import NamedPlace, cid_url
-from venue_owner_workflow import Workflow
+from tests.test_venue_inbox import FakeAPI
+from tests.rehearse_maps_decisions import Inventory, forbidden, rehearse_formatting, workflow
+from venue_inbox import BRANCH, run_online, workflow_mode
+from venue_inbox_maps import present
+from venue_owner_intent import OWNER_ID, REPOSITORY
+from venue_owner_maps import MapsHold, NamedPlace, cid_url
+from venue_owner_workflow import Workflow, main as owner_main
 
 
 VENUE = 'v-11111111-1111-4111-8111-111111111111'
@@ -29,6 +37,13 @@ RELEASE = 'b' * 64
 FIXTURE_CID = '1234567890123'
 NOW = datetime(2030, 1, 2, tzinfo=timezone.utc)
 INTAKE_API = intake.IntakeGitHub
+
+
+def legacy_different_directions(row, location, panel):
+    current = (location.get('directions_address') or {}).get('street')
+    return (published_postcode(row, location).replace(' ', '').upper() != panel['postcode'].replace(' ', '').upper()
+            or bool(current and panel['street'] and not same_street(current, panel['street'],
+                                                                   locality=row.get('place_name', ''))))
 
 
 def example():
@@ -173,6 +188,290 @@ class AddressTests(TestCase):
         self.work.send.assert_not_called()
         self.assertEqual(self.publisher(self.panel())[0:2], ('complete', None))
         self.assertEqual(self.location, example()[1])
+
+    def test_repeated_postcode_and_known_locality_need_no_case_or_mail(self):
+        self.row['place_name'] = 'Example Town: North Park'
+        place = NamedPlace(FIXTURE_CID, 'Example Tap', '4 Example Rd N, Example Town AB1 2CD',
+                           self.location['lat'], self.location['lng'])
+        for street in ('4 Example Road North Example Town AB1 2CD', '4 Example Road North, Example Town ab12cd',
+                       '4 Example Road North, AB1 2CD'):
+            with self.subTest(street=street):
+                self.location['directions_address']['street'] = street
+                before = deepcopy(self.work.bundle)
+                for mode in ('import', 'repeat'):
+                    result = run(self.work, self.identity, [VENUE], mode=mode, evidence=self.evidence(place),
+                                 allow_mail=True)[0][VENUE]
+                    self.assertEqual((result['status'], result['disposition']), ('within', 'no-case'))
+                    self.assertEqual(result['metres'], 0)
+                    self.assertFalse(material(result))
+                self.assertEqual(self.publisher(place), ('complete', None))
+                self.assertEqual(self.work.bundle, before)
+        self.assertFalse(self.work.api.writes)
+        self.work.send.assert_not_called()
+
+    def test_repeated_postcode_does_not_erase_address_changes(self):
+        for saved, observed in (
+                ('20 Mill Street, Example Town AB1 2CD', 'Alder St'),
+                ('8–10 Tern Street, Example Town AB1 2CD', '10 Tern St'),
+                ('4/6 Tern Street, Example Town AB1 2CD', '4 Tern St'),
+                ('Unit 2, 4 Example Road North, Example Town AB1 2CD', 'Unit 3 4 Example Rd N'),
+                ('4 Example Road North, Example Town AB1 2CD', '4 Example Rd'),
+                ('4 Example Road, North, Example Town AB1 2CD', '4 Example Rd'),
+                ('4 Example Road North, Other Town AB1 2CD', '4 Example Rd N'),
+                ('4 Example Road North, Example Town AB1 2EF', '4 Example Rd N'),
+                ('4 Example Road North, Example Town AB1 2EF AB1 2CD', '4 Example Rd N'),
+                ('4 Example Road North, Example Town AB1 2CD', '4 Example Rd N, Other Town')):
+            with self.subTest(saved=saved, observed=observed):
+                self.location['directions_address']['street'] = saved
+                place = self.panel(observed)
+                result = compare(self.evidence(place), self.row, self.location, self.entry, self.work.registry)
+                self.assertTrue(material(result))
+                self.assertEqual(self.publisher(place)[1]['field'], 'postal_directions')
+
+        self.location['directions_address']['street'] = '4 Example Road, Example Town AB1 2CD'
+        split = self.panel('4 Example Rd, West')
+        self.assertEqual(panel_details(split)['street'], '4 Example Rd West')
+        self.assertEqual(self.publisher(split)[1]['field'], 'postal_directions')
+
+    def test_formatting_agreement_keeps_independent_marker_and_listing_checks(self):
+        self.location['directions_address']['street'] = '4 Example Road North, Example Town AB1 2CD'
+        self.entry['location_approvals'] = []
+        far = self.panel(lat=51.500091)
+        result = compare(self.evidence(far), self.row, self.location, self.entry, self.work.registry)
+        self.assertEqual(result['status'], 'gap')
+        self.assertTrue(material(result))
+        self.assertFalse(result['directions_differ'])
+        self.assertEqual(self.publisher(far)[1]['field'], 'maps_point')
+        self.assertEqual(self.publisher(self.panel(cid='1234567890124'))[1]['field'], 'maps_link')
+        other = self.panel(cid='1234567890124', name='Another Tap')
+        self.assertEqual(compare(self.evidence(other), self.row, self.location, self.entry,
+                                 self.work.registry)['status'], 'ambiguous')
+
+    def test_preexisting_delivered_directions_question_preserves_history(self):
+        self.location['directions_address']['street'] = '4 Example Road North, Example Town AB1 2CD'
+        with (patch('bass_pin_review.different_directions', legacy_different_directions),
+              patch.object(owner, 'different_directions', legacy_different_directions)):
+            first = self.pin()
+        self.assertEqual(first['disposition'], 'accepted')
+        issue = self.work.api.issues[first['issue']]
+        history = deepcopy(self.work.api.thread_comments(first['issue']))
+        self.assertEqual(read_journal(issue, history, VENUE)['question']['field'], 'postal_directions')
+        self.work.api.writes.clear()
+        self.work.send.reset_mock()
+        self.assertEqual(self.pin()['disposition'], 'legacy-question-preserved')
+        self.assertEqual(issue['state'], 'open')
+        self.assertEqual(self.work.api.thread_comments(first['issue']), history)
+        self.assertFalse(self.work.api.writes)
+        self.work.send.assert_not_called()
+
+    def test_panel_keeps_uk_suffix_and_rejects_a_foreign_suffix(self):
+        place = self.panel()
+        uk = replace(place, address=place.address + ', United Kingdom')
+        self.assertEqual(panel_details(uk), dict(panel_details(place), address=uk.address))
+        foreign = replace(place, address=place.address + ', France')
+        for allow_country_suffix in (False, True):
+            with self.subTest(allow_country_suffix=allow_country_suffix):
+                with self.assertRaisesRegex(MapsHold, 'google-primary-ambiguous-invalid-panel-details'):
+                    panel_details(foreign, allow_country_suffix=allow_country_suffix)
+
+    def formatting_notice(self, observed_street='4 Example Rd N'):
+        self.row['place_name'] = 'Example Town: North Park'
+        self.location['directions_address']['street'] = '4 Example Road North, Example Town AB1 2CD'
+        live = self.panel(observed_street, lat=self.location['lat'], name='Example Town Tap')
+        old = replace(live, address=live.address + ', United Kingdom')
+        self.entry['google_listing'] = dict(pub_name=self.row['pub_name'], place_name=self.row['place_name'],
+                                           postcode=self.row['postcode'], matched_name=old.title, maps_url=old.link)
+        with (patch('bass_pin_review.different_directions', legacy_different_directions),
+              patch.object(owner, 'different_directions', legacy_different_directions)):
+            result = self.pin(old)
+        self.assertEqual(result['disposition'], 'accepted')
+        self.work.send.assert_called_once()
+        number = result['issue']
+        thread = self.work.api.thread_comments(number)
+        self.assertEqual(len(thread), 4)
+        issue = dict(self.work.api.issues[number], comments=len(thread), labels=[], locked=False)
+        card = present(issue, thread, self.work.bundle, self.work.registry)
+        issue.update(title=card['title'], body=card['body'])
+        api = Inventory([issue], {number: thread}, number)
+        work = workflow(api, self.work.bundle, self.work.registry, [])
+        work.public = Mock(return_value=True)
+        work.send = forbidden
+        work.visitor = Mock()
+        return work, number, live
+
+    def test_formatting_retirement_uses_original_delivery_and_fresh_evidence_once(self):
+        work, number, live = self.formatting_notice()
+        before = owner.context(work, number)
+        token = owner.reconciliation_token(before)
+        evidence = self.evidence(live)
+        event = dict(repository={'full_name': REPOSITORY}, sender={'id': OWNER_ID},
+                     inputs={'maps_issue': str(number), 'maps_reconcile': token})
+        env = dict(GITHUB_EVENT_PATH='fixture', GITHUB_REPOSITORY=REPOSITORY, GITHUB_REF='refs/heads/main',
+                   GITHUB_REPOSITORY_OWNER_ID=str(OWNER_ID), GITHUB_EVENT_NAME='workflow_dispatch',
+                   GITHUB_RUN_ATTEMPT='1', GITHUB_ACTOR_ID=str(OWNER_ID), GH_TOKEN='')
+        with (patch('sys.argv', ['venue_owner_workflow.py', 'maps-reconcile']),
+              patch.object(Path, 'read_text', return_value=json.dumps(event)),
+              patch('venue_owner_workflow.BassGitHub', return_value=work.api),
+              patch('venue_owner_workflow.git', return_value=work.head),
+              patch('venue_owner_workflow.workflow_at', return_value=work),
+              patch.object(owner, 'Evidence', return_value=evidence), redirect_stdout(StringIO()) as output):
+            self.assertEqual(owner_main(env), 0)
+            self.assertEqual(owner_main(env), 0)
+        self.assertEqual([json.loads(line)['result'] for line in output.getvalue().splitlines()],
+                         ['closed', 'already-reconciled'])
+        self.assertEqual(work.api.writes, ['comment', 'issue'])
+        self.assertEqual(work.api.comments[number][:-1], before[2])
+        result = read_journal(work.api.issues[number], work.api.comments[number], VENUE)
+        self.assertEqual((result['status'], result['question'], result['attempts'], result['visits']),
+                         ('complete', None, 0, 0))
+        self.assertIsNone(result['last_owner_disposition'])
+        self.assertFalse(result['google_material_hold'])
+        self.assertEqual(result['fields']['maps_point'], 'approved_saved_point')
+        self.assertEqual(result['fields']['maps_link'], 'exact_visitor_readback')
+        self.assertEqual(result['google_primary']['panels'], [panel_details(live)])
+        self.assertIn('no owner reply is needed', result['evidence_retention']['reasons'][0])
+        self.assertEqual((work.bundle, work.registry), (self.work.bundle, self.work.registry))
+        self.assertEqual([work.api.issues[number][key] for key in ('title', 'body')],
+                         [before[0][key] for key in ('title', 'body')])
+        evidence.maps_primary.assert_called_once_with(self.row, self.location, self.entry, self.work.registry, live.cid)
+        work.public.assert_called()
+        work.visitor.assert_called_once_with(self.row, self.location, visitor_approval(live), owner.LIVE_URL + '/',
+                                             ordinary_directions=True)
+
+    def test_formatting_retirement_holds_when_proof_or_live_comparison_changes(self):
+        work, number, live = self.formatting_notice()
+        token = owner.reconciliation_token(owner.context(work, number))
+        evidence = self.evidence(live)
+        self.assertEqual(owner.reconcile(work, number, 'f' * 64, evidence=evidence), 'reconciliation-held')
+        work.api.edited.add(work.api.comments[number][-1]['id'])
+        self.assertEqual(owner.reconcile(work, number, token, evidence=evidence), 'reconciliation-held')
+        work.api.edited.clear()
+        evidence.maps_primary.assert_not_called()
+        accepted = work.api.comments[number].pop()
+        work.api.issues[number]['comments'] -= 1
+        incomplete = owner.reconciliation_token(owner.context(work, number))
+        self.assertEqual(owner.reconcile(work, number, incomplete, evidence=evidence), 'reconciliation-held')
+        work.api.comments[number].append(accepted)
+        work.api.issues[number]['comments'] += 1
+        work.public.return_value = False
+        self.assertEqual(owner.reconcile(work, number, token, evidence=evidence), 'awaiting-readback')
+        evidence.maps_primary.assert_not_called()
+        work.public.return_value = True
+        for changed, outcome in (
+                (replace(live, title='Other Tap'), 'formatting-panel-changed'),
+                (replace(live, title=live.title + ' UK', address=live.address + ', United Kingdom'),
+                 'formatting-panel-changed'),
+                (replace(live, lat=live.lat + 0.000001), 'formatting-panel-changed'),
+                (replace(live, address=live.address.replace('Example Rd', 'Another Rd')), 'formatting-panel-changed'),
+                (replace(live, address=live.address + ', France'), 'formatting-panel-unverified'),
+                (replace(live, cid='42'), 'formatting-panel-unverified')):
+            with self.subTest(changed=changed):
+                self.assertEqual(owner.reconcile(work, number, token, evidence=self.evidence(changed)), outcome)
+        work.visitor.assert_not_called()
+        evidence.maps_primary.side_effect = MapsHold('google-primary-technical-browser-unavailable')
+        self.assertEqual(owner.reconcile(work, number, token, evidence=evidence), 'formatting-evidence-unavailable')
+        work.visitor.side_effect = MapsHold('public-venue-google-button-mismatch')
+        self.assertEqual(owner.reconcile(work, number, token, evidence=self.evidence(live)),
+                         'formatting-visitor-readback-held')
+        work.visitor.side_effect = None
+        owner_user = dict(id=OWNER_ID, login=REPOSITORY.split('/')[0], type='User')
+        work.api.add_comment(number, 'Keep existing', owner_user)
+        new_token = owner.reconciliation_token(owner.context(work, number))
+        self.assertEqual(owner.reconcile(work, number, new_token, evidence=self.evidence(live)), 'reconciliation-held')
+        self.assertFalse(work.api.writes)
+
+    def test_rehearsal_binds_the_token_to_the_copied_formatting_notice_only(self):
+        for street, outcome in (('4 Example Rd N', 'closed'), ('8 Example Rd N', 'reconciliation-held')):
+            with self.subTest(street=street):
+                self.setUp()
+                work, number, live = self.formatting_notice(street)
+                before = owner.context(work, number)
+                report = rehearse_formatting([before[0]], {str(number): before[2]}, number,
+                                             work.bundle, work.registry, live)
+                self.assertEqual(report['result'], outcome)
+                self.assertEqual(report['token'], owner.reconciliation_token(before) if outcome == 'closed' else None)
+                self.assertEqual(owner.context(work, number), before)
+                self.assertFalse(work.api.writes)
+
+    def test_formatting_retirement_guards_races_and_resumes_only_with_token(self):
+        work, number, live = self.formatting_notice()
+        token = owner.reconciliation_token(owner.context(work, number))
+        evidence = self.evidence(live)
+        with patch.object(work.api, 'head', side_effect=[work.head, 'b' * 40]):
+            self.assertEqual(owner.reconcile(work, number, token, evidence=evidence), 'superseded')
+        self.assertFalse(work.api.writes)
+        owner_user = dict(id=OWNER_ID, login=REPOSITORY.split('/')[0], type='User')
+        work.visitor.side_effect = lambda *_, **__: work.api.add_comment(number, 'Please hold', owner_user)
+        self.assertEqual(owner.reconcile(work, number, token, evidence=evidence), 'superseded')
+        self.assertFalse(work.api.writes)
+        work.api.comments[number].pop()
+        work.api.issues[number]['comments'] -= 1
+        work.visitor.side_effect = None
+        request = work.api.request
+
+        def interrupted(method, path, payload=None):
+            if method == 'PATCH':
+                raise OSError('fixture interruption before issue close')
+            return request(method, path, payload)
+
+        with patch.object(work.api, 'request', side_effect=interrupted), self.assertRaises(OSError):
+            owner.reconcile(work, number, token, evidence=evidence)
+        self.assertEqual(work.api.writes, ['comment'])
+        self.assertEqual(owner.review(work, number, evidence, forbidden, NOW.date()), 'reconciliation-held')
+        self.assertEqual(owner.review(work, number, evidence, forbidden, NOW.date(), notice_only=True, allow_mail=True),
+                         'existing-disposition-or-reply-held')
+        self.assertEqual(owner.reconcile(work, number, token, evidence=evidence), 'closed')
+        self.assertEqual(work.api.writes, ['comment', 'issue'])
+
+    def test_partial_daily_failure_presents_the_delivered_decision(self):
+        failed = 'v-22222222-2222-4222-8222-222222222222'
+        other = dict(self.row, venue_id=failed, pub_name='Second Tap')
+        self.work.bundle['rows'].append(other)
+        self.work.bundle['locations'][failed] = dict(self.location, lat=51.6, google_listing=None)
+        self.work.registry['venues'][failed] = dict(listing=other)
+        place = self.panel('6 Example Rd N')
+
+        def lookup(row, *_):
+            if row['venue_id'] == failed:
+                raise MapsHold('google-primary-technical-browser-unavailable')
+            return place
+
+        results, _ = run(self.work, self.identity, [failed, VENUE], mode='daily',
+                         evidence=Mock(maps_primary=lookup), allow_mail=True, day=NOW.date())
+        self.assertEqual(results[failed]['status'], 'technical')
+        self.assertEqual(results[VENUE]['disposition'], 'accepted')
+        number = results[VENUE]['issue']
+        comments = deepcopy(self.work.api.thread_comments(number))
+        issue = dict(self.work.api.issues[number], comments=len(comments), labels=[])
+        self.assertEqual(read_journal(issue, comments, VENUE)['question']['field'], 'postal_directions')
+        self.assertIn('No reply is needed until a decision is posted.', issue['body'])
+        self.assertIn('6 Example Rd N', self.work.send.call_args.args[0]['body'])
+
+        repo = dict(id=12, full_name=REPOSITORY, default_branch='main')
+        actor = dict(id=intake.APP_ACTOR, login=intake.APP_LOGIN, type='Bot')
+        event = dict(repository=repo, action='completed', workflow_run=dict(
+            head_repository=repo, head_branch='main', event='workflow_dispatch', path=WORKFLOW_PATH,
+            workflow_id=WORKFLOW_ID, run_attempt=1, actor=actor, triggering_actor=actor,
+            status='completed', conclusion='failure', display_title=DAILY_TITLE + NOW.date().isoformat()))
+        env = dict(GITHUB_ACTIONS='true', GITHUB_REPOSITORY=REPOSITORY, GITHUB_REF=BRANCH,
+                   GITHUB_EVENT_NAME='workflow_run')
+        mode, only, expected = workflow_mode(env, event)
+        api = FakeAPI([issue], {str(number): comments})
+        with redirect_stdout(StringIO()):
+            run_online(api, self.work.bundle, self.work.registry, (present,), mode, only, expected, HEAD)
+            self.assertEqual([write[0] for write in api.writes], ['PATCH', 'POST'])
+            presented = api.issues[number]
+            self.assertEqual(presented['state'], 'open')
+            self.assertEqual(presented['labels'], [{'name': 'Action required'}])
+            self.assertIn('6 Example Rd N', presented['title'])
+            opening = presented['body'].split('\n\n<details>', 1)[0]
+            self.assertIn('6 Example Rd N', opening)
+            self.assertNotIn('No reply is needed', opening)
+            self.assertEqual(api.comments[str(number)], comments)
+            api.writes.clear()
+            run_online(api, self.work.bundle, self.work.registry, (present,), mode, only, expected, HEAD)
+        self.assertFalse(api.writes)
+        self.work.send.assert_called_once()
 
     def publisher(self, place):
         panel = panel_details(place)

@@ -2,6 +2,8 @@
 
 The **Venue issue inbox** workflow refreshes the presentation of bot-owned trading and Maps cases after **Trading notice review**, **Bass Maps audit cases**, **Apply reviewed location**, and **Update CSV From PDF** complete on the production repository’s `main` branch. It reconciles successful, failed, and timed-out runs with durable GitHub evidence. It shares the `directory-data` queue and checks out the current trusted `main` after it enters that queue.
 
+The inbox also runs after successful or failed first-attempt daily **Maps pin review** dispatches from the verified owner replies App. One technical check can fail the daily run after other venues have already recorded owner questions. The inbox reads those durable issue journals to refresh titles, opening text, and labels. The daily run keeps its failure result.
+
 The first lines of the proposed issue body say who acts next, what to do, and why. The labels are **Action required** (red), **Investigating** (yellow), **Approved** (blue), and **Blocked** (orange). Maps reassessments can use the new presentation when the renderer recovers the exact historical title and body. Pending Maps notice retirement and trading replies awaiting intake can receive a label while retaining their current title and body. For closed bot-owned venue cases the workflow removes inbox labels only.
 
 Ship the workflow with both presenters and the Maps reassessment reader that uses the presenter’s original-issue recovery for its historical fingerprint.

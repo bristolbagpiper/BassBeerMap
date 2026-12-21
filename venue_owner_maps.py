@@ -299,7 +299,7 @@ def open_venue_popup(driver, venue, point, site, *, precision='venue', mobile=Fa
     return locate
 
 
-def visitor_popup(driver, venue, point, expected_url, site, *, precision='venue'):
+def visitor_popup(driver, venue, point, expected_url, site, *, precision='venue', identity=None):
     """Read the actual Leaflet marker and its rendered popup action for this stable venue ID."""
     locate = open_venue_popup(driver, venue, point, site, precision=precision)
     href = driver.execute_script(f'''
@@ -312,6 +312,20 @@ def visitor_popup(driver, venue, point, expected_url, site, *, precision='venue'
     ''', venue)
     if href != expected_url or not listing_cid(href):
         raise MapsHold('public-venue-google-button-mismatch')
+    if identity is not None:
+        name, locality, code = identity
+        rendered = driver.execute_script(f'''
+            const item = (() => {{ {locate} }})();
+            const panel = item?.marker.getPopup()?.getElement();
+            const text = selector => {{
+                const field = panel?.querySelector(selector);
+                return field?.getClientRects().length ? field.textContent : null;
+            }};
+            const link = panel?.querySelector('.popup a[aria-label^="Open in Google Maps, "]');
+            return [text('.popup h3'), text('.directory-postcode'), link?.getAttribute('aria-label')];
+        ''', venue)
+        if rendered != [name, code, f'Open in Google Maps, {name}, {locality}']:
+            raise MapsHold('public-venue-identity-mismatch')
     return href
 
 
@@ -339,14 +353,17 @@ def verify_directions(row, location, approval, site, *, browser=anonymous_browse
                 raise MapsHold('public-directions-address-mismatch')
 
 
-def verify_visitor(row, point, approval, site, *, browser=anonymous_browser):
+def verify_visitor(row, point, approval, site, *, browser=anonymous_browser, ordinary_directions=False):
     href = approval['google_link']['maps_url']
     marker = approval.get('google_point', point)
     code = approval.get('google_postcode', row['postcode'])
     expected = NamedPlace(listing_cid(href), approval['google_title'], approval['google_address'],
                           marker['lat'], marker['lng'], approval.get('google_place_id', ''))
     with browser() as driver:
-        if 'google_point' in approval and point.get('precision') == 'postcode':
+        if ordinary_directions:
+            destination = visitor_popup(driver, row['venue_id'], point, href, site,
+                                        identity=(row['pub_name'], row['place_name'], row['postcode']))
+        elif 'google_point' in approval and point.get('precision') == 'postcode':
             destination = visitor_popup(driver, row['venue_id'], point['postcode_location'], href, site, precision='postcode')
         else:
             destination = visitor_popup(driver, row['venue_id'], point, href, site)

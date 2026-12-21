@@ -51,7 +51,7 @@ status and has no bypass actors. A separate job records the tested SHA and
 links the run only after `coordinate-audit` succeeds. This lets the same
 validation protect both manual and unattended releases.
 
-The gate rejects unresolved identity changes, invalid
+The gate holds unresolved identity changes and rejects invalid
 coordinates, missing coverage, evidence/coordinate mismatches and loss or
 movement over 50 metres of previously verified pins. Existing reviewed locations
 are preserved rather than replaced with a new automatic geocode. Unknown venues
@@ -88,8 +88,41 @@ Potential renames, postcode discrepancies and competing identity matches hold
 only the affected listings. Published candidates keep their last listing and
 pin, and ambiguous unmatched rows wait in the owner review queue. The queue
 shows the incoming rows, possible existing matches and the independent address
-reference where available. Record a verified link as an `identity_aliases`
-decision, or request a correction if the PDF conflates separate premises.
+reference where available. The automated `pdf-identity` venue case shows the
+incoming details and any reviewed address. Record the evidence there. Use the
+checked repository maintenance route to add a verified `identity_aliases`
+decision, or ask the directory editor for a corrected edition. The case has no
+command that can change a postcode, pin or approval.
+
+### Address and identity across editions
+
+An accepted identity keeps its permanent ID. A matching row supplies current
+listing details, and an absent row can leave the map. A historical alias helps
+identify a returning venue, but changes to the last accepted name, locality or
+postcode need current evidence. A new alias decision must point back to the
+last accepted key when changing it. The directions address remains scoped to
+the reviewed venue key and any policy conditions on the evidence. If a change
+would displace that evidence, review the address for the new key independently.
+The PDF has no separate street field, so a matching postcode cannot verify a
+street address or extend a directions approval.
+
+A `pdf_postcode_corrections` decision may change the printed postcode only for
+the exact approved PDF. The registry retains previous applied corrections as
+address evidence. If a later edition prints the accepted postcode, its current
+fields flow through normally. If the disputed postcode returns, the hold keeps
+the published record and its directions while the owner checks the new evidence.
+A disputed return after removal stays off the map until resolved. Other validated
+rows can publish in the same release.
+
+Lookup-only postcode redirects require the matching named venue's recorded
+postcode discrepancy. If a different venue uses the printed code, staging
+looks up that code directly and disregards any saved centre that may have come
+from the redirect. A recorded direct lookup can be reused on offline import.
+A postcode centre is still an approximate area reference.
+
+Run `python -B -m tests.rehearse_edition_identity` to reprint the current
+release in a temporary directory. It checks the extracted rows, targeted
+postcode holds, unchanged listings and locations, and an offline cached replay.
 
 Repeated identical observations of one exact venue identity produce one listing.
 When the rows disagree, a previously published venue keeps its last published

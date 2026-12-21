@@ -90,7 +90,10 @@ def plan_identity_changes(groups, venues, previous, bound, *, projected=(), forc
             edges.setdefault(key, set()).add(identifier)
             for established_key in established:
                 edges.setdefault(established_key, set()).add(identifier)
-            if same and identifier in previous and all(row == source for row in group):
+            # A key-scoped postal address cannot follow an inferred alias.
+            address = entry.get('reviewed_postal_address')
+            if (same and identifier in previous and all(row == source for row in group)
+                    and (not address or address['venue_key'] == key)):
                 equivalent[key, identifier] = alias
 
     auto, holds = {}, []

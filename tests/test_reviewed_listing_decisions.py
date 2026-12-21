@@ -6,7 +6,7 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-from directory_release import (build_ledger, permanent_id, read_json, read_rows, reconcile,
+from directory_release import (build_bundle, build_ledger, permanent_id, read_json, read_rows, reconcile,
                                validate_pdf_listings, venue_key, write_json, write_release, write_rows)
 from ingest_directory import stage_import
 
@@ -89,9 +89,63 @@ class ReviewedListingDecisionTests(unittest.TestCase):
             self.assertEqual(replay, applied)
             future, future_registry, report = reconcile([source], applied, decisions, [corrected], pdf_sha256='b' * 64)
             self.assertFalse(report['errors'])
-            self.assertEqual(future, [original])
+            self.assertEqual(future, [corrected])
             self.assertNotIn('pdf_postcode_corrections', future_registry)
+            self.assertEqual(future_registry['pdf_postcode_correction_history'], {key: correction})
+            self.assertIn(key, report['pdf_identity_holds'])
             self.assertEqual(future_registry['venues'][identifier]['aliases'], [key, corrected_key])
+            held_bundle = build_bundle(future, metadata, coordinates, build_ledger(future, future_registry),
+                                       registry=future_registry)
+            self.assertEqual(held_bundle, read_json(stage / 'directory-release.json'))
+
+    def test_held_postcode_highlight_requires_unique_current_source_and_reviewed_id(self):
+        source, other = listing(), listing(name='Separate Inn', postcode='BS1 1AB')
+        key, other_key = venue_key(source), venue_key(other)
+        identifier, other_id = permanent_id(key), permanent_id(other_key)
+        digest = 'a' * 64
+        correction = review(pdf_sha256=digest, venue_id=identifier, observation=source,
+                            postcode=other['postcode'], address='Example Street, Bristol BS1 1AB',
+                            reviewed_by='Example owner', review_url='https://example.test/review')
+        decisions = {'pdf_postcode_corrections': {key: correction}}
+        original = registry_for(source, other)
+        before, applied, report = reconcile([source, other], original, decisions, pdf_sha256=digest)
+        self.assertFalse(report['errors'])
+        current = dict(source, last='2026 Q4')
+        rows, registry, report = reconcile([current, other], applied, decisions, before, pdf_sha256='b' * 64)
+        self.assertFalse(report['errors'])
+        self.assertEqual(rows, before)
+        hold = registry['pdf_identity_holds'][key]
+        self.assertEqual(hold['observations'], {key: [current]})
+        coordinates = {other['postcode']: {'lat': 51.45, 'lng': -2.59}}
+
+        def highlighted(state, source_keys):
+            bundle = build_bundle(rows, {'new_or_returning': source_keys}, coordinates, build_ledger(rows, state),
+                                  registry=state)
+            return {venue for venue, location in bundle['locations'].items() if location.get('new_or_returning')}
+
+        self.assertEqual(highlighted(registry, [key]), {identifier})
+        self.assertEqual(highlighted(registry, []), set())
+        self.assertEqual(highlighted(registry, [other_key]), {other_id})
+
+        reviewer = hold['candidates'][identifier]
+        unrelated = dict(reviewer, listing=other)
+        for label, altered_hold in (
+                ('multiple source keys', dict(hold, observations={key: [current], other_key: [other]})),
+                ('repeated source row', dict(hold, observations={key: [current, current]})),
+                ('wrong source row', dict(hold, observations={key: [other]})),
+                ('multiple candidates', dict(hold, candidates={identifier: reviewer, other_id: unrelated})),
+                ('unrelated candidate', dict(hold, candidates={other_id: unrelated})),
+                ('withheld candidate', dict(hold, candidates={identifier: dict(reviewer, published=False)})),
+        ):
+            with self.subTest(label=label):
+                altered = dict(registry, pdf_identity_holds={key: altered_hold})
+                self.assertEqual(highlighted(altered, [key]), set())
+        self.assertEqual(highlighted(dict(registry, pdf_postcode_correction_history={}), [key]), set())
+        wrong_id = dict(registry, pdf_postcode_correction_history={key: dict(correction, venue_id=other_id)})
+        self.assertEqual(highlighted(wrong_id, [key]), set())
+        wrong_target = dict(registry, pdf_postcode_correction_history={key: dict(
+            correction, postcode='BS1 1AD', address='Example Street, Bristol BS1 1AD')})
+        self.assertEqual(highlighted(wrong_target, [key]), set())
 
     def test_reviewed_postcode_correction_rejects_stale_or_conflicting_evidence(self):
         source = listing()

@@ -9,35 +9,66 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from coordinate_sources import resolve_new_pin
-from directory_release import (REDIRECTS, bootstrap_registry, read_json, read_rows, reconcile,
+from directory_release import (REDIRECTS, active_evidence, bootstrap_registry, direct_postcode_lookups,
+                               evidence_valid, read_json, read_rows, reconcile,
                                validate_pdf_listings, validate_release, write_json, write_release, venue_key)
 from build_change_report import build_report
 from build_coordinate_review_queue import build_queue
 import csv
 
 
-def postcode_coordinates(rows, existing, overrides=None, *, cached_only=False):
-    published = {row['postcode'] for row in rows}
+def postcode_coordinates(rows, existing, overrides=None, *, registry=None, cached_only=False, direct_postcodes=None):
+    """Resolve centres, adding directly fetched redirect keys to the supplied provenance set."""
+    overrides = overrides or {}
+    if direct_postcodes is None:
+        direct_postcodes = set()
+    venues = (registry or {}).get('venues', {})
+    lookups = {row['postcode']: row['postcode'] for row in rows}
+    redirects = {code: item['postcode'] for code, item in overrides.items()
+                 if item.get('postcode') and item['postcode'] != code}
+    # A saved centre under the printed postcode may have come from its alias.
+    # Use either only when every published user of that code has the same
+    # venue-scoped discrepancy. Otherwise look up the printed code afresh.
+    unsafe = set()
+    for row in rows:
+        code = row['postcode']
+        if code not in redirects:
+            continue
+        entry = venues.get(row.get('venue_id'), {})
+        pin = entry.get('verified_pin') or {}
+        issue = pin.get('metadata_issue') or {}
+        supporting = [item for item in active_evidence(pin) if item.get('reference_postcode') == redirects[code]]
+        if (entry.get('current_key') != venue_key(row) or issue.get('field') != 'postcode'
+                or issue.get('listed') != code or issue.get('reference') != redirects[code]
+                or not issue.get('source_url') or not evidence_valid(dict(pin, evidence=supporting), allow_expired=True)):
+            unsafe.add(code)
+    for code in (lookups.keys() & redirects.keys()) - unsafe:
+        if redirects[code] not in redirects:
+            lookups[code] = redirects[code]
+    coordinates = {code: point for code, point in existing.items() if code not in unsafe or code in direct_postcodes}
     if cached_only:
-        missing = published - existing.keys()
+        missing = lookups.keys() - coordinates.keys()
         if missing:
             raise ValueError('Published postcodes have no saved coordinates: ' + ', '.join(sorted(missing)))
-        return {postcode: existing[postcode] for postcode in published}
-    overrides = overrides or {}
-    lookups = {postcode: overrides.get(postcode, {}).get('postcode', postcode)
-               for postcode in published}
-    coordinates = dict(existing)
+        return {postcode: coordinates[postcode] for postcode in lookups}
+    for code, item in overrides.items():
+        if code not in redirects and item.get('lat') is not None and item.get('lng') is not None:
+            coordinates.setdefault(code, {axis: item[axis] for axis in ('lat', 'lng')})
     missing = sorted({query for postcode, query in lookups.items() if postcode not in coordinates} - coordinates.keys())
     for offset in range(0, len(missing), 100):
+        batch = missing[offset:offset + 100]
         request = Request('https://api.postcodes.io/postcodes',
-                          data=json.dumps({'postcodes': missing[offset:offset + 100]}).encode(),
+                          data=json.dumps({'postcodes': batch}).encode(),
                           headers={'Content-Type': 'application/json', 'User-Agent': 'BassBeerMapBot/1.0'})
         with urlopen(request, timeout=30) as response:
             results = json.load(response)['result']
         for result in results:
             value = result.get('result') or {}
-            if value.get('latitude') is not None and value.get('longitude') is not None:
-                coordinates[result['query']] = {'lat': value['latitude'], 'lng': value['longitude']}
+            query = result['query']
+            if query in batch and value.get('latitude') is not None and value.get('longitude') is not None:
+                coordinates[query] = {'lat': value['latitude'], 'lng': value['longitude']}
+                if query in unsafe:
+                    direct_postcodes.add(query)
     return {postcode: coordinates[postcode] if postcode in coordinates else coordinates[query]
             for postcode, query in lookups.items() if postcode in coordinates or query in coordinates}
 
@@ -79,9 +110,11 @@ def stage_import(candidate, root, staging, check_sources=True, source_pdf=None, 
         if not valid:
             report['errors'].extend(errors)
             return report
-        coordinates = postcode_coordinates(rows, read_json(root / 'pub-coordinates.json', {'coordinates': {}})['coordinates'],
-                                           read_json(root / 'postcode-overrides.json', {}),
-                                           cached_only=cached_postcodes_only)
+        saved_postcodes = read_json(root / 'pub-coordinates.json', {'coordinates': {}})
+        direct_postcodes = direct_postcode_lookups(saved_postcodes)
+        coordinates = postcode_coordinates(rows, saved_postcodes['coordinates'],
+                                           read_json(root / 'postcode-overrides.json', {}), registry=registry,
+                                           cached_only=cached_postcodes_only, direct_postcodes=direct_postcodes)
         held = {item['venue_id'] for item in reconciliation['pdf_duplicates'].values()
                 if item['disposition'] == 'retained'}
         held.update(identifier for item in reconciliation['pdf_duplicates'].values()
@@ -130,7 +163,8 @@ def stage_import(candidate, root, staging, check_sources=True, source_pdf=None, 
             from google_listings import check_google
             report['google_checks'] = check_google([row for row in rows if row['venue_id'] not in held],
                                                   registry, previous, previous_registry=previous_registry)
-        ledger = write_release(staging, rows, registry, metadata, coordinates, source_root=root)
+        ledger = write_release(staging, rows, registry, metadata, coordinates, source_root=root,
+                               direct_postcodes=direct_postcodes)
         if pdf.exists():
             shutil.copyfile(pdf, staging / 'latest-bass-directory.pdf')
         change_report = build_report(previous, rows)

@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from directory_release import REDIRECTS, RELEASE_FILES, read_json, read_rows, validate_release
+from directory_release import REDIRECTS, RELEASE_FILES, listing_fields, read_json, read_rows, validate_release
 from location_review import PDF_IDENTITY_PREFIX, PDF_POSTCODE_PREFIX, format_pdf_identity_review, notification_items
 from owner_location_review import listing_snapshot
 
@@ -94,14 +94,30 @@ def load_cases(root):
             identifier = item['venue_id']
             record = {}
             kind = 'pdf-postcode'
-        elif key.startswith(PDF_IDENTITY_PREFIX) and (pairs := item.get('reviewed_pairs')):
-            identifier = min(pairs)
-            if not pairs.keys() <= reviewed_survivors or not pairs.keys() <= item['candidates'].keys():
+        elif key.startswith(PDF_IDENTITY_PREFIX):
+            candidates = item['candidates']
+            pairs = item.get('reviewed_pairs', {})
+            if not pairs.keys() <= reviewed_survivors or not pairs.keys() <= candidates.keys():
                 raise ValueError('PDF identity case does not identify a reviewed pair')
+            if not candidates or any(not re.fullmatch(VENUE_ID, identifier) or identifier not in registry
+                                     or candidate['listing'] != listing_fields(registry[identifier]['listing'])
+                                     or candidate['published'] != (identifier in rows and identifier in released)
+                                     for identifier, candidate in candidates.items()):
+                raise ValueError('PDF identity case does not identify the held registry venues')
+            identifier = min(pairs or candidates)
             kind = 'pdf-identity'
+            evidence = item
+            if not pairs:
+                def without_sighting(row):
+                    return {field: value for field, value in row.items() if field != 'last'}
+
+                evidence = dict(item, observations={source: list(map(without_sighting, observations))
+                                                     for source, observations in item['observations'].items()},
+                                candidates={venue: dict(candidate, listing=without_sighting(candidate['listing']))
+                                            for venue, candidate in candidates.items()})
             case = dict(kind=kind, venue_id=identifier, point=released.get(identifier, {}),
-                        listing=item['candidates'][identifier]['listing'], item_key=key, detail=item,
-                        digest=digest(material(item)))
+                        listing=candidates[identifier]['listing'], item_key=key, detail=item,
+                        digest=digest(material(evidence)))
             if (kind, identifier) in cases:
                 raise ValueError('Multiple actionable evidence sets claim one venue case')
             cases[kind, identifier] = case

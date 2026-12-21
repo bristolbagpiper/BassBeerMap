@@ -438,7 +438,8 @@ def identity_postcode_review(dispute):
     key, rows = next(iter(observations.items()))
     identifier, candidate = next(iter(candidates.items()))
     incoming, old = rows[0], candidate['listing']
-    if (not candidate['published'] or not candidate['reference_postcode'] or not candidate['reference_source_url']
+    if (not candidate['published'] or candidate.get('reviewed_address')
+            or not candidate['reference_postcode'] or not candidate['reference_source_url']
             or not all(row == incoming for row in rows)
             or any(incoming[field].casefold() != old[field].casefold() for field in ('pub_name', 'place_name'))
             or len({incoming['postcode'], old['postcode'], candidate['reference_postcode']}) != 3):
@@ -447,6 +448,33 @@ def identity_postcode_review(dispute):
               'reference_postcode': candidate['reference_postcode'], 'reference_source_url': candidate['reference_source_url'],
               'source_url': 'https://github.com/bristolbagpiper/BassBeerMap/blob/main/latest-bass-directory.pdf', 'venue_key': key}
     return postcode_review_key(key, review), review
+
+
+def identity_review_item(review):
+    candidates = [[identifier, item['listing']['pub_name'], item['listing']['place_name'],
+                   item['listing']['postcode'], item['reference_postcode']]
+                  for identifier, item in sorted(review['candidates'].items())]
+    # Routine sighting changes keep the existing identity receipt.
+    evidence = [sorted(review['observations']), candidates]
+    if pairs := review.get('reviewed_pairs'):
+        evidence += [pairs, {key: [{field: value for field, value in row.items() if field != 'last'}
+                                   for row in rows] for key, rows in review['observations'].items()}]
+        name = review['candidates'][min(pairs)]['listing']['pub_name']
+    else:
+        addresses = {identifier: item['reviewed_address'] for identifier, item in review['candidates'].items()
+                     if 'reviewed_address' in item}
+        if addresses:
+            evidence.append(addresses)
+        known_areas = {(item['listing']['country'], item['listing']['area']) for item in review['candidates'].values()}
+        incoming_areas = {(row['country'], row['area']) for rows in review['observations'].values() for row in rows}
+        if incoming_areas - known_areas:
+            evidence.append(sorted(incoming_areas))
+        if len(candidates) == 1:
+            name = candidates[0][1]
+        else:
+            name = ' / '.join(sorted({f'{venue}, {place} {code}' for _, venue, place, code, _ in candidates}))
+    conflict = hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
+    return PDF_IDENTITY_PREFIX + conflict, dict(review, pub_name=name)
 
 
 def notification_items(report):
@@ -498,18 +526,8 @@ def notification_items(report):
         if postcode:
             items.setdefault(*postcode)
             continue
-        candidates = [[identifier, item['listing']['pub_name'], item['listing']['place_name'],
-                       item['listing']['postcode'], item['reference_postcode']]
-                      for identifier, item in sorted(review['candidates'].items())]
-        # A new edition or a different trading sighting is not a new identity question.
-        evidence = [sorted(review['observations']), candidates]
-        if pairs := review.get('reviewed_pairs'):
-            evidence += [pairs, {key: [{field: value for field, value in row.items() if field != 'last'}
-                                       for row in rows] for key, rows in review['observations'].items()}]
-            name = review['candidates'][min(pairs)]['listing']['pub_name']
-            review = dict(review, pub_name=name)
-        conflict = hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
-        items[PDF_IDENTITY_PREFIX + conflict] = review
+        key, item = identity_review_item(review)
+        items[key] = item
     return items
 
 
@@ -594,20 +612,32 @@ def format_reviewed_pair_question(item):
 def format_pdf_identity_review(item):
     if item.get('reviewed_pairs'):
         return format_reviewed_pair_question(item)
-    lines = ['Which existing premises, if any, do the incoming listings refer to?', '', 'Incoming PDF rows']
-    for key, rows in sorted(item['observations'].items()):
-        lines += [key, *[json.dumps(row, ensure_ascii=False, sort_keys=True) for row in rows]]
-    lines += ['', 'Possible matches']
-    for identifier, candidate in sorted(item['candidates'].items()):
-        current = 'Published listing held' if candidate['published'] else 'Historical listing'
-        lines.append(f"{current} ({identifier}): " + json.dumps(candidate['listing'], ensure_ascii=False, sort_keys=True))
+    def describe(row):
+        return (f"{row['pub_name']}, {row['place_name']}, {row['postcode']} ({row['area']}, {row['country']}). "
+                f"Bass: {row['pg']}, dispense {row['dispense']}, last sighting {row['last']}. "
+                f"Notes: {row['notes'] or 'none recorded'}.")
+
+    candidates = item['candidates']
+    if len(candidates) == 1:
+        name = next(iter(candidates.values()))['listing']['pub_name']
+        question = f'Do the incoming PDF details identify the same premises as {name}? Confirm the venue name, locality and full street address including postcode.'
+    else:
+        question = 'Which incoming rows refer to the same premises, and which are separate venues? Confirm the name, locality and full street address for each.'
+    lines = [question, '', 'Incoming PDF rows',
+             *[describe(row) for _, rows in sorted(item['observations'].items()) for row in rows], '', 'Possible matches']
+    for _, candidate in sorted(candidates.items()):
+        current = 'Published listing kept on the map' if candidate['published'] else 'Last known listing, currently off the map'
+        lines.append(f"{current}: {describe(candidate['listing'])}")
+        if address := candidate.get('reviewed_address'):
+            lines.append(f"Reviewed address: {address['street']} (postcode {address['postcode']}).")
+            if address.get('source_url'):
+                lines.append('Address evidence: ' + address['source_url'])
         if candidate['reference_postcode']:
-            lines.append(f"Competing address reference: {candidate['reference_postcode']} ({candidate['reference_source_url']})")
-    lines += ['', 'Recommendation: keep the last published listing and pin for each published match while the identity is checked.',
-              'Check the named premises and full address. The repository owner records a verified identity link as a',
-              'reviewed identity alias in ingestion-decisions.json and reindexes the current PDF after checked promotion.',
-              'If the source combines or confuses separate premises, request a corrected directory.', '',
-              'Decision instructions: https://github.com/bristolbagpiper/BassBeerMap/blob/main/INGESTION.md#review-an-identity-or-duplicate-conflict']
+            lines.append(f"Reference postcode: {candidate['reference_postcode']} ({candidate['reference_source_url']})")
+    lines += ['', 'Record the named premises evidence on this case. Ask the directory editor for a corrected edition if the PDF details are wrong.',
+              'Check the published result before closing the case.']
+    if item.get('case_url'):
+        lines += ['', 'Owner case: ' + item['case_url']]
     return '\n'.join(lines)
 
 
@@ -711,7 +741,8 @@ def format_report(report, include_google_source_details=False):
                 key, item = postcode
                 lines += [format_pdf_postcode_review(dict(item, case_url=routes.get(key))), '']
             else:
-                lines += [format_pdf_identity_review(review), '']
+                key, item = identity_review_item(review)
+                lines += [format_pdf_identity_review(dict(item, case_url=routes.get(key))), '']
     if report.get('pdf_postcode_reviews'):
         lines += ['## PDF postcodes requiring owner review', '']
         for key, review in report['pdf_postcode_reviews'].items():

@@ -1,10 +1,15 @@
+import copy
+import io
+import json
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
 from ingest_directory import postcode_coordinates
 from build_change_report import build_report
+from directory_release import permanent_id, venue_key
 from send_change_report_email import format_report
 from fetch_latest_pdf import download_latest_pdf, find_latest_post, find_pdf_url
 from resolve_venue_coordinates import normalise, select_backfill_candidates
@@ -44,11 +49,32 @@ class ValidationTests(unittest.TestCase):
         self.assertTrue(any("last-verified" in error for error in errors))
 
     def test_postcode_lookup_uses_reviewed_reference_without_changing_listing(self):
-        rows = [row(postcode="DE4 4RF")]
-        point = {"lat": 53.08, "lng": -1.57}
-        self.assertEqual(postcode_coordinates(rows, {"DE4 4FR": point}, {"DE4 4RF": {"postcode": "DE4 4FR"}}),
-                         {"DE4 4RF": point})
-        self.assertEqual(rows[0]["postcode"], "DE4 4RF")
+        printed, reference = 'BS1 1AA', 'BS1 1AB'
+        listing = row(postcode=printed)
+        key = venue_key(listing)
+        identifier = permanent_id(key)
+        reviewed_point = {'lat': 51.45, 'lng': -2.59}
+        direct_point = {'lat': 51.46, 'lng': -2.58}
+        overrides = {printed: {'postcode': reference}}
+        cached = {printed: reviewed_point, reference: reviewed_point}
+        response = {'result': [{'query': printed, 'result': {'latitude': direct_point['lat'],
+                                                            'longitude': direct_point['lng']}}]}
+        with patch('ingest_directory.urlopen', return_value=io.BytesIO(json.dumps(response).encode())) as lookup:
+            self.assertEqual(postcode_coordinates([listing], cached, overrides), {printed: direct_point})
+        self.assertEqual(json.loads(lookup.call_args.args[0].data), {'postcodes': [printed]})
+
+        source = 'https://camra.org.uk/pubs/example-123'
+        pin = dict(reviewed_point, metadata_issue=dict(field='postcode', listed=printed, reference=reference,
+                                                       source_url=source),
+                   evidence=[dict(source='camra', url=source, checked_at=date.today().isoformat(),
+                                  reference_coordinate=reviewed_point, reference_postcode=reference)])
+        registry = {'venues': {identifier: {'current_key': key, 'verified_pin': pin}}}
+        listings = [dict(listing, venue_id=identifier)]
+        before = copy.deepcopy((listings, registry, cached, overrides))
+        with patch('ingest_directory.urlopen', side_effect=AssertionError('Review lookup is already cached')):
+            self.assertEqual(postcode_coordinates(listings, {reference: reviewed_point}, overrides, registry=registry),
+                             {printed: reviewed_point})
+        self.assertEqual((listings, registry, cached, overrides), before)
 
     def test_change_report_lists_additions_removals_and_field_updates(self):
         previous = [row(), row(pub_name="Old Inn", postcode="BS1 1AB")]

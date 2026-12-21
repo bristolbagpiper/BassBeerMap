@@ -5,14 +5,17 @@ import os
 import re
 import shutil
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 from bass_maps_owner_pin import comment_proof, exact_bot
-from bass_pin_review import (DUPLICATE_RECORD, bound_pair, comment_order, direct_intent, issue_comment,
-                             issue_number, pair_labels, pair_receipts, verified_original)
+from bass_pin_review import (DUPLICATE_RECORD, PAIR_CID, PAIR_LEGACY_OPENING, PAIR_LEGACY_TITLE,
+                             PAIR_QUESTION, bound_pair, checked_pair_anchor, comment_order, direct_intent,
+                             issue_comment, issue_number, pair_labels, pair_presentation, pair_question, pair_receipts,
+                             verified_original)
 from convert_pdf_to_csv import PdfReader, parse_pdf_rows
-from directory_release import (ID, REDIRECTS, RELEASE_FILES, SHA, checked_redirects, evidence_valid,
+from directory_release import (ID, REDIRECTS, RELEASE_FILES, SHA, carried_premises, checked_redirects, evidence_valid,
                                fingerprint, listing_fields, premises_review_valid, read_json,
                                read_rows, references, validate_pdf_listings, validate_release,
                                venue_key, write_json, write_rows)
@@ -21,7 +24,7 @@ from pdf_identity import identity_comparison
 from promote_checked_commit import git, promote
 from request_pages_release import (DIRECTORY_PATHS, LIVE_URL, VISITOR_CHECKS, _asset_bytes, _check_directory,
                                    publish_and_verify, require_directory)
-from venue_owner_intent import OWNER_ID, REPOSITORY, bot, latest_owner, original, receipt_key
+from venue_owner_intent import BOT, OWNER_ID, REPOSITORY, bot, latest_owner, original, receipt_key
 from venue_owner_maps import cid_url, listing_cid
 from venue_owner_transport import BassGitHub, open_exact
 from venue_review_cases import owner_user
@@ -33,6 +36,20 @@ EXTRAS = ('ingestion-decisions.json', 'postcode-overrides.json', 'trading-notice
 OUTPUTS = tuple(name for name in RELEASE_FILES if name != PDF)
 RECEIPT = '<!-- bass-venue-survivor:v1:'
 WORKFLOW = '.github/workflows/venue-survivor.yml'
+ISSUE_EDITS_QUERY = '''
+    query($id: ID!) {
+      node(id: $id) {
+        ... on Issue {
+          id url body title createdAt lastEditedAt
+          author { __typename login ... on Bot { id databaseId } }
+          userContentEdits(first: 8) {
+            totalCount pageInfo { hasNextPage hasPreviousPage }
+            nodes { id diff editedAt deletedAt editor { __typename login ... on Bot { id databaseId } } }
+          }
+        }
+      }
+    }
+'''
 RENDERED_VENUE = '''
     if (typeof pubData === 'undefined' || typeof directoryRelease === 'undefined' || !directoryRelease) return false;
     const [mobile, release, survivor, retired, name, lat, lng, link, street, postcode] = arguments;
@@ -93,13 +110,68 @@ def check_run(api, env, head):
             'GitHub did not confirm this protected owner workflow attempt')
 
 
-def original_thread(api, bundle, number, reply_id, survivor, retired, settled):
-    workflow = SimpleNamespace(api=api, bundle=bundle)
+def presentation_proof(workflow, found, originals, first):
+    issue, _, pair, binding = found
+    require(issue['title'] == PAIR_LEGACY_TITLE, 'The edited issue does not have the exact legacy title')
+    history = workflow.api.issue_edit_history(issue)
+    require(isinstance(history, dict) and all(history.get(key) == value for key, value in (
+        ('id', issue['node_id']), ('url', issue['html_url']), ('body', issue['body']),
+        ('title', issue['title']), ('createdAt', issue.get('created_at')))), 'Issue edit history does not match REST')
+    author, edits = history.get('author'), history.get('userContentEdits')
+    page = edits.get('pageInfo') if isinstance(edits, dict) else None
+    require(isinstance(author, dict) and author.get('__typename') == 'Bot'
+            and author.get('login') == BOT['login'].removesuffix('[bot]')
+            and type(author.get('databaseId')) is int and author['databaseId'] == BOT['id']
+            and isinstance(author.get('id'), str) and author['id']
+            and isinstance(edits, dict) and type(edits.get('totalCount')) is int and edits['totalCount'] == 2
+            and isinstance(page, dict) and page.get('hasNextPage') is False and page.get('hasPreviousPage') is False
+            and isinstance(edits.get('nodes'), list) and len(edits['nodes']) == 2,
+            'Issue edit history is incomplete or its author is foreign')
+    newest, oldest = edits['nodes']
+    require(all(isinstance(item, dict) and isinstance(item.get('id'), str) and item['id']
+                and 'deletedAt' in item and item['deletedAt'] is None and item.get('editor') == author
+                and type(item['editor']['databaseId']) is int
+                and isinstance(item.get('diff'), str) for item in edits['nodes'])
+            and newest['id'] != oldest['id'] and newest['diff'] == issue['body']
+            and oldest['diff'].startswith(PAIR_LEGACY_OPENING + '\n\n')
+            and history.get('lastEditedAt') == newest.get('editedAt'),
+            'Issue history contains a deleted, foreign or non-canonical body edit')
+    questions = [item for item in originals if PAIR_QUESTION.search(item['body'])]
+    question_text = pair_question(workflow, found)
+    require(question_text and len(questions) == 1 and questions[0]['body'] ==
+            f'{question_text}\n\n<!-- bass-pin-pair-question:v1:{issue["id"]}:{binding} -->' and bot(questions[0]['user'])
+            and questions[0]['html_url'] == f'{issue["html_url"]}#issuecomment-{questions[0]["id"]}',
+            'The edited presentation lacks its exact authenticated owner question')
+    question, = questions
+
+    def stamp(value):
+        require(isinstance(value, str) and re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z', value),
+                'Issue edit chronology is unavailable')
+        return datetime.fromisoformat(value)
+
+    edited = stamp(newest.get('editedAt'))
+    require(stamp(oldest.get('editedAt')) == stamp(issue.get('created_at'))
+            <= stamp(question['created_at']) < edited < stamp(first['created_at'])
+            and question['id'] < first['id'],
+            'The presentation edit was not between the authenticated question and the first owner answer')
+    earlier = [item for item in originals if stamp(item['created_at']) < edited]
+    prior = dict(issue, body=oldest['diff'])
+    require(pair_presentation(workflow.bundle, (prior, earlier, pair, binding), question) == newest['diff'],
+            'The issue edit is not the exact canonical presentation')
+    return history
+
+
+def original_thread(api, bundle, venues, number, reply_id, survivor, retired, settled):
+    decision_bundle = dict(locations={key: bundle['locations'][key] for key in (survivor, retired)
+                                      if key in bundle['locations']},
+                           rows=[row for row in bundle['rows'] if row['venue_id'] in (survivor, retired)])
+    workflow = SimpleNamespace(api=api, bundle=decision_bundle, registry={'venues': venues})
     found = bound_pair(workflow, number, allow_closed=settled)
     require(found, 'No unique, current, bound duplicate case')
     issue, comments, pair, binding = found
     require(pair == tuple(sorted((survivor, retired))) and issue.get('comments') == len(comments)
-            and issue.get('locked') is False and api.unedited_issue(issue), 'Duplicate case identity changed')
+            and issue.get('locked') is False, 'Duplicate case identity changed')
+    unedited = api.unedited_issue(issue)
     managed_labels = {label['name'] for label in issue['labels']} & {
         'Action required', 'Investigating', 'Blocked', 'Approved'}
     require(managed_labels == ({'Blocked'} if issue['state'] == 'open' else set()),
@@ -146,6 +218,21 @@ def original_thread(api, bundle, number, reply_id, survivor, retired, settled):
                      confirmation=confirmation['id'], binding=binding,
                      originals=fingerprint([[issue['id'], issue['node_id'], issue['body']],
                                             [[item[key] for key in fields] for item in originals]]))
+    if not unedited:
+        history = presentation_proof(workflow, found, originals, first[0])
+        authority['originals'] = fingerprint([authority['originals'], history,
+            [issue['user'][key] for key in ('id', 'login', 'type')],
+            [[item['user'][key] for key in ('id', 'login', 'type')] + [item['updated_at']] for item in originals]])
+        authority['presentation_sha256'] = fingerprint(history)
+    if not bundle['locations'][survivor].get('google_listing'):
+        anchors = [item for item in originals if DUPLICATE_RECORD.search(item['body'])]
+        require(len(anchors) == 1, 'A unique authenticated duplicate anchor is required')
+        anchor, = anchors
+        facts = checked_pair_anchor(issue['id'], pair, anchor)
+        cids = [match[1] for fact in facts if (match := PAIR_CID.fullmatch(fact))]
+        require(len(cids) == 1, 'The original pair did not bind one exact CID to both listings')
+        authority['premises_cid'] = cids[0]
+        authority['premises_anchor'] = comment_proof(anchor)
     return issue, comments, pair, receipts, authority
 
 
@@ -175,35 +262,48 @@ def new_record(root, bundle, registry, base, survivor, retired, authority):
     locations = {identifier: bundle['locations'][identifier] for identifier in pair}
     loc = locations[survivor]
     address = loc.get('directions_address', {})
-    cid = listing_cid(loc.get('google_listing', {}).get('maps_url'))
+    asymmetric = 'premises_cid' in authority
+    donor_location = locations[retired] if asymmetric else loc
+    cid = listing_cid(donor_location.get('google_listing', {}).get('maps_url'))
     manifest = read_json(root / 'trading-notices.json', {})
     require(set(rows) == pair and len(keys) == 2
-            and pair_location(loc) == pair_location(locations[retired])
-            and loc['precision'] == 'venue' and loc.get('premises_precision') == 'building'
+            and (asymmetric or pair_location(loc) == pair_location(locations[retired]))
+            and loc['precision'] == 'venue' and (asymmetric or loc.get('premises_precision') == 'building')
             and not loc.get('metadata_issue') and cid
             and address.get('street', '').strip() and address.get('postcode') == rows[survivor]['postcode']
             and not references(manifest, pair | keys), 'The two exact public premises or trading state disagree')
     venues = registry['venues']
+    record = dict(survivor=survivor, observations=rows, locations=locations, base=base, authority=authority,
+                  source_sha256=hashlib.sha256((root / PDF).read_bytes()).hexdigest(),
+                  retired_review=registry['location_review']['records'].get(retired),
+                  retired_entry=venues[retired], retired_record_sha256=fingerprint(venues[retired]))
+    if asymmetric:
+        record.update(survivor_entry=venues[survivor], survivor_record_sha256=fingerprint(venues[survivor]),
+                      survivor_review=registry['location_review']['records'].get(survivor))
+        carried_premises(record, retired, allow_expired=False)
     buildings = set()
     for identifier in pair:
         entry = venues[identifier]
         pin = entry['verified_pin']
-        review = pin['premises_review']
+        review = pin.get('premises_review') or {}
         check = entry.get('independent_location_check', {})
         status = registry['location_review']['records'].get(identifier, {})
-        entry_listing = entry['google_listing']
-        require(entry_listing.get('maps_url') == cid_url(cid)
+        entry_listing = entry.get('google_listing') or {}
+        require((asymmetric and identifier == survivor or
+                 entry_listing.get('maps_url') == cid_url(cid)
                 and all(entry_listing.get(field) == rows[identifier][field]
                         for field in ('pub_name', 'place_name', 'postcode'))
-                and evidence_valid(pin) and premises_review_valid(rows[identifier], pin)
-                and review.get('precision') == 'building' and review.get('building_url')
+                and premises_review_valid(rows[identifier], pin)
+                and review.get('precision') == 'building' and review.get('building_url'))
+                and evidence_valid(pin)
                 and all(pin[field] == loc[field] for field in ('lat', 'lng'))
                 and not pin.get('metadata_issue') and not status.get('active') and not status.get('manual_action_required')
                 and not check.get('actionable') and not check.get('manual_action_required')
                 and not any(entry.get(key) for key in ('trading_status_review', 'acknowledged_trading_review',
                                                        'location_research', 'identity_reviews')),
                 'The saved building, pin, business binding or outstanding review does not agree')
-        buildings.add(review['building_url'])
+        if review:
+            buildings.add(review['building_url'])
     require(len(buildings) == 1, 'The building evidence identifies distinct premises')
     for identifier, entry in venues.items():
         if identifier in pair:
@@ -218,11 +318,7 @@ def new_record(root, bundle, registry, base, survivor, retired, authority):
         require(not references(registry.get(name, {}), pair | keys), 'An applied PDF decision involves the pair')
     for name in ('ingestion-decisions.json', 'audit/closed-review-decisions.json'):
         require(not references(read_json(root / name, {}), pair | keys), 'A separate decision involves the pair')
-    return dict(survivor=survivor, observations=rows, locations=locations, base=base, authority=authority,
-                source_sha256=hashlib.sha256((root / PDF).read_bytes()).hexdigest(),
-                retired_review=registry['location_review']['records'].get(retired),
-                retired_entry=venues[retired],
-                retired_record_sha256=fingerprint(venues[retired]))
+    return record
 
 
 def copy_inputs(root, destination, *, names=(*RELEASE_FILES, *EXTRAS, 'index.html')):
@@ -242,6 +338,17 @@ def validate_candidate(root, previous=None):
     require(not errors, '\n'.join(errors))
 
 
+def expected_survivor_location(record, retired):
+    location = dict(record['locations'][record['survivor']])
+    if 'survivor_entry' in record:
+        donor = record['locations'][retired]
+        location.update(premises_precision='building', google_listing=donor['google_listing'],
+                        search_aliases=[record['observations'][retired]['pub_name']])
+        if 'visitor_hint' in donor:
+            location['visitor_hint'] = donor['visitor_hint']
+    return location
+
+
 def stage(root, work, retired, record):
     baseline, target = work / 'input', work / 'release'
     copy_inputs(root, baseline)
@@ -251,6 +358,11 @@ def stage(root, work, retired, record):
             'The original retired venue record is missing or changed')
     redirects[retired] = record
     del registry['venues'][retired]
+    if 'survivor_entry' in record:
+        survivor = record['survivor']
+        require(registry['venues'][survivor] == record['survivor_entry'], 'The original survivor changed')
+        pin, listing, _ = carried_premises(record, retired, allow_expired=False)
+        registry['venues'][survivor] = dict(record['survivor_entry'], verified_pin=pin, google_listing=listing)
     checked_redirects(registry)
     write_json(baseline / 'venue-registry.json', registry)
     raw = parse_pdf_rows(PdfReader(str(root / PDF)))
@@ -264,6 +376,7 @@ def stage(root, work, retired, record):
     validate_candidate(target, root)
     before, after = (read_json(path / 'directory-release.json') for path in (root, target))
     expected_locations = {key: value for key, value in before['locations'].items() if key != retired}
+    expected_locations[record['survivor']] = expected_survivor_location(record, retired)
     require(after['rows'] == [row for row in before['rows'] if row['venue_id'] != retired]
             and after['locations'] == expected_locations
             and after['venue_id_aliases'] == {**before.get('venue_id_aliases', {}), retired: record['survivor']}
@@ -281,8 +394,14 @@ def stage(root, work, retired, record):
         before, after = (read_json(path / name) for path in (root, target))
         field = 'venues' if name == 'venue-coordinates.json' else 'records'
         key = retired if name == 'location-review.json' else venue_key(record['observations'][retired])
-        require({item: value for item, value in before[field].items() if item != key}
-                == {item: value for item, value in after[field].items() if item != key},
+        expected = {item: value for item, value in before[field].items() if item != key}
+        if name == 'coordinate-verification.json' and 'survivor_entry' in record:
+            survivor_key = venue_key(record['observations'][record['survivor']])
+            location = expected_locations[record['survivor']]
+            expected[survivor_key] = dict(expected[survivor_key], premises_precision='building')
+            if 'visitor_hint' in location:
+                expected[survivor_key]['visitor_hint'] = location['visitor_hint']
+        require(expected == {item: value for item, value in after[field].items() if item != key},
                 f'Unrelated review or coordinate evidence changed in {name}')
     return target
 
@@ -323,13 +442,16 @@ def execute(env, event, runtime, scratch):
         authority_bundle = {'rows': [dict(row, venue_id=identifier)
                                      for identifier, row in record['observations'].items()],
                             'locations': record['locations']}
+        authority_venues = {retired: record['retired_entry'],
+                            survivor: record.get('survivor_entry', registry['venues'][survivor])}
     else:
         require(not {survivor, retired} & (redirects.keys() | {item['survivor'] for item in redirects.values()}),
                 'A selected venue is already bound to another redirect')
         authority_bundle = bundle
+        authority_venues = registry['venues']
 
     def authenticate(settled):
-        return original_thread(api, authority_bundle, number, reply, survivor, retired, settled)
+        return original_thread(api, authority_bundle, authority_venues, number, reply, survivor, retired, settled)
 
     current = authenticate(bool(record))
     if record:
@@ -367,7 +489,8 @@ def execute(env, event, runtime, scratch):
             and retired not in live_bundle['locations'] and survivor in live_bundle['locations']
             and [listing_fields(row) for row in live_bundle['rows'] if row['venue_id'] == survivor] ==
             [record['observations'][survivor]]
-            and pair_location(live_bundle['locations'][survivor]) == pair_location(record['locations'][survivor]),
+            and pair_location(live_bundle['locations'][survivor]) ==
+            pair_location(expected_survivor_location(record, retired)),
             'The active public redirect is missing')
     runtime.rendered(survivor, retired, live_bundle)
     verify_public(live_root, runtime.opener)
@@ -399,6 +522,11 @@ def execute(env, event, runtime, scratch):
             and issue_proof(exact) == issue_proof(closed) and bot(closed.get('closed_by'))
             and (closed['state'], closed['state_reason']) == ('closed', 'completed')
             and {label['name'] for label in closed['labels']} == set(labels), 'Case completion readback is unconfirmed')
+    if 'presentation_sha256' in authority:
+        closed_thread = authenticate(True)
+        require(issue_proof(closed_thread[0]) == issue_proof(exact) and closed_thread[-1] == authority
+                and len(closed_thread[3]) == 1 and closed_thread[3][0]['body'] == body,
+                'Closed issue no longer proves the original presentation and receipt')
     return 'completed'
 
 
@@ -415,6 +543,16 @@ class SurvivorGitHub(BassGitHub):
         current = response.get('data', {}).get('node') or {}
         return (not response.get('errors') and current == {'id': node, 'url': issue['html_url'],
                                                            'body': issue['body'], 'lastEditedAt': None})
+
+    def issue_edit_history(self, issue):
+        node = issue.get('node_id') or ''
+        if not self.token or not re.fullmatch(r'[a-zA-Z0-9_+=/-]{1,160}', node):
+            return None
+        response = self._json('https://api.github.com/graphql', 'POST',
+                              {'variables': {'id': node}, 'query': ISSUE_EDITS_QUERY})
+        if not isinstance(response, dict) or response.get('errors'):
+            return None
+        return (response.get('data') or {}).get('node')
 
 
 class Production:
@@ -466,6 +604,12 @@ class Production:
                 and retired not in checked_redirects(parent_registry)
                 and parent_registry['venues'].get(retired) == record['retired_entry'],
                 'The original checked publication could not be identified')
+        if 'survivor_entry' in record:
+            parent_bundle = json.loads(_git_bytes(record['base'], 'directory-release.json'))
+            require(parent_registry['venues'].get(record['survivor']) == record['survivor_entry']
+                    and parent_registry['location_review']['records'].get(record['survivor']) == record['survivor_review']
+                    and all(parent_bundle['locations'].get(key) == value for key, value in record['locations'].items()),
+                    'Publication history does not contain the two original premises records')
         return commit
 
     def deploy(self, commit):

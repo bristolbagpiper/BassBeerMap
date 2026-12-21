@@ -28,6 +28,7 @@ REDIRECTS = 'reviewed_redirects'
 ID = r'v-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}'
 SHA = r'[a-f0-9]{40}'
 HASH = r'[a-f0-9]{64}'
+CAMRA_PREMISES = re.compile(r'https://camra\.org\.uk/pubs/(?:[\w-]*-)?([1-9][0-9]*)/?')
 
 
 def fingerprint(value):
@@ -41,6 +42,79 @@ def references(value, identifiers):
     if isinstance(value, list):
         return any(references(item, identifiers) for item in value)
     return isinstance(value, str) and value in identifiers
+
+
+def carried_premises(record, retired, *, allow_expired=True):
+    """Derive the two carried fields from the original, differently bound records."""
+    from bass_pin_review import PAIR_CID, checked_pair_anchor, issue_comment, pair_binding
+
+    survivor = record['survivor']
+    old, keep = (record['observations'][key] for key in (retired, survivor))
+    donor, original = record['retired_entry'], record['survivor_entry']
+    building, reference = donor['verified_pin'], original['verified_pin']
+    review, listing = building['premises_review'], donor['google_listing']
+    old_location, keep_location = (record['locations'][key] for key in (retired, survivor))
+    street = old_location['directions_address']['street']
+    postcode = old['postcode']
+    link = listing['maps_url']
+    town, colon, district = keep['place_name'].partition(':')
+    locality = district.strip() if colon else keep['place_name']
+    point = {field: reference[field] for field in ('lat', 'lng')}
+    identity = ('pub_name', 'place_name', 'postcode')
+    check_binding = [keep[field] for field in identity] + [point['lat'], point['lng']]
+    link_match = re.fullmatch(r'https://www\.google\.com/maps\?cid=([1-9][0-9]{0,19})', link)
+    proof = record['authority']
+    pair = tuple(sorted((retired, survivor)))
+    anchor = proof['premises_anchor']
+    facts = checked_pair_anchor(proof['issue_id'], pair, anchor)
+    bundle = dict(rows=[dict(row, venue_id=key) for key, row in record['observations'].items()],
+                  locations=record['locations'])
+    if (issue_comment(anchor) != proof['issue'] or type(anchor['id']) is not int
+            or not 0 < anchor['id'] < proof['proposal']
+            or {match[1] for fact in facts if (match := PAIR_CID.fullmatch(fact))} != {proof['premises_cid']}
+            or pair_binding(bundle, pair, [anchor]) != proof['binding']):
+        raise ValueError('The carried premises lack the original bound CID evidence')
+    if (not keep['pub_name'].strip() or old['pub_name'] != keep['pub_name'] + ' Inn'
+            or (colon and not town.strip())
+            or not locality or old['place_name'] != locality
+            or any(old[field] != keep[field] for field in FIELDS if field not in ('pub_name', 'place_name', 'last'))
+            or not link_match or proof['premises_cid'] != link_match[1]
+            or 'place_id' in listing
+            or any(listing.get(field) != old[field] for field in identity)
+            or original.get('google_listing') or original.get('google_priority_pending')
+            or original['google_check'].get('outcome') != 'identity_conflict'
+            or original['google_check'].get('binding') != check_binding
+            or 'premises_review' in reference
+            or any(pin.get('metadata_issue') or location.get('metadata_issue')
+                   or location['precision'] != 'venue' or location['premises_precision'] != precision
+                   or location.get('google_listing') != business
+                   or location['directions_address']['street'] != street
+                   or location['directions_address']['postcode'] != postcode
+                   or any(location[field] != value or pin[field] != value for field, value in point.items())
+                   for pin, location, precision, business in (
+                       (building, old_location, 'building', {'maps_url': link}),
+                       (reference, keep_location, 'reference', None)))
+            or not isinstance(street, str) or not street.strip()
+            or not premises_review_valid(old, building) or review['precision'] != 'building'):
+        raise ValueError('The original reference, building, listing or pair CID does not agree')
+
+    sources = []
+    for pin in (building, reference):
+        items = [item for item in active_evidence(pin) if item.get('source') == 'camra']
+        if len(items) != 1:
+            raise ValueError('Each original pin must have one active CAMRA premises reference')
+        item, = items
+        if (not CAMRA_PREMISES.fullmatch(item.get('url', ''))
+                or item.get('reference_name', '').partition(',')[0] != old['pub_name']
+                or item.get('reference_locality', locality) != locality
+                or item.get('reference_address') != street or item.get('reference_postcode') != postcode
+                or item.get('reference_coordinate') != point
+                or not evidence_valid(dict(pin, evidence=[item]), allow_expired=allow_expired)):
+            raise ValueError('The active CAMRA evidence does not prove the exact named premises')
+        sources.append(item['url'])
+    if sources[0] != sources[1] or sources[0] not in review['identity_sources']:
+        raise ValueError('The original pins and building review cite different premises')
+    return dict(reference, premises_review=review), listing, sources[0]
 
 
 def checked_redirects(registry):
@@ -88,6 +162,37 @@ def checked_redirects(registry):
                 or entry['current_key'] not in (keep_key, retired_key)
                 or venue_key(entry['listing']) != entry['current_key']):
             raise ValueError('Reviewed venue redirect was rebound')
+        if 'survivor_entry' in record:
+            original = record['survivor_entry']
+            pin, listing, source = carried_premises(record, retired)
+            label = right if entry['current_key'] == keep_key else left
+            if (original['current_key'] != keep_key or original['aliases'] != [keep_key]
+                    or listing_fields(original['listing']) != right
+                    or any(entry['listing'][field] != label[field] for field in ('pub_name', 'place_name', 'postcode'))
+                    or fingerprint(original) != record['survivor_record_sha256']
+                    or fingerprint(retired_entry) != record['retired_record_sha256']
+                    or entry.get('verified_pin') != pin or entry.get('google_listing') != listing):
+                raise ValueError('Carried premises differ from the original survivor and building evidence')
+            from bass_maps_panel import _place_id_feature
+            camra_id = CAMRA_PREMISES.fullmatch(source)[1]
+            building = pin['premises_review']['building_url']
+            for other_id, other in venues.items():
+                if other_id == survivor:
+                    continue
+                saved = other.get('google_listing') or {}
+                feature = _place_id_feature(saved.get('place_id'))
+                other_pin = other.get('verified_pin') or {}
+                if (saved.get('maps_url') == listing['maps_url']
+                        or (feature and str(feature[1]) == proof['premises_cid'])
+                        or (other_pin.get('premises_review') or {}).get('building_url') == building
+                        or (other_pin.get('lat'), other_pin.get('lng')) == (pin['lat'], pin['lng'])
+                        or any(match[1] == camra_id for item in active_evidence(other_pin)
+                               if (match := CAMRA_PREMISES.fullmatch(item.get('url') or '')))):
+                    raise ValueError('Another venue claims the carried CAMRA or Google premises')
+            continue
+        if ({'premises_cid', 'premises_anchor'} & proof.keys()
+                or {'survivor_record_sha256', 'survivor_review'} & record.keys()):
+            raise ValueError('Incomplete carried premises provenance')
         first, second = archived[retired], archived[survivor]
         link = first['google_listing']['maps_url']
         street = first['directions_address']['street']
@@ -121,10 +226,19 @@ def check_transition(old, new, previous_rows):
         record = after[retired]
         survivor = record['survivor']
         previous_pair = [row for row in previous_rows if row.get('venue_id') in (retired, survivor)]
+        old_survivor = old['venues'].get(survivor)
+        expected = new['venues'][survivor]
+        if 'survivor_entry' in record:
+            pin, listing, _ = carried_premises(record, retired, allow_expired=False)
+            if (old_survivor != record['survivor_entry']
+                    or record['survivor_review'] != old['location_review']['records'].get(survivor)
+                    or expected != dict(old_survivor, verified_pin=pin, google_listing=listing)):
+                raise ValueError('Carried premises differ from the previously published pair')
+        elif old_survivor != expected:
+            raise ValueError('New redirect differs from the previously published pair')
         if (len(previous_pair) != 2
                 or {row['venue_id']: listing_fields(row) for row in previous_pair} != record['observations']
-                or old['venues'].get(retired) != record['retired_entry']
-                or old['venues'].get(survivor) != new['venues'][survivor]):
+                or old['venues'].get(retired) != record['retired_entry']):
             raise ValueError('New redirect differs from the previously published pair')
     return after
 
@@ -149,11 +263,14 @@ def project_groups(groups, redirects, decisions, pdf_sha256):
         competing = {key for key, group in groups.items() if key not in exact and
                      any(identity_comparison(row, observed)[0] for observed in exact.values() for row in group)}
         repeated = any(len(groups[key]) != 1 for key in present)
-        fields = []
+        carried = 'survivor_entry' in record
+        fields = sorted({field for key in present if carried and not repeated
+                         for field in ('pub_name', 'place_name', 'postcode')
+                         if groups[key][0][field] != exact[key][field]})
         if len(present) == 2 and not repeated:
             primary, alternate = groups[keep_key][0], groups[old_key][0]
-            fields = [field for field in FIELDS if field not in ('place_name', 'last')
-                      and primary[field] != alternate[field]]
+            fields.extend(field for field in FIELDS if field not in ('place_name', 'last')
+                          and (field != 'pub_name' or not carried) and primary[field] != alternate[field])
         if competing or repeated or fields:
             for key in present | competing:
                 disputes.setdefault(key, set()).add(survivor)
@@ -232,6 +349,12 @@ def validate_pdf_listings(pdf, rows, metadata=None, *, registry=None, previous=N
                     return ['New reviewed venue redirect does not match the exact source PDF']
                 venues = {identifier: entry for identifier, entry in baseline_registry['venues'].items()
                           if identifier not in additions}
+                for retired in additions:
+                    record = redirects[retired]
+                    if 'survivor_entry' in record:
+                        pin, listing, _ = carried_premises(record, retired)
+                        venues[record['survivor']] = dict(record['survivor_entry'], verified_pin=pin,
+                                                          google_listing=listing)
                 baseline_registry = {**baseline_registry, 'venues': venues, REDIRECTS: redirects}
         pdf_sha256 = (hashlib.sha256(Path(pdf).read_bytes()).hexdigest()
                       if registry.get(REDIRECTS) or (decisions and decisions.get('pdf_postcode_corrections')) else None)
@@ -1002,6 +1125,7 @@ def build_bundle(rows, metadata, postcodes, ledger, notices=None, registry=None)
     locations = {}
     business_owners = {}
     redirects = checked_redirects(registry) if registry else {}
+    carried = {record['survivor'] for record in redirects.values() if 'survivor_entry' in record}
     highlighted = set(metadata.get('new_or_returning', []))
     highlighted_ids = held_postcode_highlights(rows, registry, highlighted) if registry else set()
     if registry:
@@ -1021,6 +1145,8 @@ def build_bundle(rows, metadata, postcodes, ledger, notices=None, registry=None)
             listing = entry.get('google_listing')
             search_aliases = {alias for review in same_postcode_identity_reviews(row, entry)
                               for alias in review.get('search_aliases', []) if isinstance(alias, str) and alias.strip()}
+            if row['venue_id'] in carried and counterpart:
+                search_aliases.add(counterpart['pub_name'])
             if search_aliases:
                 locations[row['venue_id']]['search_aliases'] = sorted(search_aliases)
             link = public_link(row, listing)

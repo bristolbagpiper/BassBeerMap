@@ -153,13 +153,13 @@ Issue #5 tracks delivery reservations and acknowledgements.
 
 The duplicate approval preserves the permanent survivor ID, the original pair
 and its review evidence. When the PDF lists one of the two confirmed identities,
-the map uses that row's current locality, availability, last sighting, dispense
+the map uses that row's current name, locality, availability, last sighting, dispense
 and notes. The survivor keeps its verified pin, saved Maps destination and link
 from the retired ID. When both confirmed identities are absent, the map removes
 the listing and its links until a confirmed row returns.
 
 When both confirmed identities appear with consistent listing details, the map
-uses the approved primary locality. It carries the most recent current sighting
+uses the approved primary name and locality. It carries the most recent current sighting
 when the observations have changed. Reprinting or reordering the original two
 observations preserves the approved publication. The published PDF and the
 candidate artifact retain both source rows.

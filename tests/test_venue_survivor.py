@@ -13,8 +13,9 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from approve_location import handle_case_response
 from bass_maps_panel import observe_primary
-from bass_pin_review import pair_binding
-from directory_release import (REDIRECTS, bootstrap_registry, check_transition, fingerprint, listing_fields,
+from bass_pin_review import (PAIR_FINDING, PAIR_LEGACY_OPENING, PAIR_LEGACY_TITLE, digest, pair_binding,
+                             pair_listing_text, pair_notice_work)
+from directory_release import (REDIRECTS, bootstrap_registry, check_transition, checked_redirects, fingerprint, listing_fields,
                                read_json, read_rows, reconcile, RELEASE_FILES, venue_key, write_json, write_release,
                                permanent_id, validate_pdf_listings)
 from google_listings import check_google, targets
@@ -28,7 +29,7 @@ from tests.test_venue_review_cases import OWNER, REPO, REVISION, SMTP, Transport
 from venue_owner_intent import REPOSITORY, identity, receipt_key
 from venue_owner_maps import MapsHold, cid_url, listing_cid
 from venue_owner_survivor import (LIVE_URL, RENDERED_VENUE, Production, SurvivorGitHub, check_run, copy_inputs,
-                                  execute, validate_candidate, verify_public)
+                                  execute, new_record, original_thread, validate_candidate, verify_public)
 from venue_owner_workflow import Workflow
 from venue_review_cases import BOT, VenueIssues, case_marker, case_token, load_cases
 
@@ -37,7 +38,7 @@ URL = f'https://github.com/{REPOSITORY}/issues/{ISSUE}'
 PDF = 'latest-bass-directory.pdf'
 
 
-def write_pdf(path, rows):
+def write_pdf(path, rows, highlights=()):
     """Emit the parser's table cells as positioned text in a real one-page PDF."""
     writer = PdfWriter()
     page = writer.add_blank_page(width=840, height=810)
@@ -54,19 +55,21 @@ def write_pdf(path, rows):
     cell(30, 775, 'ENGLAND')
     cell(30, 765, 'Example County')
     for index, row in enumerate(rows):
+        if venue_key(row) in highlights:
+            lines.append(f'q 1 0.75294 0 rg 110 {747 - index * 20} 120 12 re f Q')
         for x, field in zip((115, 260, 410, 510, 590, 660),
                             ('pub_name', 'place_name', 'postcode', 'pg', 'last', 'dispense'), strict=True):
             cell(x, 750 - index * 20, row[field])
         if row['notes']:
             cell(720, 750 - index * 20, row['notes'])
-    cell(30, 220, f'Total {len(rows)}')
+    cell(30, min(220, 750 - len(rows) * 20), f'Total {len(rows)}')
     stream = DecodedStreamObject()
     stream.set_data('\n'.join(lines).encode('ascii'))
     page[name('/Contents')] = writer._add_object(stream)
     writer.write(path)
 
 
-def fixture(root):
+def fixture(root, *, asymmetric=False):
     root.mkdir()
     point = {'lat': 51.45, 'lng': -2.59}
     postcode = 'BS1 1AA'
@@ -80,7 +83,15 @@ def fixture(root):
 
     keep = row('Paper Swan', 'West Lark', postcode)
     old = row('Paper Swan', 'Lark District', postcode, '2026 Q1')
+    if asymmetric:
+        keep.update(place_name='Lark District: West Lark', last='2026 Q4')
+        old.update(pub_name='Paper Swan Inn', place_name='West Lark')
     filler = [row(f'Fixture Pub {i}', f'Fixture Place {i}', 'BS2 1AA') for i in range(24)]
+    if asymmetric:
+        # Keep a cached centre for the pair's postcode even when both rows
+        # disappear. Leave enough unrelated listings for the raw-count gate.
+        filler.extend(row(f'Annex Pub {i}', f'Annex Place {i}', 'BS2 1AA') for i in range(5))
+        filler.append(row('Copper Quill', 'Upper Fen', postcode))
     rows = [old, *filler, keep]
     for item in rows:
         item['venue_id'] = permanent_id(venue_key(item))
@@ -95,16 +106,23 @@ def fixture(root):
                                       for field in ('pub_name', 'place_name', 'postcode')})
         entry['verified_pin'] = dict(point, source='fictional-test',
             evidence=[dict(source='camra', url=occupancy, checked_at=checked, reference_postcode=postcode,
-                           reference_coordinate=point, reference_name='Paper Swan', reference_address='17 Aster Lane')],
+                           reference_coordinate=point, reference_name=old['pub_name'], reference_address='17 Aster Lane')],
             premises_review=dict(checked_at=checked, venue_key=venue_key(item), point=point, precision='building',
                                  basis='Fictional occupancy and building', building_url=building,
                                  geometry_feature='way/999999997', sources=[building, occupancy],
                                  identity_sources=[occupancy]))
+    if asymmetric:
+        entry = venues[survivor]
+        del entry['google_listing'], entry['verified_pin']['premises_review']
+        entry['google_check'] = dict(outcome='identity_conflict', date=date.today().isoformat(),
+            binding=[keep[field] for field in ('pub_name', 'place_name', 'postcode')] + [point['lat'], point['lng']])
+        entry['verified_pin']['evidence'][0]['reference_locality'] = old['place_name']
+    highlights = [venue_key(keep)] if asymmetric else []
     (root / 'index.html').write_bytes((ROOT / 'index.html').read_bytes())
-    write_pdf(root / PDF, rows)
+    write_pdf(root / PDF, rows, highlights)
     write_json(root / 'trading-notices.json', {'schema_version': 1, 'notices': [], 'manual_hides': []})
     write_json(root / 'venue-coordinate-overrides.json', {'venues': {}})
-    write_release(root, rows, {'schema_version': 1, 'venues': venues}, {'new_or_returning': []},
+    write_release(root, rows, {'schema_version': 1, 'venues': venues}, {'new_or_returning': highlights},
                   {postcode: point, 'BS2 1AA': {'lat': 51.46, 'lng': -2.58}})
     bundle = read_json(root / 'directory-release.json')
     a, b = pair = sorted((survivor, retired))
@@ -120,6 +138,36 @@ def fixture(root):
                     issue_url=f'https://api.github.com/repos/{REPOSITORY}/issues/{ISSUE}')
 
     anchor = comment(1001, f'<!-- bass-pin-duplicate-record:v1:{ISSUE_ID}:{a}:{b}:{"c" * 64} -->')
+    question = comment(1002, 'Please review the duplicate candidates.')
+    graphql = None
+    if asymmetric:
+        _, venues_text, marker = pair_listing_text({item['venue_id']: item for item in rows}, pair)
+        facts = {PAIR_FINDING, f'The directory or a bound Google business panel associates CID '
+                               f'{listing_cid(cid)} with both IDs.'}
+        finding = '\n'.join(f'- {fact}' for fact in sorted(facts))
+        anchor['body'] = (f'### Duplicate evidence recorded\n\n{finding}\n\n'
+                          f'<!-- bass-pin-duplicate-record:v1:{ISSUE_ID}:{a}:{b}:{digest([pair, finding])} -->')
+        legacy = f'{PAIR_LEGACY_OPENING}\n\n{venues_text}\n\n{finding}\n\n{marker}'
+        issue.update(title=PAIR_LEGACY_TITLE, body=legacy, created_at='2026-01-01T00:00:00Z', comments=2,
+                     labels=[{'name': 'Action required'}, {'name': 'Fictional review'}])
+        # Capture both the real question generator and the canonical presentation.
+        first_inventory = Inventory([issue], {ISSUE: [anchor, question]}, ISSUE)
+        workflow = SimpleNamespace(api=first_inventory, bundle=bundle,
+                                   registry=read_json(root / 'venue-registry.json'))
+        question['body'] = pair_notice_work(workflow, ISSUE, allow_mail=False)[2]
+        first_inventory.comments[ISSUE][1] = question
+        issue['body'] = pair_notice_work(workflow, ISSUE, allow_mail=False)[-1]
+        issue['labels'][0]['name'] = 'Blocked'
+        author = dict(__typename='Bot', login=BOT['login'].removesuffix('[bot]'), id='fictional_actions_node',
+                      databaseId=BOT['id'])
+        edited = '2026-01-01T00:02:30Z'
+        graphql = {issue['node_id']: {'data': {'node': dict(
+            id=issue['node_id'], url=URL, body=issue['body'], title=issue['title'], createdAt=issue['created_at'],
+            lastEditedAt=edited, author=author, userContentEdits=dict(totalCount=2,
+                pageInfo=dict(hasNextPage=False, hasPreviousPage=False), nodes=[
+                    dict(id='fictional_edit', diff=issue['body'], editedAt=edited, deletedAt=None, editor=dict(author)),
+                    dict(id='fictional_original', diff=legacy, editedAt=issue['created_at'], deletedAt=None,
+                         editor=dict(author))]))}}}
     first = comment(1003, 'These are duplicates', OWNER_USER)
     reply = comment(REPLY, f'Keep listing {survivor} as the survivor', OWNER_USER)
     binding = pair_binding(bundle, pair, [anchor])
@@ -127,9 +175,13 @@ def fixture(root):
                        f'<!-- bass-pin-duplicate-owner:v1:{ISSUE_ID}:{binding}:{receipt_key(issue, first)}:proposed:none -->')
     confirmation = comment(1006, f'[Original owner reply]({reply["html_url"]})\n\n'
                           f'<!-- bass-pin-duplicate-owner:v1:{ISSUE_ID}:{binding}:{receipt_key(issue, reply)}:confirmed:{survivor} -->')
-    thread = [anchor, comment(1002, 'Please review the duplicate candidates.'), first, proposal, reply, confirmation]
+    thread = [anchor, question, first, proposal, reply, confirmation]
     issue['comments'] = len(thread)
-    return Inventory([issue], {ISSUE: thread}, ISSUE), survivor, retired, rows
+    if graphql is not None:
+        graphql.update({item['node_id']: {'data': {'node': dict(
+            id=item['node_id'], url=item['html_url'], body=item['body'], createdAt=item['created_at'],
+            updatedAt=item['updated_at'], lastEditedAt=None)}} for item in thread})
+    return Inventory([issue], {ISSUE: thread}, ISSUE, graphql=graphql), survivor, retired, rows
 
 
 class SurvivorPublicationTests(unittest.TestCase):
@@ -452,7 +504,7 @@ class SurvivorPublicationTests(unittest.TestCase):
             self.assertEqual((result / name).read_bytes(), (baseline / name).read_bytes(), name)
         verify_public(result, Transports(result).open)
 
-    def observe_maps(self, root, identifier, third_party=None):
+    def observe_maps(self, root, identifier, third_party=None, panel_title=None):
         bundle = read_json(root / 'directory-release.json')
         registry = read_json(root / 'venue-registry.json')
         row, = (item for item in bundle['rows'] if item['venue_id'] == identifier)
@@ -466,7 +518,7 @@ class SurvivorPublicationTests(unittest.TestCase):
                 field: other['listing'][field] for field in ('pub_name', 'place_name', 'postcode')})
         address = location['directions_address']
         town = saved['place_name'].partition(':')[0]
-        page = panel(title=row['pub_name'], address=f'{address["street"]}, {town} {row["postcode"]}',
+        page = panel(title=panel_title or row['pub_name'], address=f'{address["street"]}, {town} {row["postcode"]}',
                      feature=(FEATURE[0], int(cid)))
         page['url'] = page['url'].replace(f'!3d{POINT["lat"]}!4d{POINT["lng"]}',
                                           f'!3d{location["lat"]}!4d{location["lng"]}')
@@ -654,6 +706,211 @@ class SurvivorPublicationTests(unittest.TestCase):
                          [(RENDERED_VENUE, False)] * 2 + [(RENDERED_VENUE, True)] * 2)
         driver.execute_cdp_cmd.assert_called_once_with('Emulation.setDeviceMetricsOverride',
             {'mobile': True, 'width': 390, 'height': 844, 'deviceScaleFactor': 1})
+
+
+class CarriedPremisesTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('socket.socket', side_effect=AssertionError('Tests must stay offline')))
+        workspace = self.enterContext(tempfile.TemporaryDirectory())
+        self.output = Path(workspace)
+        self.source = self.output / 'source'
+        self.api, self.survivor, self.retired, self.rows = fixture(self.source, asymmetric=True)
+
+    def test_publish_reimport_settle_and_use_original_maps_destination(self):
+        runtime = rehearse(self.source, self.output, self.api, REPLY, self.survivor, self.retired)
+        bundle = read_json(runtime.root / 'directory-release.json')
+        prior = read_json(self.source / 'directory-release.json')
+        registry = read_json(runtime.root / 'venue-registry.json')
+        originals = read_json(self.source / 'venue-registry.json')['venues']
+        record = registry[REDIRECTS][self.retired]
+        selected = registry['venues'][self.survivor]
+        old, keep = self.rows[0], self.rows[-1]
+        self.assertEqual(record['survivor_entry'], originals[self.survivor])
+        self.assertEqual(record['retired_entry'], originals[self.retired])
+        self.assertEqual(record['locations'], {key: prior['locations'][key] for key in (self.survivor, self.retired)})
+        self.assertEqual(selected['google_listing'], originals[self.retired]['google_listing'])
+        self.assertEqual(selected['google_check'], originals[self.survivor]['google_check'])
+        self.assertEqual(selected['verified_pin']['premises_review'],
+                         originals[self.retired]['verified_pin']['premises_review'])
+        self.assertEqual(selected['verified_pin']['evidence'], originals[self.survivor]['verified_pin']['evidence'])
+        self.assertIn(keep, bundle['rows'])
+        location = bundle['locations'][self.survivor]
+        self.assertTrue(location['new_or_returning'])
+        self.assertEqual(location['search_aliases'], [old['pub_name']])
+        self.assertEqual(location['directions_address'], prior['locations'][self.survivor]['directions_address'])
+        self.assertEqual(location['premises_precision'], 'building')
+        for root in (runtime.root, self.output / 'reimport' / 'release'):
+            observed = SurvivorPublicationTests.observe_maps(self, root, self.survivor, panel_title=old['pub_name'])
+            self.assertEqual((observed.link, observed.point),
+                             (location['google_listing']['maps_url'], {field: location[field] for field in ('lat', 'lng')}))
+        pending = copy.deepcopy(registry)
+        pending['venues'][self.survivor]['google_priority_pending'] = True
+        saved = selected['google_listing']
+        with (patch('selenium.webdriver.Chrome'),
+              patch('google_listings.observe', return_value=('named_listing', dict(saved, maps_url=cid_url('987'))))
+              as observe):
+            self.assertEqual(check_google([keep], pending, bundle['rows'], previous_registry=registry),
+                             {self.survivor: 'destination_conflict'})
+        observe.assert_called_once()
+        self.assertEqual(observe.call_args.args[1], listing_fields(old))
+        self.assertEqual(observe.call_args.args[3], {'maps_url': saved['maps_url']})
+        self.assertEqual(pending['venues'][self.survivor]['google_listing'], saved)
+
+        # Each genuinely new edition consumes the prior output.
+        old_only = dict(old, last='2027 Q1', pg='Guest', dispense='G', notes='Guest on Fridays')
+        keep_only = dict(keep, last='2027 Q1')
+        both_primary = dict(keep, last='2027 Q2')
+        editions = (
+            ('older-label', [old_only], old_only, False, old_only),
+            ('selected-label', [keep_only], keep_only, False, keep_only),
+            ('both', [dict(old, last='2027 Q2'), keep_only], both_primary, False, None),
+            ('conflicting', [dict(old, pg='Guest'), keep], both_primary, True, None),
+            ('neither', [], None, False, None),
+            ('conflict-without-prior', [old_only, keep_only], None, True, None),
+            ('returned', [old_only], old_only, False, None),
+        )
+        previous = self.output / 'reimport' / 'release'
+        source_hashes = {hashlib.sha256((previous / PDF).read_bytes()).hexdigest()}
+        for name, pair_rows, expected, conflict, highlighted in editions:
+            with self.subTest(edition=name):
+                filler = [dict(self.rows[1], last='2027 Q3', notes=f'Edition {name}'), *self.rows[2:-1]]
+                highlights = [venue_key(highlighted)] if highlighted else []
+                metadata = read_json(previous / 'directory-meta.json')
+                write_json(previous / 'candidate-directory-meta.json', dict(metadata, new_or_returning=highlights))
+                pdf = self.output / f'{name}.pdf'
+                write_pdf(pdf, [*filler, *pair_rows], highlights)
+                source_hash = hashlib.sha256(pdf.read_bytes()).hexdigest()
+                self.assertNotIn(source_hash, source_hashes)
+                source_hashes.add(source_hash)
+                previous = import_again(previous, self.output / name, pdf)
+                validate_candidate(previous)
+                self.assertEqual((previous / PDF).read_bytes(), pdf.read_bytes())
+                next_bundle = read_json(previous / 'directory-release.json')
+                next_registry = read_json(previous / 'venue-registry.json')
+                next_entry = next_registry['venues'][self.survivor]
+                self.assertEqual(next_registry[REDIRECTS][self.retired], record)
+                self.assertEqual(bool(next_registry.get('pdf_identity_holds')), conflict)
+                self.assertIn(filler[-1], next_bundle['rows'])
+                self.assertEqual(next_entry['aliases'], selected['aliases'])
+                self.assertEqual(next_entry['verified_pin'], selected['verified_pin'])
+                self.assertEqual(next_entry['google_listing'], selected['google_listing'])
+                self.assertEqual(next_entry['google_check'], selected['google_check'])
+                self.assertEqual([row for row in next_bundle['rows'] if row['venue_id'] == self.survivor],
+                                 [] if expected is None else [dict(expected, venue_id=self.survivor)])
+                self.assertNotIn(self.retired, next_registry['venues'])
+                self.assertEqual(next_bundle.get('venue_id_aliases', {}).get(self.retired),
+                                 self.survivor if expected else None)
+                if expected:
+                    next_location = next_bundle['locations'][self.survivor]
+                    alternate = keep if venue_key(expected) == venue_key(old) else old
+                    self.assertEqual(next_entry['current_key'], venue_key(expected))
+                    self.assertEqual(next_location['search_aliases'], [alternate['pub_name']])
+                    self.assertEqual(bool(next_location.get('new_or_returning')), bool(highlighted))
+                    for field in ('lat', 'lng', 'checked_at', 'premises_precision', 'directions_address', 'google_listing'):
+                        self.assertEqual(next_location[field], location[field])
+                    observed = SurvivorPublicationTests.observe_maps(
+                        self, previous, self.survivor, panel_title=old['pub_name'])
+                    self.assertEqual(observed.link, location['google_listing']['maps_url'])
+                if name == 'older-label':
+                    next_entry['listing']['pub_name'] = old['pub_name'].upper()
+                    with self.assertRaisesRegex(ValueError, 'differ from the original'):
+                        checked_redirects(next_registry)
+
+    def test_partial_foreign_or_tampered_edit_history_blocks_before_promotion(self):
+        for variant in ('errors', 'missing-page-info', 'next-page', 'previous-page', 'extra-edit', 'missing-edit',
+                        'deleted', 'unknown-delete', 'foreign', 'human', 'unknown-editor', 'order', 'too-early',
+                        'too-late', 'last-edit-time', 'old-suffix', 'new-body', 'question-edited', 'answer-edited'):
+            with self.subTest(variant=variant):
+                api = Inventory(self.api.issues.values(), self.api.comments, ISSUE,
+                                graphql=copy.deepcopy(self.api.graphql.responses))
+                response = api.graphql.responses['fictional_issue']
+                node = response['data']['node']
+                edits = node['userContentEdits']
+                newest, oldest = edits['nodes']
+                if variant == 'errors':
+                    response['errors'] = [{'message': 'Fictional partial read'}]
+                elif variant == 'missing-page-info':
+                    del edits['pageInfo']
+                elif variant in ('next-page', 'previous-page'):
+                    edits['pageInfo']['hasNextPage' if variant == 'next-page' else 'hasPreviousPage'] = True
+                elif variant == 'extra-edit':
+                    edits['totalCount'] = 3
+                elif variant == 'missing-edit':
+                    edits['nodes'].pop()
+                elif variant == 'deleted':
+                    oldest['deletedAt'] = newest['editedAt']
+                elif variant == 'unknown-delete':
+                    del oldest['deletedAt']
+                elif variant == 'foreign':
+                    newest['editor']['databaseId'] += 1
+                elif variant == 'human':
+                    oldest['editor']['__typename'] = 'User'
+                elif variant == 'unknown-editor':
+                    newest['editor'] = None
+                elif variant == 'order':
+                    edits['nodes'].reverse()
+                elif variant in ('too-early', 'too-late', 'last-edit-time'):
+                    node['lastEditedAt'] = {'too-early': '2026-01-01T00:02:00Z',
+                                            'too-late': '2026-01-01T00:03:01Z',
+                                            'last-edit-time': '2026-01-01T00:02:45Z'}[variant]
+                    if variant != 'last-edit-time':
+                        newest['editedAt'] = node['lastEditedAt']
+                elif variant == 'old-suffix':
+                    oldest['diff'] = oldest['diff'].replace('West Lark', 'Third Location') + '\n'
+                elif variant == 'new-body':
+                    node['body'] = newest['diff'] = node['body'].replace('latest decision', 'latest finding')
+                    api.issues[ISSUE]['body'] = node['body']
+                else:
+                    identifier = 1002 if variant == 'question-edited' else REPLY
+                    api.graphql.responses[f'fictional_comment_{identifier}']['data']['node']['lastEditedAt'] = node['lastEditedAt']
+                runtime = Offline(self.source, self.output / variant, api)
+                with self.assertRaises(ValueError):
+                    execute(*request(BASE, ISSUE, REPLY, self.survivor, self.retired), runtime, self.output / 'work')
+                self.assertEqual((runtime.promotions, runtime.deployments, api.mutations), (0, 0, []))
+
+    def test_carried_evidence_must_remain_tied_to_both_originals(self):
+        bundle = read_json(self.source / 'directory-release.json')
+        registry = read_json(self.source / 'venue-registry.json')
+        authority = original_thread(self.api, bundle, registry['venues'], ISSUE, REPLY,
+                                    self.survivor, self.retired, False)[-1]
+        for variant in ('cid', 'coordinates', 'source', 'address', 'inactive', 'expired', 'review', 'third-party-link'):
+            with self.subTest(variant=variant):
+                candidate, proof = copy.deepcopy((registry, authority))
+                survivor = candidate['venues'][self.survivor]
+                pin = survivor['verified_pin']
+                item = pin['evidence'][0]
+                if variant == 'cid':
+                    proof['premises_cid'] = '987'
+                elif variant == 'coordinates':
+                    pin['lat'] += .00001
+                elif variant == 'source':
+                    item['url'] = 'https://camra.org.uk/pubs/99999999'
+                elif variant == 'address':
+                    item['reference_address'] = '18 Aster Lane'
+                elif variant == 'inactive':
+                    item['disposition'] = 'superseded_by_source_refresh'
+                elif variant == 'expired':
+                    item['checked_at'] = '2000-01-01'
+                elif variant == 'review':
+                    survivor['independent_location_check'] = {'manual_action_required': True}
+                else:
+                    candidate['venues'][self.rows[1]['venue_id']]['google_listing'] = {
+                        'maps_url': bundle['locations'][self.retired]['google_listing']['maps_url']}
+                with self.assertRaises(ValueError):
+                    new_record(self.source, bundle, candidate, BASE, self.survivor, self.retired, proof)
+
+        runtime = rehearse(self.source, self.output, self.api, REPLY, self.survivor, self.retired)
+        published = read_json(runtime.root / 'venue-registry.json')
+        tampered = copy.deepcopy(published)
+        tampered['venues'][self.survivor]['verified_pin']['premises_review']['venue_key'] = venue_key(self.rows[-1])
+        with self.assertRaisesRegex(ValueError, 'differ from the original'):
+            checked_redirects(tampered)
+        history = self.api.graphql.responses['fictional_issue']['data']['node']['userContentEdits']['nodes']
+        history[0]['id'] = 'fictional_replaced_edit'
+        with self.assertRaisesRegex(ValueError, 'Original decision provenance changed'):
+            execute(*request(PUBLISHED, ISSUE, REPLY, self.survivor, self.retired, '3'),
+                    runtime, self.output / 'settled-with-different-history')
+        self.assertEqual([item[0] for item in self.api.mutations], ['POST', 'PATCH'])
 
 
 if __name__ == '__main__':

@@ -1,7 +1,10 @@
 """Run the protected entry point against saved issue pages and disposable release files."""
 import argparse
+import copy
 import io
+import json
 import re
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -12,8 +15,8 @@ from directory_release import REDIRECTS, RELEASE_FILES, read_json, write_rows
 from ingest_directory import stage_import
 from tests.rehearse_maps_inventory import OfflineInventoryApi, load_fixture
 from venue_owner_intent import OWNER_ID, REPOSITORY, bot
-from venue_owner_survivor import (EXTRAS, LIVE_URL, OWNER, OUTPUTS, PDF, WORKFLOW, copy_inputs, execute, require,
-                                  validate_candidate)
+from venue_owner_survivor import (EXTRAS, ISSUE_EDITS_QUERY, LIVE_URL, OWNER, OUTPUTS, PDF, WORKFLOW,
+                                  SurvivorGitHub, copy_inputs, execute, require, validate_candidate)
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE, PUBLISHED = 'a' * 40, 'b' * 40
@@ -22,19 +25,44 @@ SIMULATED_ACTIONS_APP = dict(id=15368, slug='github-actions', node_id='fictional
                              client_id='fictional_client_id')
 
 
+class SavedGraphQL(SurvivorGitHub):
+    def __init__(self, responses):
+        super().__init__('offline-fixture')
+        self.responses = responses
+
+    def _json(self, url, method, payload):
+        require(url == 'https://api.github.com/graphql' and method == 'POST'
+                and payload['query'].strip().startswith('query('), 'Unexpected GraphQL operation')
+        identifier = payload['variables']['id']
+        require(identifier in self.responses, 'A required GraphQL readback is missing')
+        response = copy.deepcopy(self.responses[identifier])
+        node = (response.get('data') or {}).get('node')
+        if node and payload['query'] != ISSUE_EDITS_QUERY and '... on Issue {' in payload['query']:
+            response['data']['node'] = {key: node[key] for key in ('id', 'url', 'body', 'lastEditedAt') if key in node}
+        return response
+
+
 class Inventory(OfflineInventoryApi):
-    def __init__(self, issues, comments, number):
+    def __init__(self, issues, comments, number, graphql=None):
         super().__init__(issues, comments)
         self.target = number
+        self.graphql = SavedGraphQL(graphql) if graphql is not None else None
         latest = max(datetime.fromisoformat(item['created_at'].replace('Z', '+00:00'))
                      for item in self.comments[number])
         self.stamp = (latest + timedelta(seconds=1)).isoformat().replace('+00:00', 'Z')
 
     def unedited(self, comment):
+        if self.graphql and comment.get('node_id') != 'simulated_receipt':
+            return self.graphql.unedited(comment)
         return not comment.get('lastEditedAt') and super().unedited(comment)
 
     def unedited_issue(self, issue):
+        if self.graphql:
+            return self.graphql.unedited_issue(issue)
         return bool(issue.get('node_id')) and not issue.get('lastEditedAt')
+
+    def issue_edit_history(self, issue):
+        return self.graphql.issue_edit_history(issue) if self.graphql else None
 
     def actions_run(self, run_id):
         return dict(id=int(run_id), run_attempt=1, status='in_progress', event='workflow_dispatch',
@@ -128,6 +156,11 @@ class Offline:
         require([row['venue_id'] for row in bundle['rows']].count(survivor) == 1
                 and retired not in {row['venue_id'] for row in bundle['rows']},
                 'Simulated visitor bundle does not contain exactly one surviving listing')
+        for selected in (survivor, retired):
+            destination = bundle['venue_id_aliases'].get(selected, selected)
+            location = bundle['locations'][destination]
+            require(location['premises_precision'] == 'building' and location['google_listing']['maps_url']
+                    and location['directions_address']['street'], 'Simulated visitor route lacks building or directions')
         self.render_checks += 1
 
 
@@ -186,16 +219,30 @@ def rehearse(source, output, api, comment, survivor, retired):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--issues', type=Path, required=True)
-    parser.add_argument('--comments', type=Path, required=True)
-    parser.add_argument('--issue', type=int, required=True)
-    parser.add_argument('--comment', type=int, required=True)
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--issues', type=Path)
+    parser.add_argument('--comments', type=Path)
+    parser.add_argument('--graphql-readbacks', type=Path)
+    parser.add_argument('--issue', type=int)
+    parser.add_argument('--comment', type=int)
+    parser.add_argument('--output', type=Path)
     args = parser.parse_args()
+    if not any(vars(args).values()):
+        from tests.test_venue_survivor import REPLY, fixture
+
+        with tempfile.TemporaryDirectory(prefix='fictional-venue-survivor-') as directory:
+            output = Path(directory)
+            api, survivor, retired, _ = fixture(output / 'source', asymmetric=True)
+            rehearse(output / 'source', output, api, REPLY, survivor, retired)
+        print('Validated fictional edited pair, carried premises, same-PDF reimport and settlement replay.')
+        return
+    if not all(vars(args).values()):
+        parser.error('Saved-inventory mode requires all six arguments, including raw GraphQL readbacks.')
     output = args.output.resolve()
     require(not output.is_relative_to(ROOT), 'Use a new disposable output directory outside the checkout')
     issues, comments = load_fixture(args.issues, args.comments)
-    api = Inventory(issues, comments, args.issue)
+    readbacks = json.loads(args.graphql_readbacks.read_text(encoding='utf-8-sig'))
+    require(isinstance(readbacks, dict), 'GraphQL readbacks must be keyed by REST node_id')
+    api = Inventory(issues, comments, args.issue, graphql=readbacks)
     issue, thread = api.issues[args.issue], api.comments[args.issue]
     from bass_pin_review import DUPLICATE
 

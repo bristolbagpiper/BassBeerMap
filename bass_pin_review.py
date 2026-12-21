@@ -179,6 +179,22 @@ def pair_binding(bundle, pair, comments):
     return digest([pair, snapshots, anchors])
 
 
+def checked_pair_anchor(issue_id, pair, comment):
+    parts = comment['body'].split('\n\n')
+    if (not bot(comment.get('user')) or comment['created_at'] != comment['updated_at'] or len(parts) != 3):
+        raise ValueError('The original duplicate finding is malformed')
+    heading, finding, marker = parts
+    if (heading != '### Duplicate evidence recorded' or marker !=
+            f'<!-- bass-pin-duplicate-record:v1:{issue_id}:{pair[0]}:{pair[1]}:{digest([pair, finding])} -->'):
+        raise ValueError('The original duplicate finding changed')
+    lines = finding.splitlines()
+    if (not lines or lines != sorted(set(lines))
+            or any(not line.startswith('- ') or (line[2:] != PAIR_FINDING and not PAIR_CID.fullmatch(line[2:]))
+                   for line in lines)):
+        raise ValueError('The original duplicate finding contains unknown evidence')
+    return {line[2:] for line in lines}
+
+
 def bound_pair(workflow, number, *, allow_closed=False):
     api = workflow.api
 

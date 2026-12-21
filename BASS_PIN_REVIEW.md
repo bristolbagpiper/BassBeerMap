@@ -24,6 +24,12 @@ The daily rotation checks up to 16 older IDs and up to four due retries. It also
 
 The live gate depends on GitHub-hosted Chrome/ChromeDriver, anonymous Maps access, the existing SMTP configuration and exact Pages availability. The dependencies are the same pinned Selenium and pypdf versions used by the existing publisher. The offline rehearsal uses the checked-in release and fixture panel responses. It establishes workflow logic, case reuse, staging and simulated readback. The lead must verify the hosted trigger, Maps access, inbox labels, actual delivery and protected public readback.
 
+### Survivor consolidation rehearsal
+
+`python -B -m tests.rehearse_venue_survivor` runs a fictional edited legacy case through protected-entry checks, consolidation, PDF reimport, and receipt and closure replay. For saved inventory, pass `--issues`, `--comments`, `--graphql-readbacks`, `--issue`, `--comment` and a disposable `--output`. Supply raw GraphQL response objects keyed by REST `node_id`. Use `venue_owner_survivor.ISSUE_EDITS_QUERY` for the edited issue and the existing `BassGitHub.unedited` query for each original comment. Keep saved readbacks outside the repository.
+
+The workflow accepts the legacy presentation edit only when the complete GitHub history proves the original Actions bot applied the canonical change between the authenticated question and the first owner answer. For an exact shared CAMRA premises with the owner-confirmed CID and the documented **Inn** name variant, the survivor can carry the archived building review and business link. The original rows, pin evidence, link binding and check dates remain available for replay. The protected dispatch, live visitor readback and receipt checks still apply.
+
 ## Scheduled investigation follow-up
 
 The daily pin review reads the original GitHub case journals before selecting work. Open investigations with a bound pin journal are eligible even when the current PDF highlights were already processed and the coverage cache is empty. Cases reserved for a targeted Windows recheck, awaiting closure or retained readback, or bound to a duplicate investigation are excluded from ordinary pin rotation.

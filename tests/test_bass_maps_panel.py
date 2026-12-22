@@ -5,12 +5,15 @@ import shutil
 import subprocess
 import unittest
 from contextlib import contextmanager
+from datetime import date
 from itertools import count
 from pathlib import Path
 from unittest.mock import Mock, patch
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, quote_plus, urlsplit
 
+from bass_maps_assessment import address_street, checked_panel
 from bass_maps_panel import _DOM_READ, observe_primary
+from venue_owner_evidence import Evidence
 from venue_owner_maps import MAPS, MapsHold, NamedPlace, cid_url, verify_visitor, visitor_popup
 
 
@@ -24,6 +27,15 @@ FEATURE = (int('4870993a4d503833', 16), 322)
 CID = str(FEATURE[1])
 TITLE = 'The Crown and Anchor'
 ADDRESS = '23 Main Street, Testwick AB1 2CD, United Kingdom'
+REFERENCE_TITLE = 'Crown & Anchor Inn'
+ADDRESS_FEATURE = (FEATURE[0], 456)
+
+
+def corroborated_entry(*, extra=()):
+    proof = {'source': 'camra', 'url': 'https://camra.org.uk/pubs/example', 'checked_at': date.today().isoformat(),
+             'reference_name': f'{REFERENCE_TITLE}, Testwick - Pub', 'reference_address': '23 Main Street',
+             'reference_postcode': ROW['postcode'], 'reference_coordinate': POINT}
+    return ENTRY | {'verified_pin': {**POINT, 'evidence': [proof, *extra]}}
 
 
 def place_id(feature):
@@ -43,6 +55,17 @@ def panel(*, title=TITLE, address=ADDRESS, feature=FEATURE, place_id='', categor
 
 def search(*links, body='Results'):
     return panel(url=MAPS + '/search/Crown', panes=[], resultFeed=True, placeLinks=list(links), body=body)
+
+
+def address_feature(title='23 Main St', address='23 Main St, Testwick AB1 2CD', *, route_title=None):
+    page = panel(feature=ADDRESS_FEATURE, panes=[], body='')
+    page['url'] = page['url'].replace('Different+URL+Label', quote_plus(route_title or title, safe=','))
+    return page | {'nonBusiness': {'title': title, 'address': address}}
+
+
+def matching_business(**changes):
+    return panel(**({'title': 'The ' + REFERENCE_TITLE,
+                     'address': f'{REFERENCE_TITLE}, 23 Main St, Testwick AB1 2CD'} | changes))
 
 
 def hotel_panel(title, address, *, feature=FEATURE):
@@ -111,13 +134,16 @@ class RejectButton:
     def click(self):
         browser = self.browser
         browser.clicks += 1
-        browser.page = next(browser.pages)
         browser.document('https://consent.google.com/save', method='POST')
+        if browser.stalled:
+            return
+        browser.page = next(browser.pages)
         browser.document(browser.resumed)
 
 
 class ConsentFixture(BrowserFixture):
-    def __init__(self, *pages, start=None, continuing=None, resumed=None, buttons=1, repeated=False, challenge=False):
+    def __init__(self, *pages, start=None, continuing=None, resumed=None, buttons=1, repeated=False, challenge=False,
+                 stalled=False):
         super().__init__(*pages)
         self.start = start or cid_url(CID)
         self.screen = ('https://consent.google.com/m?continue=' + quote(continuing or self.start, safe=':/?') + '&gl=GB')
@@ -125,6 +151,7 @@ class ConsentFixture(BrowserFixture):
         self.buttons = buttons
         self.repeated = repeated
         self.challenge = challenge
+        self.stalled = stalled
         self.clicks = 0
 
     def get(self, url):
@@ -223,10 +250,38 @@ for (const heading of [first, second, 'Sponsored Hotel and Spa']) {
     assert.equal(result.ambiguousTitle, true);
     assert.deepEqual(result.panes, []);
 }
+const addressTitle = '23 Main St';
+const streetAddress = `${addressTitle}, Testwick AB1 2CD`;
+const addressBody = `${addressTitle}\n\ue54e\nDirections\n\ue0c8\n${streetAddress}\nAt this place\nThe Crown & Anchor Inn`;
+const addressFeature = (...content) => new Element('div', addressBody, {role: 'main'},
+    [new Element('h1', addressTitle), ...content]);
+const addressRead = extract(addressFeature());
+assert.deepEqual(addressRead.nonBusiness, {title: addressTitle, address: streetAddress});
+assert.deepEqual(addressRead.panes, []);
+const street = new Element('div', 'Mill Street\nDirections\n\ue0c8\nTestwick\nReport a problem on Mill Street',
+    {role: 'main'}, [new Element('h1', 'Mill Street')]);
+assert.deepEqual(extract(street).nonBusiness, {title: 'Mill Street', address: 'Testwick'});
+for (const extra of [addressButton(streetAddress), tab('Overview', 'Overview'), new Element('h1', 'Another heading'),
+    new Element('button', 'Pub', {jsaction: 'category'}), ad]) {
+    assert.equal(extract(addressFeature(extra)).nonBusiness, null);
+}
+assert.equal(extract(addressFeature(), adFeed).nonBusiness, null);
+const pubTitle = 'The Crown & Anchor Inn';
+const pubAddress = `Crown & Anchor Inn, ${streetAddress}`;
+const pub = new Element('div', `${pubTitle}\nPub`, {role: 'main', 'aria-label': pubTitle},
+    [new Element('h1', pubTitle), new Element('button', 'Pub', {jsaction: 'category'}), addressButton(pubAddress)]);
+console.log(JSON.stringify({addressRead, pubRead: extract(pub)}));
 """
         result = subprocess.run([shutil.which('node'), '-'], input='function readMapsPanel() {' + _DOM_READ + '}' + fixture,
                                 capture_output=True, text=True, encoding='utf-8', timeout=10, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
+        produced = json.loads(result.stdout)
+        read = produced['addressRead'] | {'url': address_feature()['url']}
+        with self.assertRaisesRegex(MapsHold, 'ambiguous-address-only-feature') as hold:
+            BrowserFixture(read).observe(cid=str(ADDRESS_FEATURE[1]))
+        self.assertEqual(hold.exception.observation['address'], '23 Main St, Testwick AB1 2CD')
+        pub_read = produced['pubRead'] | {'url': matching_business()['url']}
+        self.assertEqual(BrowserFixture(read, pub_read, pub_read).observe(entry=corroborated_entry()).cid, CID)
         ambiguous = panel(ambiguousTitle=True)
         with self.assertRaisesRegex(MapsHold, 'ambiguous-missing-or-multiple-business-panels'):
             BrowserFixture(ambiguous).observe(cid=CID)
@@ -369,6 +424,29 @@ for (const heading of [first, second, 'Sponsored Hotel and Spa']) {
                     fixture.observe(cid=CID)
                 self.assertEqual(fixture.clicks, clicks)
 
+    def test_exact_consent_return_without_a_pane_uses_post_return_outcome(self):
+        for page, reason in (
+            (panel(panes=[], body=''), 'technical-panel-unavailable'),
+            (search(), 'ambiguous-no-unique-named-result'),
+            (panel(panes=[], body='Unusual traffic from your network'), 'technical-provider-blocked'),
+        ):
+            fixture = ConsentFixture(page)
+            with self.subTest(reason=reason), self.assertRaisesRegex(MapsHold, f'^google-primary-{reason}$'):
+                fixture.observe(cid=CID)
+            self.assertEqual(fixture.clicks, 1)
+            self.assertEqual(fixture.requests, [fixture.start])
+
+    def test_consent_submission_without_exact_return_keeps_consent_hold(self):
+        for options, reason in (
+            ({'stalled': True}, 'consent-continuation-unconfirmed'),
+            ({'resumed': cid_url('456')}, 'consent-continuation-mismatch'),
+        ):
+            fixture = ConsentFixture(panel(panes=[], body=''), **options)
+            with self.subTest(reason=reason), self.assertRaisesRegex(MapsHold, f'^google-primary-technical-{reason}$'):
+                fixture.observe(cid=CID)
+            self.assertEqual(fixture.clicks, 1)
+            self.assertEqual(fixture.requests, [fixture.start])
+
     def test_search_consent_returns_exact_literal_comma_url(self):
         start = MAPS + '/search/?api=1&query=Black+Boy,+Caernarfon,+LL55+1RW,+United+Kingdom'
         row = ROW | {'pub_name': 'Black Boy', 'place_name': 'Caernarfon', 'postcode': 'LL55 1RW'}
@@ -440,7 +518,7 @@ for (const heading of [first, second, 'Sponsored Hotel and Spa']) {
         with self.assertRaisesRegex(MapsHold, 'ambiguous-named-business'):
             BrowserFixture(page).observe(row, LOCATION, entry)
 
-    def test_building_is_immediate_diagnostic_and_only_unbound_search_tries_alternative(self):
+    def test_building_without_independent_proof_stays_diagnostic(self):
         building = panel()
         building['panes'][0].update(building=True, buildingAddress=ADDRESS, categories=[], addresses=[])
         browser = BrowserFixture(building)
@@ -450,16 +528,137 @@ for (const heading of [first, second, 'Sponsored Hotel and Spa']) {
                                                      'cid': CID, 'marker': POINT})
         self.assertEqual(browser.requests, [cid_url(CID)])
 
-        good = panel()
-        alternatives = BrowserFixture(building, search({'title': TITLE, 'href': good['url']}), good, good)
-        self.assertEqual(alternatives.observe().cid, CID)
-        self.assertEqual(alternatives.requests[1], MAPS + '/search/?api=1&query=Crown+%26+Anchor,+Testwick,+United+Kingdom')
-        nearby = BrowserFixture(building, search(*({'title': TITLE, 'href': panel(feature=(FEATURE[0], cid))['url']}
-                                                    for cid in (322, 456))))
-        with self.assertRaisesRegex(MapsHold, 'ambiguous-building-panel') as alternate_hold:
-            nearby.observe()
-        self.assertEqual(alternate_hold.exception.observation, hold.exception.observation)
-        self.assertEqual(len(nearby.requests), 2)
+        unbound = BrowserFixture(building)
+        with self.assertRaisesRegex(MapsHold, 'ambiguous-building-panel'):
+            unbound.observe()
+        self.assertEqual(len(unbound.requests), 1)
+
+    def test_stable_address_only_explicit_cid_stays_diagnostic(self):
+        page = address_feature()
+        candidate = str(ADDRESS_FEATURE[1])
+        browser = BrowserFixture(page)
+        with self.assertRaisesRegex(MapsHold, '^google-primary-ambiguous-address-only-feature$') as hold:
+            browser.observe(entry=corroborated_entry(), cid=candidate)
+        self.assertEqual(hold.exception.observation, {'kind': 'address', 'name': '23 Main St',
+                                                     'address': '23 Main St, Testwick AB1 2CD',
+                                                     'cid': candidate, 'marker': POINT})
+        self.assertEqual(browser.requests, [cid_url(candidate)])
+        with self.assertRaisesRegex(MapsHold, 'ambiguous-candidate-cid-mismatch'):
+            BrowserFixture(page).observe(entry=corroborated_entry(), cid=CID)
+
+    def test_non_business_discovery_uses_one_verified_query_and_checked_panel(self):
+        entry = corroborated_entry()
+        registry = {'venues': {ROW['venue_id']: entry}}
+        good = matching_business()
+        building = address_feature()
+        building['panes'] = [{'title': '23 Main St', 'building': True, 'buildingAddress': ADDRESS,
+                              'addresses': [], 'categories': []}]
+        for first in (address_feature(), address_feature('Main Street', 'Main St, Testwick'),
+                      address_feature('Mill Street', 'Testwick', route_title='Mill St, Testwick'),
+                      address_feature('Testwick', ''), building):
+            fixture = BrowserFixture(first, search({'title': good['panes'][0]['title'], 'href': good['url']}), good, good)
+
+            def primary(*args):
+                return observe_primary(*args, browser=fixture.browser)
+
+            with self.subTest(first=first['url']), patch('bass_maps_panel.time.monotonic', side_effect=count()), \
+                    patch('bass_maps_panel.time.sleep'):
+                place, details = checked_panel(Evidence(primary=primary), ROW, LOCATION, entry, registry)
+                self.assertEqual((place.cid, details['street'], details['postcode']), (CID, '23 Main St', ROW['postcode']))
+                self.assertEqual(fixture.requests[1:], [MAPS + '/search/?api=1&query=Crown+%26+Anchor+Inn+pub,+Testwick,+United+Kingdom',
+                                                        good['url'], cid_url(CID)])
+
+    def test_street_with_locality_only_pin_requires_route_and_venue_locality(self):
+        page = address_feature('Mill Street', 'Testwick', route_title='Mill St, Testwick')
+        fixture = BrowserFixture(page)
+        with self.assertRaisesRegex(MapsHold, '^google-primary-ambiguous-non-business-feature$') as hold:
+            fixture.observe()
+        self.assertEqual(hold.exception.observation['address'], 'Testwick')
+        self.assertEqual(len(fixture.requests), 1)
+
+        for pin, route in (
+            ('Testwick', 'Mill Street'),
+            ('Testwick', 'Mill Street, Other Town'),
+            ('Testwick', 'Other Street, Testwick'),
+            ('Other Town', 'Mill Street, Other Town'),
+            ('Testwick, Other Town', 'Mill Street, Testwick'),
+            ('Testwick UK', 'Mill Street, Testwick UK'),
+        ):
+            fixture = BrowserFixture(address_feature('Mill Street', pin, route_title=route))
+            with self.subTest(pin=pin, route=route), self.assertRaisesRegex(MapsHold, 'technical-panel-unavailable'):
+                fixture.observe(entry=corroborated_entry())
+            self.assertEqual(len(fixture.requests), 1)
+
+    def test_discovery_holds_address_without_matching_independent_proof(self):
+        entry = corroborated_entry()
+        proof = entry['verified_pin']['evidence'][0]
+        for first, context, location in (
+            (address_feature(), ENTRY, LOCATION),
+            (address_feature(address='23 Main St, Testwick AB1 2CE'), entry, LOCATION),
+            (address_feature('25 Main St', '25 Main St, Testwick AB1 2CD'), entry, LOCATION),
+            (address_feature(), entry, LOCATION | {'premises_precision': 'site'}),
+            (address_feature(), corroborated_entry(extra=[proof | {'reference_name': 'Other Pub'}]), LOCATION),
+            (address_feature(), corroborated_entry(extra=[proof | {'reference_address': '24 Main Street'}]), LOCATION),
+        ):
+            fixture = BrowserFixture(first)
+            with self.subTest(first=first['url'], context=context), self.assertRaisesRegex(MapsHold, 'ambiguous-address-only-feature'):
+                fixture.observe(entry=context, location=location)
+            self.assertEqual(len(fixture.requests), 1)
+
+    def test_discovery_requires_address_and_marker_to_bind_the_rendered_feature(self):
+        page = address_feature()
+        for first, reason in (
+            (address_feature(address='24 Main St, Testwick AB1 2CD'), 'technical-panel-unavailable'),
+            (page | {'url': page['url'].replace('23+Main+St', '24+Main+St')}, 'technical-panel-unavailable'),
+            (page | {'url': page['url'] + '!1s0x123:0x7b'}, 'ambiguous-identity-bound-marker'),
+        ):
+            fixture = BrowserFixture(first)
+            with self.subTest(reason=reason), self.assertRaisesRegex(MapsHold, reason):
+                fixture.observe(entry=corroborated_entry())
+            self.assertEqual(len(fixture.requests), 1)
+        untraced = BrowserFixture(page, log=False)
+        with self.assertRaisesRegex(MapsHold, 'technical-panel-unavailable'):
+            untraced.observe(entry=corroborated_entry())
+        self.assertEqual(len(untraced.requests), 1)
+
+        fading = BrowserFixture(page)
+        blank = json.dumps(page | {'nonBusiness': None})
+        fading.execute_script = Mock(side_effect=[json.dumps(page), *([blank] * 10)])
+        with self.assertRaisesRegex(MapsHold, 'technical-panel-unavailable'):
+            fading.observe(entry=corroborated_entry())
+        self.assertEqual(len(fading.requests), 1)
+
+    def test_fallback_rejects_conflicts_and_keeps_technical_failure(self):
+        good = matching_business()
+        far = good | {'url': good['url'].replace(f'!3d{POINT["lat"]}', f'!3d{POINT["lat"] + .001}')}
+        competing = search(*({'title': 'The ' + REFERENCE_TITLE, 'href': matching_business(feature=feature)['url']}
+                             for feature in (FEATURE, (FEATURE[0], 789))))
+        for page, reason in (
+            (matching_business(title='Crown & Anchor'), 'independent-premises-readback-unmatched'),
+            (matching_business(address=f'{REFERENCE_TITLE}, 24 Main St, Testwick AB1 2CD'), 'independent-premises-readback-unmatched'),
+            (matching_business(address='Main St, Testwick AB1 2CD'), 'independent-premises-readback-unmatched'),
+            (matching_business(address='23 Main St, Testwick AB1 2CE'), 'independent-premises-readback-unmatched'),
+            (matching_business(feature=ADDRESS_FEATURE), 'independent-premises-readback-unmatched'),
+            (far, 'independent-premises-readback-unmatched'),
+            (competing, 'ambiguous-multiple-or-truncated-search-results'),
+            (panel(panes=[], body=''), 'technical-panel-unavailable'),
+            (matching_business(body='Unusual traffic from your network'), 'technical-provider-blocked'),
+        ):
+            fixture = BrowserFixture(address_feature(), page)
+            with self.subTest(page=page['url'], reason=reason), self.assertRaisesRegex(MapsHold, reason):
+                fixture.observe(entry=corroborated_entry())
+            self.assertEqual(len(fixture.requests), 2)
+
+    def test_fallback_requires_same_business_on_direct_cid_reopen(self):
+        good = matching_business()
+        fixture = BrowserFixture(address_feature(), good, matching_business(feature=(FEATURE[0], 789)))
+        with self.assertRaisesRegex(MapsHold, 'ambiguous-direct-cid-reopen-mismatch'):
+            fixture.observe(entry=corroborated_entry())
+        self.assertEqual(fixture.requests[-1], cid_url(CID))
+
+    def test_address_title_prefix_preserves_numbered_street(self):
+        self.assertEqual(address_street('Crown & Anchor Inn, 23 Main St, Testwick', 'The Crown & Anchor Inn'), '23 Main St')
+        self.assertEqual(address_street('23 Main St, Testwick', '23 Main St'), '23 Main St')
 
     def test_new_visitor_readback_requires_exact_approved_hotel_panel_and_full_postcode(self):
         approved_title = 'Crown & Anchor Hotel Testwick'

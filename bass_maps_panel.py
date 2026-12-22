@@ -6,9 +6,10 @@ import re
 import time
 import unicodedata
 from dataclasses import dataclass, replace
-from urllib.parse import parse_qs, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote, unquote_plus, urlencode, urlsplit
 
-from directory_release import (REDIRECTS, active_evidence, checked_redirects, distance_metres, point_valid,
+from bass_maps_assessment import PIN_REVIEW_METRES, address_title_prefix, locality_name, street_parts, street_text
+from directory_release import (REDIRECTS, active_evidence, checked_redirects, distance_metres, evidence_valid, point_valid,
                                redirect_counterpart, reviewed_trading_name)
 from hermes_google_browser import GOOGLE_CHALLENGE, _point_from_url
 from owner_location_review import primary_title
@@ -19,6 +20,9 @@ from venue_owner_maps import (BLOCKED, FEATURE_ID, MAPS, MARKER, MapsHold, Named
 
 TECHNICAL = 'google-primary-technical-'
 AMBIGUOUS = 'google-primary-ambiguous-'
+ADDRESS_ONLY = AMBIGUOUS + 'address-only-feature'
+NON_BUSINESS = AMBIGUOUS + 'non-business-feature'
+BUILDING_PANEL = AMBIGUOUS + 'building-panel'
 HOSTS = {'www.google.com', 'google.com', 'maps.google.com', 'www.google.co.uk'}
 PLACE_ID = re.compile(r'[A-Za-z0-9_-]{10,256}')
 CODE = re.compile(rf'\b{POSTCODE}\b', re.I)
@@ -66,8 +70,11 @@ const hotelTab = (tab, title) => {
 };
 const panes = [];
 const detailRoots = [];
+const roots = pick(document, '[role="main"]');
+const feeds = pick(document, '[role="feed"]');
 let ambiguousTitle = false;
-for (const root of pick(document, '[role="main"]')) {
+let nonBusiness = null;
+for (const root of roots) {
     const local = selector => pick(root, selector).filter(e => e.closest('[role="main"]') === root);
     const allHeadings = local('h1');
     const ads = allHeadings.filter(sponsoredHeading);
@@ -83,6 +90,19 @@ for (const root of pick(document, '[role="main"]')) {
     const lines = root.innerText.slice(0, 12000).split('\n').map(normalize).filter(Boolean);
     const headingAt = lines.indexOf(title);
     const building = !panelLabel && !ads.length && headingAt >= 0 && lines[headingAt + 1] === 'Building';
+    if (!building && !panelLabel && !root.getAttribute('aria-labelledby') && title && headingAt >= 0 &&
+            roots.length === 1 && !feeds.length && pick(document, 'h1').length === 1 && !isSponsored(root) &&
+            !pick(document, sponsoredSelector).length &&
+            !local('[role="tab"], button[jsaction*="category"], button[data-item-id="address"]').length &&
+            !local('button[aria-label]').some(e => /^address\s*:/i.test(label(e)))) {
+        const atThisPlace = lines.indexOf('At this place');
+        const header = atThisPlace < 0 ? lines : lines.slice(0, atThisPlace);
+        const pin = header.indexOf('\uE0C8');
+        if (headingAt < header.length && header.includes('Directions') &&
+                (pin < 0 || (pin > headingAt && header.lastIndexOf('\uE0C8') === pin))) {
+            nonBusiness = {title: title.slice(0, 161), address: pin < 0 ? '' : (header[pin + 1] || '').slice(0, 301)};
+        }
+    }
     if (!building && (!title || panelLabel !== title)) continue;
     const adHeaders = ads.map(e => e.parentElement)
         .filter(parent => parent && parent !== root && !parent.contains(heading));
@@ -103,10 +123,9 @@ for (const root of pick(document, '[role="main"]')) {
                 explicit: e.getAttribute('data-item-id') === 'address'})),
         categories: own('button[jsaction*="category"]').slice(0, 2).map(e => text(e).slice(0, 100))});
 }
-const feeds = pick(document, '[role="feed"]');
 const links = feeds.flatMap(feed => pick(feed, 'a[href*="/maps/place/"]'))
     .filter(e => !isSponsored(e) && !detailRoots.some(root => root.contains(e))).slice(0, arguments[0]);
-return JSON.stringify({url: location.href, panes: panes.slice(0, 2), ambiguousTitle,
+return JSON.stringify({url: location.href, panes: panes.slice(0, 2), ambiguousTitle, nonBusiness,
     placeLinks: links.map(e => ({href: e.href.slice(0, 8193), title: (label(e) || text(e)).slice(0, 161)})),
     resultFeed: feeds.length > 0,
     consent: pick(document, 'button').some(e => /^(reject all|accept all)$/i.test(label(e) || text(e))),
@@ -288,6 +307,54 @@ def _place_diagnostic(place, kind):
     return {'name': place.title, 'address': place.address, 'cid': place.cid, 'marker': place.point, 'kind': kind}
 
 
+def _numbered_address(value, title=''):
+    value = _clean(value, 300)
+    codes = list(CODE.finditer(value))
+    if len(codes) != 1 or not re.fullmatch(r'\s*(?:,\s*(?:UK|United Kingdom))?', value[codes[0].end():], re.I):
+        return None
+    first, *rest = [part.strip() for part in value[:codes[0].start()].strip(' ,').split(',')]
+    if rest and address_title_prefix(first, title):
+        first = rest.pop(0)
+    street = street_parts(first)
+    if street and street[0] and all(locality_name(street_text(part)) for part in rest):
+        return street, postcode(codes[0][0])
+    return None
+
+
+def _non_business(rendered, route, locality):
+    title, address = (_clean(rendered[key], limit) for key, limit in (('title', 160), ('address', 300)))
+    if not title or (rendered['address'] and not address) or re.search(r'https?://|\bwww\.', title + ' ' + address, re.I):
+        return None
+    slug, _, route_locality = unquote_plus(route.path.split('/')[3]).partition(',')
+    street = street_parts(title)
+    if street and street[0]:
+        full = _numbered_address(address)
+        if not full or full[0] != street or street_parts(slug) != street:
+            return None
+        reason, kind = ADDRESS_ONLY, 'address'
+    elif ((street and street == street_parts(slug)) or
+          (words(title) in locality and words(title) == words(slug))):
+        if address:
+            first, *rest = [part.strip() for part in address.split(',')]
+            pin_locality = street_text(first)
+            locality_key = words(first)
+            same_feature = street == street_parts(first) if street else words(title) == locality_key
+            # Some street features render only the route's town after the pin icon.
+            locality_only = (street and not rest and ',' not in route_locality and locality_name(pin_locality)
+                             and pin_locality == street_text(route_locality) and locality_key in locality
+                             and len(pin_locality.split()) == len(locality_key.split()))
+            if not (same_feature or locality_only) or not all(locality_name(street_text(part)) for part in rest):
+                return None
+        reason, kind = NON_BUSINESS, 'unknown'
+    else:
+        return None
+    feature, point, place_id = _marker(route)
+    detail = dict(kind=kind, name=title, cid=str(feature[1]), marker=point)
+    if address:
+        detail['address'] = address
+    return reason, detail, feature, place_id
+
+
 def _panel(page, route):
     panes = page['panes']
     if len(panes) != 1:
@@ -303,7 +370,7 @@ def _panel(page, route):
     address = label[1].strip() if label and _clean(label[1].strip(), 300) else ''
     if pane.get('building') or category.casefold() == 'building':
         observed = _diagnostic(route, title, address or pane.get('buildingAddress'), 'building')
-        raise MapsHold(AMBIGUOUS + 'building-panel', observation=observed)
+        raise MapsHold(BUILDING_PANEL, observation=observed)
     kind = 'hotel' if hotel or re.search(r'\bhotel\b', category, re.I) else 'business'
     observed = _diagnostic(route, title, address, kind if hotel or BUSINESS.search(category) else 'unknown')
     if not _name(title) or not ((hotel and not categories) or BUSINESS.search(category)) or len(addresses) != 1:
@@ -369,6 +436,9 @@ def _open(driver, start, names, locality, *, consent, discover=False):
                 raise MapsHold(TECHNICAL + 'provider-unavailable')
             observation = None
             traced = navigation.frame and not navigation.screen
+            # The tracked consent screen clears only on the exact return after rejection.
+            if traced and navigation.clicked and str(issue) == TECHNICAL + 'consent-continuation-unconfirmed':
+                issue = MapsHold(TECHNICAL + 'panel-unavailable')
             if traced and route.path.startswith('/maps/place/') and page.get('ambiguousTitle'):
                 raise MapsHold(AMBIGUOUS + 'missing-or-multiple-business-panels')
             if traced and page['panes'] and (route.path.startswith('/maps/place/') or
@@ -378,11 +448,17 @@ def _open(driver, start, names, locality, *, consent, discover=False):
                 issue = MapsHold(AMBIGUOUS + 'no-unique-named-result')
                 if discover and route.path.startswith('/maps/search'):
                     observation = _search_lead(page, names, locality) or None
+            elif traced and route.path.startswith('/maps/place/') and page.get('nonBusiness'):
+                observation = _non_business(page['nonBusiness'], route, locality)
+                if observation and observation == previous:
+                    reason, detail, _, _ = observation
+                    raise MapsHold(reason, observation=detail)
             if observation and observation == previous:
                 return observation
             previous = observation
         except MapsHold as error:
-            if str(error).startswith(TECHNICAL) or error.observation.get('kind') == 'building':
+            if (str(error).startswith(TECHNICAL) or str(error) in (ADDRESS_ONLY, NON_BUSINESS)
+                    or error.observation.get('kind') == 'building'):
                 raise
             issue, previous = error, None
         except (AttributeError, KeyError, TypeError, ValueError) as error:
@@ -424,6 +500,47 @@ def _street(value, locality, title=''):
     for town in sorted(locality, key=len, reverse=True):
         key = key.removesuffix(' ' + town)
     return key if len(key.split()) >= 2 and key not in locality else ''
+
+
+def _full_title(value):
+    return unicodedata.normalize('NFC', _clean(value, 160)).casefold().removeprefix('the ')
+
+
+def _fallback_reference(row, location, pin, diagnostic):
+    directions = location.get('directions_address') or {}
+    street = street_parts(_clean(directions.get('street'), 300))
+    code = _clean(directions.get('postcode'), 12)
+    if (not street or not street[0] or not CODE.fullmatch(code) or postcode(code) != postcode(row['postcode'])
+            or location.get('precision') != 'venue' or location.get('premises_precision') != 'building'
+            or not point_valid(location)):
+        return None
+    premises = street, postcode(code)
+    if str(diagnostic) != NON_BUSINESS:
+        observed = diagnostic.observation
+        if (not point_valid(observed.get('marker')) or not google_cid(observed.get('cid')) or
+                _numbered_address(observed.get('address'), observed.get('name') or '') != premises):
+            return None
+
+    titles = set()
+    verified = ''
+    for item in active_evidence(pin):
+        if item.get('source') not in INDEPENDENT_NAMES or not evidence_valid(dict(pin, evidence=[item])):
+            continue
+        title = _clean(primary_title(item.get('reference_name')), 160)
+        if not _full_title(title):
+            continue
+        titles.add(_full_title(title))
+        ref_code = _clean(item.get('reference_postcode'), 12)
+        ref_address = _clean(item.get('reference_address'), 300)
+        if ref_code and (not CODE.fullmatch(ref_code) or postcode(ref_code) != premises[1]):
+            return None
+        if ref_address:
+            full = ref_address if CODE.search(ref_address) else f'{ref_address} {code}'
+            if _numbered_address(full, title) != premises:
+                return None
+            if ref_code and not street_parts(title) and re.search(r'[^\W\d_]', title):
+                verified = title
+    return (verified, premises) if verified and len(titles) == 1 else None
 
 
 def _venue_match(place, row, location, locality, saved, saved_cid, kind):
@@ -539,18 +656,25 @@ def observe_primary(row, location, entry, registry, cid=None, *, browser=anonymo
             consent = _Consent()
             try:
                 place, feature, kind = _read_candidate(driver, start, names, locality, consent, discover=discover)
-            except MapsHold as building:
-                if not discover or building.observation.get('kind') != 'building':
+            except MapsHold as diagnostic:
+                reason = str(diagnostic)
+                if reason in (ADDRESS_ONLY, NON_BUSINESS) and expected_cid and diagnostic.observation['cid'] != expected_cid:
+                    raise MapsHold(AMBIGUOUS + 'candidate-cid-mismatch', observation=diagnostic.observation) from diagnostic
+                if not discover or reason not in (ADDRESS_ONLY, NON_BUSINESS, BUILDING_PANEL):
                     raise
-                # A postcode search can open an address feature. Try the named
-                # venue and locality once, while keeping that feature diagnostic.
-                nearby_query = urlencode({'api': '1', 'query': f"{name.removesuffix(' (PMC)')}, {town}, United Kingdom"},
-                                         safe=',')
-                try:
-                    place, feature, kind = _read_candidate(driver, MAPS + '/search/?' + nearby_query, names,
-                                                           locality, consent, discover=True)
-                except MapsHold as alternative:
-                    raise building from alternative
+                reference = _fallback_reference(row, location, pin, diagnostic)
+                if not reference:
+                    raise
+                title, premises = reference
+                nearby_query = urlencode({'api': '1', 'query': f'{title} pub, {town}, United Kingdom'}, safe=',')
+                place, feature, kind = _read_candidate(driver, MAPS + '/search/?' + nearby_query, {_name(title)},
+                                                       locality, consent, discover=True)
+                if (kind != 'business' or _full_title(place.title) != _full_title(title)
+                        or _numbered_address(place.address, place.title) != premises
+                        or place.cid == diagnostic.observation.get('cid')
+                        or distance_metres(location, place.point) > PIN_REVIEW_METRES):
+                    raise MapsHold(AMBIGUOUS + 'independent-premises-readback-unmatched',
+                                   observation=_place_diagnostic(place, kind)) from diagnostic
             observed = _place_diagnostic(place, kind)
             if expected_cid and place.cid != expected_cid:
                 raise MapsHold(AMBIGUOUS + 'candidate-cid-mismatch', observation=observed)

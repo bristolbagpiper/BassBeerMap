@@ -64,14 +64,20 @@ def street_line(value, locality):
     return value
 
 
+def address_title_prefix(value, title):
+    prefix, name = words(value), words(title)
+    return (bool(name and prefix) and not prefix[0].isdigit() and not street_parts(value)
+            and prefix.removeprefix('the ') == name.removeprefix('the '))
+
+
 def address_street(value, title=''):
     first, *rest = [item.strip() for item in value.strip(' ,').split(',')]
-    if rest and words(first) == words(title):
+    if rest and address_title_prefix(first, title):
         first = rest.pop(0)
     if rest and re.fullmatch(r'\d+[A-Za-z]?(?:\s*[-–]\s*\d+[A-Za-z]?)?', first):
         first = f'{first} {rest[0]}'
     key = words(first)
-    if len(key.split()) < 2 or key == words(title):
+    if len(key.split()) < 2 or (key == words(title) and not street_parts(first)):
         return ''
     return first if re.match(r'^\d', key) or STREET_TYPE.search(key) or street_parts(first) else ''
 

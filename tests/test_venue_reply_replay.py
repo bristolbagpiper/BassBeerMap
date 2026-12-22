@@ -37,7 +37,8 @@ class ReplyReplayTests(unittest.TestCase):
                    '[[100,true]]', '[[100,2e2]]', '[[0,200]]', '[[100,9007199254740992]]',
                    '[[100,200],[101,201]]', '[[100,200]]; exit 0')]
         invalid.extend({name: '1'} for name in ('owner_decision', 'maps_issue', 'maps_reconcile',
-                                                 'maps_reply_comment', 'issue_number', 'unknown_input'))
+                                                 'maps_reply_comment', 'issue_number', 'maps_overlap',
+                                                 'daily_slot', 'unknown_input'))
         invalid.extend(({'replay_kind': 'none'}, {'delivery_resolution': 'confirm_sent'}))
         for change in invalid:
             with self.subTest(change=change), self.assertRaises(ValueError):
@@ -73,6 +74,16 @@ class ReplyReplayTests(unittest.TestCase):
             api.return_value.head.return_value = 'b' * 40
             with self.assertRaises(ValueError):
                 self.invoke('replay')
+            api.return_value.head.return_value = HEAD
+            self.assertEqual(self.invoke('replay'), 0)
+            workflow_at.assert_not_called()
+
+    def test_owner_replay_accepts_explicitly_empty_optional_dispatch_inputs(self):
+        self.event['inputs'].update(daily_slot='', maps_overlap='')
+        self.assertEqual(replay_request(self.env, self.event), ('maps', [[100, 200]]))
+        self.event['inputs']['replay_kind'] = 'trading'
+        with patch('venue_owner_workflow.BassGitHub') as api, patch('venue_owner_workflow.git', return_value=HEAD), \
+             patch('venue_owner_workflow.workflow_at') as workflow_at:
             api.return_value.head.return_value = HEAD
             self.assertEqual(self.invoke('replay'), 0)
             workflow_at.assert_not_called()

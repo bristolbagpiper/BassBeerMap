@@ -13,6 +13,7 @@ from directory_release import read_json
 from promote_checked_commit import git, promote
 from request_pages_release import DIRECTORY_PATHS, LIVE_URL, PagesReleaseError, _git_bytes, publish_and_verify
 from send_trading_notice_email import deliver
+from trading_review_clock import daily_intake
 from venue_owner_evidence import Evidence, EvidenceHold, NeedsOwner
 from venue_owner_intent import (BINDING, OWNER_ID, QUESTIONS, RECEIPT, REPOSITORY, body_hash, bot, bound_case,
                                check_payload, digest, editorial_command, google_approval, identity, latest_owner,
@@ -425,7 +426,8 @@ def replay_request(env, event):
             or env.get('GITHUB_ACTOR_ID') != str(OWNER_ID)
             or kind not in ('maps', 'trading') or not isinstance(raw, str) or not 0 < len(raw) <= 300):
         raise ValueError('Use an isolated replay dispatch from the verified repository owner')
-    ordinary_inputs = {'maps_issue', 'maps_reply_comment', 'maps_reconcile', 'owner_decision', 'issue_number'}
+    ordinary_inputs = {'maps_issue', 'maps_reply_comment', 'maps_reconcile', 'maps_overlap', 'owner_decision',
+                       'issue_number', 'daily_slot'}
     if (inputs.keys() - ordinary_inputs - {'replay_kind', 'replay_replies', 'delivery_resolution'}
             or any(inputs.get(key) not in (None, '') for key in ordinary_inputs)
             or inputs.get('delivery_resolution') not in (None, '', 'none')):
@@ -489,6 +491,10 @@ def main(env=os.environ):
         raise ValueError('The protected BassBeerMap main workflow is required')
     event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
     inputs = event.get('inputs') or {}
+    daily = daily_intake(env, event)
+    if daily is not None and args.mode != 'intake':
+        raise ValueError('daily_trading_dispatch_requires_intake')
+    scheduled = daily is not None or env['GITHUB_EVENT_NAME'] == 'schedule'
     if args.mode == 'replay':
         kind, pairs = replay_request(env, event)
         api = BassGitHub(env['GH_TOKEN'])
@@ -529,8 +535,7 @@ def main(env=os.environ):
     elif inputs.get('maps_issue') or comment_id or reconciliation:
         raise ValueError('The single-case Maps dispatch cannot run the ordinary publisher modes')
     api = BassGitHub(env['GH_TOKEN'])
-    workflow = workflow_at(api, git('rev-parse', 'HEAD'),
-                           recover_pages=env['GITHUB_EVENT_NAME'] == 'schedule')
+    workflow = workflow_at(api, git('rev-parse', 'HEAD'), recover_pages=scheduled)
     if args.mode == 'maps-reconcile':
         from bass_maps_owner import reconcile
 
@@ -589,7 +594,6 @@ def main(env=os.environ):
         if result.startswith('explicit-pin-') and result.endswith('-held'):
             return 1
     elif env['GITHUB_EVENT_NAME'] in ('schedule', 'workflow_dispatch') and not inputs.get('owner_decision'):
-        scheduled = env['GITHUB_EVENT_NAME'] == 'schedule'
         issues = [issue['number'] for issue in api.pages(query='state=open&') if identity(issue)]
         print(json.dumps({number: workflow.intake(number) for number in issues}))
         if scheduled:

@@ -23,6 +23,7 @@ $zone = [TimeZoneInfo]::FindSystemTimeZoneById('GMT Standard Time')
 $spec = @{
     pdf = @{Due = '06:17'; Summer = '05:17'; Limit = 170}
     validation = @{Due = '06:47'; Summer = '05:47'; Limit = 45}
+    trading = @{Due = '05:23'; Summer = '04:23'; Limit = 20}
 }
 $productions = @{}
 $prefix = '-File "fixture"'
@@ -34,7 +35,7 @@ function As-Collection([object[]]$Items) {
     $collection
 }
 
-foreach ($Job in @('pdf','validation')) {
+foreach ($Job in @('pdf','validation','trading')) {
     $due = $spec[$Job].Due
     $actionId = "BassBeerMap-Directory-$Job"
     foreach ($Phase in @('rehearsal','production')) {
@@ -57,12 +58,20 @@ foreach ($Job in @('pdf','validation')) {
             $calendar = $task.Triggers.CalendarTrigger
             $logon = $task.Triggers.LogonTrigger
             $register = $task.Triggers.RegistrationTrigger
-            Assert-Local ($task.Triggers.ChildNodes.Count -eq 3 -and $calendar.ScheduleByDay.DaysInterval -eq '1' -and
+            $catchup = if ($Job -eq 'trading') { 'PT3M' } else { 'PT1M' }
+            Assert-Local ($calendar.ScheduleByDay.DaysInterval -eq '1' -and
                 $calendar.StartBoundary -ceq "2020-01-01T${due}:00" -and !$calendar.Repetition -and
-                $logon.Delay -eq 'PT1M' -and $logon.UserId -ceq $expectedSid -and
-                $register.Delay -eq 'PT1M' -and !$register.Repetition -and !$register.EndBoundary -and
-                $settings.AllowStartOnDemand -eq 'false' -and $settings.StartWhenAvailable -eq 'true' -and
+                $logon.Delay -eq $catchup -and $logon.UserId -ceq $expectedSid -and
+                $settings.AllowStartOnDemand -eq 'false' -and
                 ([xml](New-TaskXml -Armed)).Task.Settings.Enabled -eq 'true') 'wrong_production_triggers'
+            if ($Job -eq 'trading') {
+                Assert-Local ($task.Triggers.ChildNodes.Count -eq 2 -and !$register -and
+                    $settings.StartWhenAvailable -eq 'false') 'trading_requires_natural_first_start'
+            } else {
+                Assert-Local ($task.Triggers.ChildNodes.Count -eq 3 -and $register.Delay -eq 'PT1M' -and
+                    !$register.Repetition -and !$register.EndBoundary -and
+                    $settings.StartWhenAvailable -eq 'true') 'wrong_registration_trigger'
+            }
             foreach ($case in @(@('2026-03-28',$due), @('2026-03-29',$spec[$Job].Summer),
                                 @('2026-10-24',$spec[$Job].Summer), @('2026-10-25',$due))) {
                 $local = ([datetime]$case[0]).Date.Add(([datetime]$calendar.StartBoundary).TimeOfDay)
@@ -71,9 +80,9 @@ foreach ($Job in @('pdf','validation')) {
             }
             $triggers = @(
                 @{Type=2; DaysInterval=1; Enabled=$true; StartBoundary=$calendar.StartBoundary; Repetition=@{}},
-                @{Type=9; Enabled=$true; UserId=$logon.UserId; Delay=$logon.Delay; Repetition=@{}},
-                @{Type=7; Enabled=$true; Delay=$register.Delay; Repetition=@{}}
+                @{Type=9; Enabled=$true; UserId=$logon.UserId; Delay=$logon.Delay; Repetition=@{}}
             )
+            if ($register) { $triggers += @{Type=7; Enabled=$true; Delay=$register.Delay; Repetition=@{}} }
         } else {
             Assert-Local (!$task.Triggers -and $settings.AllowStartOnDemand -eq 'true' -and
                 $settings.StartWhenAvailable -eq 'false') 'unsafe_rehearsal'
@@ -83,7 +92,7 @@ foreach ($Job in @('pdf','validation')) {
             Sddl = "O:${expectedSid}D:P(A;;GA;;;SY)(A;;GA;;;$expectedSid)"
             Definition = @{
                 Principal = @{UserId=$expectedSid; LogonType=3; RunLevel=0}
-                Settings = @{MultipleInstances=2; StartWhenAvailable=$production; AllowDemandStart=!$production;
+                Settings = @{MultipleInstances=2; StartWhenAvailable=($production -and $Job -ne 'trading'); AllowDemandStart=!$production;
                              ExecutionTimeLimit=$settings.ExecutionTimeLimit}
                 Triggers = As-Collection $triggers
                 Actions = As-Collection @(@{Type=0; Id=$actionId; Path=$exe; Arguments=$runArguments;
@@ -99,7 +108,7 @@ foreach ($Job in @('pdf','validation')) {
         } catch {
             if ($_.Exception.Message -ne 'unexpected_task_acl') { throw }
         }
-        if ($production) {
+        if ($production -and $Job -ne 'trading') {
             $registered.Path = if ($Job -eq 'pdf') { '\BassBeerMap Directory Update CSV From PDF' } else { '\BassBeerMap Directory Map validation' }
             $registered.Sddl = "O:${expectedSid}D:P(A;;GA;;;SY)(A;;GA;;;$expectedSid)"
             $registered.Definition.Actions.Item(1).Arguments = "$prefix -Operation Run -Job $Job -Phase production -Seal $Seal"
@@ -127,6 +136,13 @@ foreach ($Job in 'pdf','validation') {
         if ($_.Exception.Message -ne 'scheduler_engine_ambiguous') { throw }
     }
     $other.CurrentAction = "BassBeerMap-Directory-$otherJob"
+}
+$Job = 'trading'
+try {
+    Assert-DirectorySibling $connection $productions.pdf.Instances.Item(1)
+    throw 'trading_sibling_accepted'
+} catch {
+    if ($_.Exception.Message -ne 'scheduler_engine_ambiguous') { throw }
 }
 Assert-Local ($tree.Extent.Text.Contains('RegisterTask($taskName, (New-TaskXml), 1,')) 'missing_validate_only_flag'
 Assert-Local ($tree.Extent.Text.Contains('RegisterTask($taskName, (New-TaskXml), 50,')) 'missing_disabled_create_flag'

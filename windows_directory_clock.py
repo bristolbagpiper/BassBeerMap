@@ -1,4 +1,4 @@
-"""Initiate the two existing directory workflows from native Windows tasks."""
+"""Initiate existing directory workflows from native Windows tasks."""
 
 import argparse
 import ast
@@ -27,6 +27,13 @@ BASE = 'https://api.github.com/repos/' + REPOSITORY
 WEB = 'https://github.com/' + REPOSITORY
 ACTOR = 366681427
 LOGIN = 'bassbeermap-owner-replies[bot]'
+TRADING_WORKFLOW_ID = 439779036
+TRADING_NAME = 'Trading notice review'
+TRADING_FILE = 'trading-notice-review.yml'
+TRADING_TITLE = 'Trading notice review - daily '
+TRADING_END = time(5, 53)
+TRADING_GATES = ('trading_review_clock.py', ENTRY, 'venue_owner_workflow.py', 'trading_notice_workflow.mjs',
+                 '.github/workflows/venue-inbox.yml', 'venue_inbox.py')
 JOBS = {
     'pdf': (255002727, 'Update CSV From PDF', 'update-csv-from-pdf.yml', 'update-csv',
             '06:17', 160, ('Resolve latest PDF source', 'Download latest PDF from WordPress',
@@ -34,7 +41,14 @@ JOBS = {
                            'Summarize import and publication states')),
     'validation': (373257574, 'Map validation', 'weekly-map-validation.yml', 'integrity',
                    '06:47', 35, ('Validate committed assets and read back the visitor-facing release',)),
+    'trading': (TRADING_WORKFLOW_ID, TRADING_NAME, TRADING_FILE, 'review', '05:23', 12,
+                ('Admit the original daily App dispatch',
+                 'Recover missed replies and exact public readbacks',
+                 'Check out production main again after scheduled Maps recovery',
+                 'Verify the refreshed daily review code',
+                 'Recover trading replies and deliver due reminders')),
 }
+DIRECTORY_PAIR = ('pdf', 'validation')
 ACTIVE = ('queued', 'in_progress', 'requested', 'waiting', 'pending')
 HEX40 = r'[0-9a-f]{40}'
 HEX64 = r'[0-9a-f]{64}'
@@ -89,9 +103,11 @@ def config_at(root, seal):
     need(config['version'] == 1 and root.name == config['revision']
          and root.parent.name == 'BassBeerMap-DirectoryClock'
          and re.fullmatch(HEX40, config['revision'])
-         and {*config['gates']} == set(JOBS)
+         and set(config['gates']) in (set(DIRECTORY_PAIR), {'trading'})
          and all(re.fullmatch(HEX40, value) for value in config['gates'].values()),
          'invalid_directory_configuration')
+    if 'trading' in config['gates']:
+        validate_trading_gates(config['trading_files'])
     need({ENTRY, SCRIPT, NATIVE_HELPER} <= files.keys()
          and {item.name for item in plain(root).iterdir()} == {*files, CONFIG, 'runs'}
          and plain(root / 'runs').is_dir(), 'unexpected_payload_files')
@@ -99,6 +115,11 @@ def config_at(root, seal):
         need(re.fullmatch(r'[a-z][a-z0-9_]*\.(py|ps1)', name)
              and digest(plain(root / name).read_bytes()) == expected, 'payload_changed')
     return config
+
+
+def validate_trading_gates(gates):
+    need(set(gates) == set(TRADING_GATES) and
+         all(re.fullmatch(HEX40, value) for value in gates.values()), 'invalid_trading_code_gates')
 
 
 def check_stage_acl(ps, path, sid):
@@ -140,6 +161,18 @@ def publish_stage(ps, target, sid, files, raw):
     check_stage_acl(ps, target, sid)
 
 
+def stage_gates(repo, git, revision, jobs):
+    from windows_maps import git_read
+
+    gates = {}
+    for job in jobs:
+        ref = f'{revision}:.github/workflows/{JOBS[job][2]}'
+        raw = git_read(repo, git, 'cat-file', 'blob', ref)
+        need(not re.search(rb'^  schedule\s*:', raw, re.M), 'stage_the_trigger_removal_commit')
+        gates[job] = git_read(repo, git, 'rev-parse', ref).decode().strip()
+    return gates
+
+
 def stage(args):
     from github_owner_app import app_id
     from windows_maps import git_read, system_powershell
@@ -165,12 +198,8 @@ def stage(args):
                 pending.extend(module.split('.')[0] + '.py' for module in modules if module
                                and module.split('.')[0] + '.py' in names)
     need(files[ENTRY] == Path(__file__).read_bytes(), 'run_the_pinned_stager')
-    gates = {}
-    for job, spec in JOBS.items():
-        ref = f'{revision}:.github/workflows/{spec[2]}'
-        raw = git_read(repo, args.git, 'cat-file', 'blob', ref)
-        need(not re.search(rb'^  schedule\s*:', raw, re.M), 'stage_the_trigger_removal_commit')
-        gates[job] = git_read(repo, args.git, 'rev-parse', ref).decode().strip()
+    jobs = ('trading',) if args.job == 'trading' else DIRECTORY_PAIR
+    gates = stage_gates(repo, args.git, revision, jobs)
 
     source_config = json.loads(source.read_bytes())
     consumer = source_config['consumer']
@@ -228,6 +257,12 @@ def stage(args):
     ledger.mkdir(exist_ok=True)
     config = dict(version=1, revision=revision, sid=sid, app=app, gates=gates,
                   files={name: digest(raw) for name, raw in files.items()})
+    if jobs == ('trading',):
+        config['trading_files'] = {
+            name: git_read(repo, args.git, 'rev-parse', f'{revision}:{name}').decode().strip()
+            for name in TRADING_GATES
+        }
+        validate_trading_gates(config['trading_files'])
     raw = json.dumps(config, ensure_ascii=True, sort_keys=True).encode('ascii')
     seal = digest(raw)
     publish_stage(ps, target, sid, files, raw)
@@ -254,8 +289,8 @@ def timestamp(value):
     return stamp
 
 
-def touches(stamp, day):
-    return day in (stamp.astimezone().date(), stamp.astimezone(timezone.utc).date())
+def touches(stamp, day, zone=None):
+    return day in (stamp.astimezone(zone).date(), stamp.astimezone(timezone.utc).date())
 
 
 def json_response(response, expected_url):
@@ -277,7 +312,10 @@ def headers():
 class Actions:
     """Read-only access to the fixed repository and selected workflow."""
 
-    def __init__(self, job):
+    def __init__(self, job, *, token=None, zone=None):
+        self.key = job
+        self.token = token
+        self.zone = zone
         self.id, self.name, file, self.job, _, _, self.steps = JOBS[job]
         self.path = '.github/workflows/' + file
         self.workflow = f'/actions/workflows/{self.id}'
@@ -285,8 +323,14 @@ class Actions:
     def get(self, path, *, timeout=15):
         from github_owner_app import open_exact
 
+        need(re.fullmatch(r'(?:/[A-Za-z0-9_.-]+)*(?:\?[A-Za-z0-9_=&%+.-]+)?', path)
+             and not {'.', '..'}.intersection(path.partition('?')[0].split('/')),
+             'invalid_actions_read_path')
         url = BASE + path
-        with open_exact(Request(url, headers=headers(), method='GET'), timeout=timeout) as response:
+        request_headers = headers()
+        if self.token:
+            request_headers['Authorization'] = 'Bearer ' + self.token
+        with open_exact(Request(url, headers=request_headers, method='GET'), timeout=timeout) as response:
             return json_response(response, url)
 
     def workflow_readback(self):
@@ -294,29 +338,68 @@ class Actions:
         need(positive(info['id']) and (info['id'], info['name'], info['path'], info['state']) ==
              (self.id, self.name, self.path, 'active'), 'wrong_active_workflow')
 
-    def blob(self, head, expected):
+    def blob(self, head, expected, *, path=None):
         need(re.fullmatch(HEX40, head), 'invalid_head_sha')
-        item = self.get(f'/contents/{self.path}?ref={head}')
-        need((item['type'], item['path'], item['sha']) == ('file', self.path, expected),
+        path = self.path if path is None else path
+        item = self.get(f'/contents/{path}?ref={head}')
+        need((item['type'], item['path'], item['sha']) == ('file', path, expected),
              'workflow_blob_not_approved')
 
-    def promoted(self, expected):
+    def trading_code(self, head, gates):
+        validate_trading_gates(gates)
+        for path, blob in gates.items():
+            self.blob(head, blob, path=path)
+
+    def promoted(self, expected, *, gates=None):
         ref = self.get('/git/ref/heads/main')
         need(ref['ref'] == 'refs/heads/main' and ref['object']['type'] == 'commit', 'wrong_main_ref')
-        self.blob(ref['object']['sha'], expected)
+        head = ref['object']['sha']
+        self.blob(head, expected)
+        if self.key == 'trading':
+            repo = self.get('')
+            need(repo['full_name'] == REPOSITORY and repo['default_branch'] == 'main', 'wrong_default_branch')
+            branch = self.get('/branches/main')
+            need(branch['name'] == 'main' and branch['protected'] is True
+                 and branch['commit']['sha'] == head, 'unprotected_or_changed_main')
+            self.trading_code(head, gates)
 
     def listing(self, event, **filters):
+        if self.key == 'trading':
+            return self.trading_listing(event, **filters)
         query = urlencode(dict(branch='main', event=event, per_page=100, **filters))
         result = self.get(f'{self.workflow}/runs?{query}')
         runs = result['workflow_runs']
         need(type(runs) is list and type(result['total_count']) is int
              and result['total_count'] == len(runs) <= 100, 'incomplete_run_listing')
+        self.check_listing(runs, event)
+        return runs
+
+    def check_listing(self, runs, event):
         for run in runs:
             need(positive(run['id']) and positive(run['workflow_id']) and run['workflow_id'] == self.id
                  and run['event'] == event and run['head_branch'] == 'main'
                  and run['path'] in (self.path, self.path + '@refs/heads/main')
                  and run['status'] in (*ACTIVE, 'completed'), 'invalid_listed_run')
-        return runs
+
+    def trading_listing(self, event, **filters):
+        runs = []
+        count = None
+        for page in range(1, 11):
+            query = urlencode(dict(branch='main', event=event, per_page=100, page=page, **filters))
+            result = self.get(f'{self.workflow}/runs?{query}')
+            batch, total = result['workflow_runs'], result['total_count']
+            need(type(total) is int and 0 <= total < 1000 and (count is None or count == total)
+                 and type(batch) is list and len(batch) == min(100, total - len(runs)),
+                 'incomplete_run_listing')
+            self.check_listing(batch, event)
+            if status := filters.get('status'):
+                need(all(run['status'] == status for run in batch), 'invalid_listed_run')
+            count = total
+            runs.extend(batch)
+            if len(runs) == count:
+                need(len({run['id'] for run in runs}) == count, 'incomplete_run_listing')
+                return runs
+        raise ValueError('incomplete_run_listing')
 
     def legacy(self, day):
         # Query active status without an age bound, and recent history for same-day
@@ -331,11 +414,26 @@ class Actions:
             dates = [timestamp(run['created_at']), timestamp(run['updated_at'])]
             if run.get('run_started_at') is not None:
                 dates.append(timestamp(run['run_started_at']))
-            if run['status'] != 'completed' or any(touches(stamp, day) for stamp in dates):
+            if run['status'] != 'completed' or any(touches(stamp, day, self.zone) for stamp in dates):
                 result.append(run)
         return result
 
-    def duplicates(self, day):
+    def duplicates(self, day, *, exclude=None):
+        if self.key == 'trading':
+            def daily(runs):
+                return [run for run in runs if run['id'] != exclude
+                        and any(value.get('id') in (ACTOR, str(ACTOR)) or value.get('login') == LOGIN
+                                for value in (run['actor'], run['triggering_actor']))
+                        and run['display_title'].startswith(TRADING_TITLE)]
+
+            for status in ACTIVE:
+                if prior := daily(self.listing('workflow_dispatch', status=status)):
+                    return prior
+            since = (day - timedelta(days=1)).isoformat()
+            return [run for run in daily(self.listing('workflow_dispatch', created='>=' + since))
+                    if run['display_title'] == TRADING_TITLE + day.isoformat()
+                    or touches(timestamp(run['created_at']), day, self.zone)
+                    or touches(timestamp(run['updated_at']), day, self.zone)]
         since = (day - timedelta(days=1)).isoformat()
         return [run for run in self.listing('workflow_dispatch', created='>=' + since)
                 if touches(timestamp(run['created_at']), day)
@@ -363,6 +461,8 @@ class Actions:
              and (run['conclusion'] is None if run['status'] != 'completed'
                   else isinstance(run['conclusion'], str) and bool(run['conclusion'])),
              'unexpected_run_status')
+        if self.key == 'trading':
+            need(run['display_title'] == TRADING_TITLE + record['slot'], 'unexpected_trading_daily_title')
         return run
 
     def completed_job(self, run):
@@ -373,6 +473,14 @@ class Actions:
         need(type(result['total_count']) is int and result['total_count'] == len(jobs) <= 100
              and len(matched) == 1, 'missing_expected_job')
         job = matched[0]
+        if self.key == 'trading':
+            skipped = {'maps-notice', 'maps-trading-overlap', 'reply-replay'}
+            others = [other for other in jobs if other is not job]
+            need(len({other['name'] for other in others}) == len(others)
+                 and all(other['name'] in skipped and other['status'] == 'completed'
+                         and other['conclusion'] == 'skipped' and other['run_id'] == run_id
+                         and other['head_sha'] == run['head_sha'] for other in others),
+                 'unexpected_daily_jobs')
         need(positive(job['id']) and positive(job['run_id']) and job['run_id'] == run_id
              and job['head_sha'] == run['head_sha']
              and job['status'] == 'completed' and job['conclusion'] == 'success', 'expected_job_failed')
@@ -396,6 +504,8 @@ def observe(api, record, *, minutes):
             run = api.run(record, timeout=min(15, remaining) if minutes else 15)
             if checked_head != run['head_sha']:
                 api.blob(run['head_sha'], record['workflow_blob'])
+                if api.key == 'trading':
+                    api.trading_code(run['head_sha'], record['trading_files'])
                 checked_head = run['head_sha']
             record.update(state='awaiting_actions', actions_status=run['status'], conclusion=run['conclusion'])
             if run['status'] == 'completed':
@@ -432,6 +542,9 @@ def accepted(claim, receipt):
          and timestamp(receipt['started']).date().isoformat() == receipt['slot']
          and receipt['phase'] == 'production' and positive(receipt.get('actions_run_id')),
          'invalid_accepted_receipt')
+    if receipt['job'] == 'trading':
+        need(receipt['trading_files'] == claim['trading_files'], 'invalid_accepted_receipt')
+        validate_trading_gates(receipt['trading_files'])
     return receipt
 
 
@@ -460,7 +573,8 @@ def task(config, job, phase, seal):
     due = time.fromisoformat(JOBS[job][4])
 
     def in_slot(now):
-        return now.date() == day and now.time() >= due
+        return (now.date() == day and now.time() >= due
+                and (job != 'trading' or now.time() < TRADING_END))
 
     def initiate(ledger):
         claim_path = ledger / f'{job}-{slot}.claim.json'
@@ -484,9 +598,12 @@ def task(config, job, phase, seal):
             return
 
         app = auth(config)
+        if job == 'trading':
+            api.token = app.installation_token()
         api.workflow_readback()
-        api.promoted(config['gates'][job])
-        token = app.installation_token()
+        gates = config.get('trading_files') if job == 'trading' else None
+        api.promoted(config['gates'][job], gates=gates)
+        token = api.token or app.installation_token()
         for state, find in (('remote_dispatch_present', api.duplicates), ('legacy_schedule_present', api.legacy)):
             prior = find(day)
             if prior:
@@ -497,12 +614,16 @@ def task(config, job, phase, seal):
             result.update(state='outside_daily_window')
             return
         result.update(state='claim_before_post', workflow_blob=config['gates'][job])
+        if job == 'trading':
+            result['trading_files'] = gates
         immutable(claim_path, result)
         # The sole workflow POST is inside the attested, locked production entry.
         # A failed or unrecognized response leaves the claim intact.
         body = {'ref': 'main'}
         if job == 'pdf':
             body['inputs'] = {'allow_reindex': 'false'}
+        elif job == 'trading':
+            body['inputs'] = {'daily_slot': slot}
         url = BASE + api.workflow + '/dispatches'
         request = Request(url, data=json.dumps(body).encode('ascii'),
                           headers=dict(headers(), Authorization='Bearer ' + token,
@@ -563,6 +684,8 @@ def main():
     for name in ('repo', 'git', 'source', 'destination'):
         stager.add_argument('--' + name, required=True, type=Path)
     stager.add_argument('--revision', required=True)
+    stager.add_argument('--job', choices=('trading',),
+                        help='stage just the trading task instead of the original PDF/validation pair')
     for name in ('task', 'preflight', 'check'):
         command = commands.add_parser(name)
         command.add_argument('job', choices=JOBS)
@@ -578,6 +701,7 @@ def main():
             stage(args)
             return 0
         config = config_at(ROOT, args.seal)
+        need(args.job in config['gates'], 'job_not_in_sealed_install')
         sys.path.insert(0, str(ROOT))
         if args.operation == 'task':
             return task(config, args.job, args.phase, args.seal)
@@ -587,7 +711,7 @@ def main():
 
             auth(config)
             api.workflow_readback()
-            api.promoted(config['gates'][args.job])
+            api.promoted(config['gates'][args.job], gates=config.get('trading_files'))
             print('ready_to_arm')
         else:
             slot = args.slot.isoformat()

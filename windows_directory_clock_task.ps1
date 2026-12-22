@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)][ValidateSet('Xml','Validate','Create','Arm','Disarm','Remove','Inspect','Run','Attest')]
     [string]$Operation,
-    [Parameter(Mandatory)][ValidateSet('pdf','validation')][string]$Job,
+    [Parameter(Mandatory)][ValidateSet('pdf','validation','trading')][string]$Job,
     [Parameter(Mandatory)][ValidateSet('rehearsal','production')][string]$Phase,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$Seal
 )
@@ -13,11 +13,19 @@ $ProgressPreference = 'SilentlyContinue'
 $env:PSModulePath = Join-Path $PSHOME 'Modules'
 $Job = $Job.ToLowerInvariant()
 $Phase = $Phase.ToLowerInvariant()
-$jobName = if ($Job -eq 'pdf') { 'Update CSV From PDF' } else { 'Map validation' }
+$jobName = switch ($Job) {
+    pdf { 'Update CSV From PDF' }
+    validation { 'Map validation' }
+    trading { 'Trading notice review' }
+}
 $baseName = 'BassBeerMap Directory ' + $jobName
 $taskName = if ($Phase -eq 'production') { $baseName } else { $baseName + ' Rehearsal' }
-$due = if ($Job -eq 'pdf') { '06:17' } else { '06:47' }
-$minutes = if ($Phase -eq 'rehearsal') { 5 } elseif ($Job -eq 'pdf') { 170 } else { 45 }
+$due = switch ($Job) {
+    pdf { '06:17' }
+    validation { '06:47' }
+    trading { '05:23' }
+}
+$minutes = if ($Phase -eq 'rehearsal') { 5 } elseif ($Job -eq 'trading') { 20 } elseif ($Job -eq 'pdf') { 170 } else { 45 }
 $taskPath = '\' + $taskName
 $actionId = "BassBeerMap-Directory-$Job"
 $workDir = $PSScriptRoot
@@ -51,16 +59,19 @@ function Escape-Xml([string]$Text) { [Security.SecurityElement]::Escape($Text) }
 
 function New-TaskXml([switch]$Armed) {
     $triggers = ''
-    $production = ($Phase -eq 'production').ToString().ToLowerInvariant()
+    $missedStart = ($Phase -eq 'production' -and $Job -ne 'trading').ToString().ToLowerInvariant()
     $demand = ($Phase -eq 'rehearsal').ToString().ToLowerInvariant()
     $deadline = "PT${minutes}M"
     $enabled = $Armed.IsPresent.ToString().ToLowerInvariant()
     if ($Phase -eq 'production') {
+        $logonDelay = if ($Job -eq 'trading') { 'PT3M' } else { 'PT1M' }
         $triggers = @"
 <CalendarTrigger><StartBoundary>2020-01-01T${due}:00</StartBoundary><Enabled>true</Enabled><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>
-<LogonTrigger><Enabled>true</Enabled><UserId>$expectedSid</UserId><Delay>PT1M</Delay></LogonTrigger>
-<RegistrationTrigger><Enabled>true</Enabled><Delay>PT1M</Delay></RegistrationTrigger>
+<LogonTrigger><Enabled>true</Enabled><UserId>$expectedSid</UserId><Delay>$logonDelay</Delay></LogonTrigger>
 "@
+        if ($Job -ne 'trading') {
+            $triggers += '<RegistrationTrigger><Enabled>true</Enabled><Delay>PT1M</Delay></RegistrationTrigger>'
+        }
     }
     @"
 <?xml version="1.0" encoding="UTF-16"?>
@@ -72,7 +83,7 @@ function New-TaskXml([switch]$Armed) {
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <StartWhenAvailable>$production</StartWhenAvailable>
+    <StartWhenAvailable>$missedStart</StartWhenAvailable>
     <AllowStartOnDemand>$demand</AllowStartOnDemand>
     <Enabled>$enabled</Enabled>
     <ExecutionTimeLimit>$deadline</ExecutionTimeLimit>
@@ -128,7 +139,7 @@ function Assert-Task($Task) {
     $production = $Phase -eq 'production'
     Assert-Local ($Task.Path -ceq $taskPath -and (Resolve-Sid $definition.Principal.UserId) -eq $expectedSid -and
         $definition.Principal.LogonType -eq 3 -and $definition.Principal.RunLevel -eq 0 -and
-        $settings.MultipleInstances -eq 2 -and $settings.StartWhenAvailable -eq $production -and
+        $settings.MultipleInstances -eq 2 -and $settings.StartWhenAvailable -eq ($production -and $Job -ne 'trading') -and
         $settings.AllowDemandStart -ne $production -and !$settings.DisallowStartIfOnBatteries -and
         !$settings.StopIfGoingOnBatteries -and $definition.Actions.Count -eq 1) 'unexpected_task_definition'
     $action = $definition.Actions.Item(1)
@@ -136,18 +147,22 @@ function Assert-Task($Task) {
         $action.Arguments -ceq $runArguments -and $action.WorkingDirectory -ieq $workDir) 'unexpected_task_action'
     $triggers = $definition.Triggers
     if ($production) {
-        Assert-Local ($triggers.Count -eq 3) 'unexpected_task_triggers'
+        $count = if ($Job -eq 'trading') { 2 } else { 3 }
+        $logonDelay = if ($Job -eq 'trading') { 'PT3M' } else { 'PT1M' }
+        Assert-Local ($triggers.Count -eq $count) 'unexpected_task_triggers'
         $calendar = $triggers.Item(1)
         $logon = $triggers.Item(2)
-        $registration = $triggers.Item(3)
         Assert-Local ($calendar.Type -eq 2 -and $calendar.DaysInterval -eq 1 -and $calendar.Enabled -and
             $calendar.StartBoundary -ceq "2020-01-01T${due}:00" -and !$calendar.EndBoundary -and
             (!$calendar.RandomDelay -or $calendar.RandomDelay -eq 'PT0S') -and !$calendar.Repetition.Interval -and
-            $logon.Type -eq 9 -and $logon.Enabled -and $logon.Delay -eq 'PT1M' -and
+            $logon.Type -eq 9 -and $logon.Enabled -and $logon.Delay -eq $logonDelay -and
             !$logon.StartBoundary -and !$logon.EndBoundary -and !$logon.Repetition.Interval -and
-            (Resolve-Sid $logon.UserId) -eq $expectedSid -and
-            $registration.Type -eq 7 -and $registration.Enabled -and $registration.Delay -eq 'PT1M' -and
-            !$registration.StartBoundary -and !$registration.EndBoundary -and !$registration.Repetition.Interval) 'unexpected_task_times'
+            (Resolve-Sid $logon.UserId) -eq $expectedSid) 'unexpected_task_times'
+        if ($Job -ne 'trading') {
+            $registration = $triggers.Item(3)
+            Assert-Local ($registration.Type -eq 7 -and $registration.Enabled -and $registration.Delay -eq 'PT1M' -and
+                !$registration.StartBoundary -and !$registration.EndBoundary -and !$registration.Repetition.Interval) 'unexpected_task_times'
+        }
     } else {
         Assert-Local ($triggers.Count -eq 0) 'rehearsal_must_have_no_triggers'
     }
@@ -156,7 +171,7 @@ function Assert-Task($Task) {
 }
 
 function Assert-DirectorySibling($Connection, $Other) {
-    Assert-Local ($Phase -ceq 'production' -and $Other.State -eq 4) 'scheduler_engine_ambiguous'
+    Assert-Local ($Job -cne 'trading' -and $Phase -ceq 'production' -and $Other.State -eq 4) 'scheduler_engine_ambiguous'
     # Scope changes to the sibling's exact definition. Assert-Task checks its
     # action arguments, installation seal, task DACL and interactive principal.
     $Job = if ($Job -ceq 'pdf') { 'validation' } else { 'pdf' }
@@ -258,6 +273,13 @@ function Assert-Rehearsed($Folder) {
     Assert-Local ($proof.Count -eq 1) 'native_rehearsal_receipt_required'
 }
 
+# Trading logons outside the catch-up window should not start an observer or
+# contend with the already installed PDF and validation tasks.
+if ($Job -eq 'trading' -and $Phase -eq 'production' -and $Operation -eq 'Run') {
+    $wall = [datetime]::Now.TimeOfDay
+    if ($wall -lt [timespan]'05:23:00' -or $wall -ge [timespan]'05:53:00') { exit 0 }
+}
+
 try {
     $privateRoot = Split-Path -Parent $workDir
     Assert-Local ((Split-Path -Leaf $privateRoot) -ceq 'BassBeerMap-DirectoryClock') 'wrong_private_root'
@@ -278,6 +300,7 @@ try {
     $config = Get-Content -LiteralPath $configPath -Encoding UTF8 -Raw | ConvertFrom-Json
     Assert-Local ($config.version -eq 1 -and $config.sid -ceq $expectedSid -and
         $config.revision -ceq (Split-Path -Leaf $workDir) -and
+        $config.gates.PSObject.Properties.Name -ccontains $Job -and
         (Get-Sha $entry) -ceq $config.files.'windows_directory_clock.py' -and
         (Get-Sha $script) -ceq $config.files.'windows_directory_clock_task.ps1' -and
         (Get-Sha $pinHelper) -ceq $config.files.'windows_pin_review_task.ps1') 'scheduler_code_or_user_changed'
@@ -322,8 +345,8 @@ try {
         Assert-Rehearsed $folder
         & $config.app.python -I -S -B $entry preflight $Job $Seal
         Assert-Local ($LASTEXITCODE -eq 0) 'promotion_preflight_failed'
-        # TASK_UPDATE | TASK_DONT_ADD_PRINCIPAL_ACE. The registration trigger
-        # supplies one native catch-up opportunity through the ordinary entry.
+        # TASK_UPDATE | TASK_DONT_ADD_PRINCIPAL_ACE. Only the original pair has
+        # a registration trigger. Trading starts naturally at the next slot.
         $registered = $folder.RegisterTask($taskName, (New-TaskXml -Armed), 20, $expectedSid, $null, 3, $sddl)
         Assert-Task $registered
         Assert-Local $registered.Enabled 'task_was_not_armed'

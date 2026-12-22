@@ -1,12 +1,12 @@
 name: Trading notice review
-run-name: ${{ inputs.maps_overlap && 'Maps trading overlap' || github.workflow }}
+run-name: ${{ inputs.maps_overlap && 'Maps trading overlap' || inputs.daily_slot && format('Trading notice review - daily {0}', inputs.daily_slot) || github.workflow }}
 
 on:
-  schedule:
-    # GitHub cron and notice review dates both use UTC.
-    - cron: '23 5 * * *'
   workflow_dispatch:
     inputs:
+      daily_slot:
+        description: London date for the isolated Windows App dispatch (YYYY-MM-DD)
+        type: string
       owner_decision:
         description: Typed BassBeerMap decision submitted by the Hermes adapter
         type: string
@@ -50,8 +50,18 @@ permissions:
 jobs:
   review:
     if: >-
-      (github.event_name != 'issue_comment' && github.ref == 'refs/heads/main' && !inputs.maps_issue && !inputs.maps_reply_comment && !inputs.maps_reconcile && !inputs.maps_overlap &&
-       !inputs.replay_replies && (!inputs.replay_kind || inputs.replay_kind == 'none')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.maps_issue && !inputs.maps_reply_comment && !inputs.maps_reconcile && !inputs.maps_overlap &&
+       !inputs.replay_replies && (!inputs.replay_kind || inputs.replay_kind == 'none') &&
+       (!inputs.daily_slot ||
+        (github.repository == 'bristolbagpiper/BassBeerMap' && github.ref_protected &&
+         github.workflow_ref == 'bristolbagpiper/BassBeerMap/.github/workflows/trading-notice-review.yml@refs/heads/main' &&
+         github.event.repository.full_name == github.repository && github.event.repository.default_branch == 'main' &&
+         (github.event.ref == 'main' || github.event.ref == 'refs/heads/main') &&
+         github.actor == 'bassbeermap-owner-replies[bot]' && github.triggering_actor == 'bassbeermap-owner-replies[bot]' &&
+         github.actor_id == '366681427' && github.event.sender.id == 366681427 &&
+         github.event.sender.login == 'bassbeermap-owner-replies[bot]' && github.event.sender.type == 'Bot' &&
+         github.run_attempt == '1' && !inputs.owner_decision && !inputs.issue_number &&
+         inputs.delivery_resolution == 'none'))) ||
       (github.event_name == 'issue_comment' && github.ref == 'refs/heads/main' &&
        !github.event.issue.pull_request && github.event.issue.state == 'open' &&
        github.event.comment.user.type == 'User' && github.event.comment.user.login == github.repository_owner &&
@@ -77,6 +87,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Admit the original daily App dispatch
+        if: inputs.daily_slot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git diff --quiet "$GITHUB_SHA" HEAD -- \
+            .github/workflows/trading-notice-review.yml trading_review_clock.py windows_directory_clock.py \
+            venue_owner_workflow.py trading_notice_workflow.mjs .github/workflows/venue-inbox.yml venue_inbox.py
+          python -B trading_review_clock.py admit
       - run: python -m pip install pypdf==6.21.4 selenium==4.48.0
       - name: Consume the verified Hermes decision
         if: github.event_name == 'workflow_dispatch' && inputs.owner_decision != ''
@@ -102,7 +121,7 @@ jobs:
           BASS_OWNER_DECISION_WORKER: '1'
         run: node trading_notice_workflow.mjs
       - name: Recover missed replies and exact public readbacks
-        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.owner_decision == '')
+        if: github.event_name == 'workflow_dispatch' && inputs.owner_decision == ''
         env:
           GH_TOKEN: ${{ github.token }}
           BASS_MAPS_OWNER_EMAIL: ${{ vars.BASS_MAPS_OWNER_EMAIL }}
@@ -114,13 +133,19 @@ jobs:
           ALERT_FROM: ${{ secrets.ALERT_FROM }}
         run: python venue_owner_workflow.py intake
       - name: Check out production main again after scheduled Maps recovery
-        if: github.event_name == 'schedule'
+        if: inputs.daily_slot
         uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
+      - name: Verify the refreshed daily review code
+        if: inputs.daily_slot
+        run: |
+          git diff --quiet "$GITHUB_SHA" HEAD -- \
+            .github/workflows/trading-notice-review.yml trading_review_clock.py windows_directory_clock.py \
+            venue_owner_workflow.py trading_notice_workflow.mjs .github/workflows/venue-inbox.yml venue_inbox.py
       - name: Recover trading replies and deliver due reminders
-        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.owner_decision == '')
+        if: github.event_name == 'workflow_dispatch' && inputs.owner_decision == ''
         env:
           GH_TOKEN: ${{ github.token }}
           BASS_OWNER_DECISION_WORKER: '1'
@@ -135,7 +160,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
       github.repository == 'bristolbagpiper/BassBeerMap' && github.actor_id == '85064083' &&
-      github.event.sender.id == 85064083 && github.run_attempt == '1' && inputs.maps_issue != '' &&
+      github.event.sender.id == 85064083 && github.run_attempt == '1' && !inputs.daily_slot && inputs.maps_issue != '' &&
       inputs.owner_decision == '' && inputs.issue_number == '' && inputs.delivery_resolution == 'none' &&
       !inputs.maps_overlap && !inputs.replay_replies && (!inputs.replay_kind || inputs.replay_kind == 'none')
     permissions:
@@ -182,7 +207,7 @@ jobs:
       github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.repository == 'bristolbagpiper/BassBeerMap' &&
       github.actor_id == '85064083' && github.event.sender.id == 85064083 &&
-      github.run_attempt == '1' && inputs.maps_issue && inputs.maps_overlap &&
+      github.run_attempt == '1' && !inputs.daily_slot && inputs.maps_issue && inputs.maps_overlap &&
       !inputs.maps_reply_comment && !inputs.maps_reconcile && !inputs.owner_decision &&
       !inputs.issue_number && inputs.delivery_resolution == 'none' &&
       !inputs.replay_replies && inputs.replay_kind == 'none'
@@ -208,7 +233,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
       github.repository == 'bristolbagpiper/BassBeerMap' && github.actor_id == '85064083' &&
-      github.event.sender.id == 85064083 && github.run_attempt == '1' && !inputs.maps_overlap &&
+      github.event.sender.id == 85064083 && github.run_attempt == '1' && !inputs.daily_slot && !inputs.maps_overlap &&
       (inputs.replay_replies || (inputs.replay_kind && inputs.replay_kind != 'none'))
     concurrency:
       group: directory-data

@@ -16,6 +16,7 @@ from uuid import uuid4
 
 import github_owner_app as app
 import windows_directory_clock as clock
+import trading_review_clock as trading
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -96,6 +97,21 @@ class Reply(io.BytesIO):
         return self.url
 
 
+class DirectoryGateTests(unittest.TestCase):
+    def test_trading_staging_checks_only_its_fixed_workflow_and_requires_cron_removal(self):
+        from unittest.mock import call
+
+        ref = f'{REVISION}:{trading.PATH}'
+        with patch('windows_maps.git_read', return_value=b'on:\n  schedule:\n') as read:
+            with self.assertRaisesRegex(ValueError, 'stage_the_trigger_removal_commit'):
+                clock.stage_gates(REPO, 'fixture-git', REVISION, ('trading',))
+            read.assert_called_once_with(REPO, 'fixture-git', 'cat-file', 'blob', ref)
+        with patch('windows_maps.git_read', side_effect=[b'on:\n  workflow_dispatch:\n', b'c' * 40]) as read:
+            self.assertEqual(clock.stage_gates(REPO, 'fixture-git', REVISION, ('trading',)), {'trading': 'c' * 40})
+            self.assertEqual(read.call_args_list, [call(REPO, 'fixture-git', 'cat-file', 'blob', ref),
+                                                  call(REPO, 'fixture-git', 'rev-parse', ref)])
+
+
 class DirectoryTaskTests(unittest.TestCase):
     def setUp(self):
         stack = self.enterContext(ExitStack())
@@ -130,6 +146,10 @@ class DirectoryTaskTests(unittest.TestCase):
         self.response_id = None
         self.uncertain = False
         self.blob_override = None
+        self.protected = True
+        self.default_branch = 'main'
+        self.other_jobs = []
+        self.list_total = None
         self.app_permissions = app.PERMISSIONS.copy()
         self.native_ok = True
         self.offline = False
@@ -184,7 +204,7 @@ class DirectoryTaskTests(unittest.TestCase):
             return Reply(request.full_url, payload, status)
 
         prefix = '/repos/' + clock.REPOSITORY
-        self.assertTrue(path.startswith(prefix + '/'))
+        self.assertTrue(path == prefix or path.startswith(prefix + '/'))
         path = path.removeprefix(prefix)
         api = clock.Actions(self.slot)
         query = parse_qs(target.query)
@@ -194,6 +214,8 @@ class DirectoryTaskTests(unittest.TestCase):
             expected = {'ref': 'main'}
             if self.slot == 'pdf':
                 expected['inputs'] = {'allow_reindex': 'false'}
+            elif self.slot == 'trading':
+                expected['inputs'] = {'daily_slot': self.now.date().isoformat()}
             self.assertEqual(json.loads(request.data), expected)
             day = self.now.date().isoformat()
             self.assertTrue((self.claims / f'{self.slot}-{day}.claim.json').is_file())
@@ -204,6 +226,8 @@ class DirectoryTaskTests(unittest.TestCase):
                                      head_branch='main', head_sha=HEAD, event='workflow_dispatch', run_attempt=1,
                                      repository=repo, head_repository=repo, status='completed', conclusion='success',
                                      actor=BOT, triggering_actor=BOT, created_at=self.now.isoformat())
+            if self.slot == 'trading':
+                self.runs[run_id]['display_title'] = trading.TITLE + day
             if self.uncertain:
                 raise TimeoutError('fictional dispatch response was lost')
             payload = dict(workflow_run_id=self.response_id or run_id,
@@ -211,20 +235,31 @@ class DirectoryTaskTests(unittest.TestCase):
                            html_url=f'{clock.WEB}/actions/runs/{run_id}')
         else:
             self.assertEqual(method, 'GET')
-            self.assertIsNone(request.get_header('Authorization'))
+            if self.slot != 'trading':
+                self.assertIsNone(request.get_header('Authorization'))
             if path == api.workflow:
                 payload = dict(id=api.id, name=api.name, path=api.path, state='active') | self.workflow_update
+            elif path == '':
+                payload = dict(repo, default_branch=self.default_branch)
             elif path == '/git/ref/heads/main':
                 payload = dict(ref='refs/heads/main', object=dict(sha=HEAD, type='commit'))
+            elif path == '/branches/main':
+                payload = dict(name='main', protected=self.protected, commit={'sha': HEAD})
             elif path == '/contents/' + api.path:
                 self.assertEqual(query, {'ref': [HEAD]})
                 payload = dict(type='file', path=api.path, sha=self.blob_override or self.config['gates'][self.slot])
+            elif path.startswith('/contents/'):
+                file = path.removeprefix('/contents/')
+                self.assertEqual(query, {'ref': [HEAD]})
+                payload = dict(type='file', path=file, sha=self.config['trading_files'][file])
             elif path == api.workflow + '/runs':
                 self.assertEqual(query['branch'], ['main'])
                 runs = self.legacy if query['event'] == ['schedule'] else self.remote
                 if 'status' in query:
                     runs = [run for run in runs if run['status'] in query['status']]
-                payload = dict(total_count=len(runs), workflow_runs=runs)
+                offset = (int(query.get('page', ['1'])[0]) - 1) * 100
+                payload = dict(total_count=len(runs) if self.list_total is None else self.list_total,
+                               workflow_runs=runs[offset:offset + 100])
             else:
                 parts = path.split('/')
                 self.assertEqual(parts[1:3], ['actions', 'runs'])
@@ -240,7 +275,9 @@ class DirectoryTaskTests(unittest.TestCase):
                              for name in api.steps]
                     job = dict(id=77, run_id=run_id, head_sha=HEAD, name=api.job, status='completed',
                                conclusion='success', steps=steps)
-                    payload = dict(total_count=1, jobs=[job | self.job_update])
+                    others = [dict(run_id=run_id, head_sha=HEAD, status='completed', **other)
+                              for other in self.other_jobs]
+                    payload = dict(total_count=1 + len(others), jobs=[job | self.job_update, *others])
         return Reply(request.full_url, payload)
 
     def invoke(self, slot='pdf', phase='production', expected=0, *, operation='task'):
@@ -263,10 +300,10 @@ class DirectoryTaskTests(unittest.TestCase):
         stamp = (day or self.now).isoformat()
         return dict(id=314, workflow_id=api.id, head_branch='main', path=api.path, event=event,
                     status=status, created_at=stamp, run_started_at=stamp, updated_at=stamp,
-                    actor=BOT, triggering_actor=BOT)
+                    actor=BOT, triggering_actor=BOT, display_title=api.name)
 
     def test_00_both_native_entries_accept_once_with_independent_days_and_claims(self):
-        for job in clock.JOBS:
+        for job in clock.DIRECTORY_PAIR:
             self.invoke(job, operation='preflight')
             first = self.invoke(job)
             self.assertEqual(first['state'], 'actions_verified')
@@ -380,7 +417,7 @@ class DirectoryTaskTests(unittest.TestCase):
 
     def test_rehearsal_is_get_only_and_does_not_require_promotion(self):
         self.blob_override = 'f' * 40
-        for job in clock.JOBS:
+        for job in clock.DIRECTORY_PAIR:
             self.assertEqual(self.invoke(job, 'rehearsal')['state'], 'get_only_verified')
         self.assertTrue(self.calls)
         self.assertTrue(all(method == 'GET' for method, _ in self.calls))
@@ -388,6 +425,91 @@ class DirectoryTaskTests(unittest.TestCase):
         self.offline = True
         self.assertEqual(self.invoke('validation', 'rehearsal', expected=1)['error'], 'AppInstallationError')
         self.assertTrue(all(method == 'GET' for method, _ in self.calls))
+
+    def select_trading(self):
+        self.config['gates'] = {'trading': 'c' * 40}
+        self.config['trading_files'] = dict.fromkeys(clock.TRADING_GATES, 'd' * 40)
+        raw = json.dumps(self.config).encode('ascii')
+        (self.root / clock.CONFIG).write_bytes(raw)
+        self.seal = clock.digest(raw)
+        self.now = self.now.replace(hour=5, minute=23)
+
+    def test_trading_rehearsal_and_production_entry_only_dispatch_exact_slot_once(self):
+        self.select_trading()
+        self.blob_override = 'f' * 40
+        self.assertEqual(self.invoke('trading', 'rehearsal')['state'], 'get_only_verified')
+        self.assertTrue(all(method == 'GET' for method, _ in self.calls))
+        self.invoke('trading', expected=1, operation='preflight')
+        self.blob_override = None
+        self.invoke('trading', operation='preflight')
+        self.invoke('pdf', expected=1, operation='preflight')
+        self.other_jobs = [dict(name='reply-replay', conclusion='skipped')]
+        self.now -= timedelta(minutes=1)
+        self.assertEqual(self.invoke('trading')['state'], 'outside_daily_window')
+        self.now += timedelta(minutes=1)
+        first = self.invoke('trading')
+        self.assertEqual(first['state'], 'actions_verified')
+        self.assertEqual(first['actions_run_id'], self.invoke('trading')['actions_run_id'])
+        self.now += timedelta(days=1, minutes=30)
+        self.assertEqual(self.invoke('trading')['state'], 'outside_daily_window')
+        self.assertEqual(self.posts, ['trading'])
+
+    def test_trading_ignores_unrelated_dispatches_across_pages_but_blocks_legacy_and_active_daily(self):
+        self.select_trading()
+        ordinary = self.listed(job='trading', event='workflow_dispatch')
+        self.remote = [dict(ordinary, id=index + 400) for index in range(130)]
+        self.legacy = [self.listed(job='trading')]
+        self.assertEqual(self.invoke('trading')['state'], 'legacy_schedule_present')
+        self.now += timedelta(days=1)
+        self.legacy[0] = self.listed(job='trading', status='queued', day=self.now - timedelta(days=46))
+        self.assertEqual(self.invoke('trading')['state'], 'legacy_schedule_present')
+        self.now += timedelta(days=1)
+        self.legacy = []
+        active = self.listed(job='trading', event='workflow_dispatch', status='in_progress',
+                             day=self.now - timedelta(days=1))
+        self.remote.append(dict(active, display_title=trading.TITLE + '2026-12-22'))
+        self.assertEqual(self.invoke('trading')['state'], 'remote_dispatch_present')
+        self.assertEqual(self.posts, [])
+        self.now += timedelta(days=1)
+        self.remote.pop()
+        self.assertEqual(self.invoke('trading')['state'], 'actions_verified')
+
+    def test_trading_duplicate_on_later_page_and_ambiguous_get_hold(self):
+        self.select_trading()
+        ordinary = self.listed(job='trading', event='workflow_dispatch')
+        self.remote = [dict(ordinary, id=index + 400) for index in range(130)]
+        self.remote.append(dict(ordinary, display_title=trading.TITLE + self.now.date().isoformat()))
+        self.list_total = 1000
+        self.assertEqual(self.invoke('trading', expected=1)['error'], 'incomplete_run_listing')
+        self.assertEqual(list(self.claims.glob('*.json')), [])
+        self.list_total = None
+        self.assertEqual(self.invoke('trading')['state'], 'remote_dispatch_present')
+        self.assertEqual(self.posts, [])
+
+    def test_trading_rejects_unprotected_main_and_never_repeats_ambiguous_post(self):
+        self.select_trading()
+        self.default_branch = 'other'
+        self.assertEqual(self.invoke('trading', expected=1)['error'], 'wrong_default_branch')
+        self.default_branch = 'main'
+        self.protected = False
+        self.assertEqual(self.invoke('trading', expected=1)['error'], 'unprotected_or_changed_main')
+        self.protected = True
+        self.uncertain = True
+        self.assertEqual(self.invoke('trading', expected=1)['state'], 'claim_before_post')
+        self.assertEqual(self.invoke('trading', expected=1)['error'], 'prior_post_outcome_unknown')
+        self.assertEqual(self.posts, ['trading'])
+
+    def test_trading_requires_exact_title_and_only_review_job_to_execute(self):
+        self.select_trading()
+        self.run_update = dict(display_title='Trading notice review')
+        self.assertEqual(self.invoke('trading', expected=1)['error'], 'unexpected_trading_daily_title')
+        self.run_update = {}
+        self.other_jobs = [dict(name='reply-replay', conclusion='success')]
+        self.assertEqual(self.invoke('trading', expected=1)['error'], 'unexpected_daily_jobs')
+        self.other_jobs = []
+        self.failed_step = clock.Actions('trading').steps[-1]
+        self.assertEqual(self.invoke('trading', expected=1)['error'], 'required_step_failed')
+        self.assertEqual(self.posts, ['trading'])
 
     def test_producer_contracts(self):
         for key, (_, name, file, job, _, _, steps) in clock.JOBS.items():
@@ -402,8 +524,11 @@ class DirectoryTaskTests(unittest.TestCase):
                 self.assertIn('paths: ["*.pdf"]', workflow)
                 self.assertIn('timeout-minutes: 65', workflow)
                 self.assertIn('uses: ./.github/workflows/bass-pin-review.yml', workflow)
-            else:
+            elif key == 'validation':
                 self.assertIn('run: python audit_map_health.py --integrity-only', workflow)
+            else:
+                self.assertIn("format('Trading notice review - daily {0}', inputs.daily_slot)", workflow)
+                self.assertIn('github.ref_protected', workflow)
 
 
 if __name__ == '__main__':

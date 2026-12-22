@@ -4,10 +4,38 @@
 | --- | --- | --- | --- |
 | Update CSV From PDF | 06:17 | 255002727 | `update-csv` |
 | Map validation | 06:47 | 373257574 | `integrity` |
+| Trading notice review | 05:23 | 439779036 | `review` |
 
-Both tasks use the interactive user's Windows clock with `GMT Standard Time` and DST enabled. The calendar, missed start, current-user logon and initial arm can reach the same daily claim. Sign in after reboot. The tasks dispatch to `main` using the existing restricted App. The PDF dispatch sets `allow_reindex` to false. The Windows observer allows up to 160 minutes for the PDF run including reusable pin review and 35 minutes for validation. GitHub keeps the established workflow, permissions and concurrency.
+The tasks use the interactive user's Windows clock with `GMT Standard Time` and DST enabled. For PDF and validation, the calendar, missed start, current-user logon and initial arm can reach the same daily claim. Sign in after reboot. The tasks dispatch to `main` using the existing restricted App. The PDF dispatch sets `allow_reindex` to false. The Windows observer allows up to 160 minutes for the PDF run including reusable pin review and 35 minutes for validation. GitHub keeps the established workflow, permissions and concurrency.
 
-## Stage and validate before promotion
+## Trading notice review cutover
+
+Stage just Trading notice review with the existing interactive user and private Directory Clock root. Use the setup variables and `ClockTask` helper below, replacing the staging command and the PDF/validation registration loop with these commands:
+
+```powershell
+$staged = & $python -I -S -B (Join-Path $repo 'windows_directory_clock.py') stage --repo $repo --git $git --source $source --destination $install --revision $revision --job trading
+if ($LASTEXITCODE) { throw 'Trading clock staging failed' }
+$seal = ($staged | ConvertFrom-Json).seal
+$launcher = Join-Path $install 'windows_directory_clock_task.ps1'
+$entry = Join-Path $install 'windows_directory_clock.py'
+ClockTask Validate trading rehearsal
+ClockTask Validate trading production
+ClockTask Create trading rehearsal
+ClockTask Create trading production
+$jobs = @{ trading = 'Trading notice review' }
+```
+
+The versioned staging directory must be new. The sealed payload authorizes only `trading`. The stager rejects a commit that still contains the Trading notice review cron and records the candidate workflow, worker entry and inbox blob IDs. Run the rehearsal loop below with `foreach ($job in 'trading')`. It runs the real native attestation and checks the existing App grant and active workflow using GETs. Confirm `get_only_verified` in the rehearsal receipt and leave the rehearsal disabled. Do this before promotion so a staging, native definition or App failure can be fixed while the legacy cron is still available.
+
+1. Confirm the last legacy occurrence succeeded and any queued, running or late legacy trading occurrence is accounted for. Promote the reviewed commit through protected main. Confirm workflow `439779036` still points to `.github/workflows/trading-notice-review.yml`, the cron is gone, and the inbox still follows normal trading completion.
+2. After today's 05:53 London cutoff and before the next 05:23 London slot, run `ClockTask Arm trading production` and `ClockTask Inspect trading production`. Arm requires a matching rehearsal less than 24 hours old and a GET-only readback of protected main and the sealed deployment files. Confirm the task is enabled, idle, and shows the next 05:23 local calendar time. Leave it to start naturally. For the 22 December 2026 cutover, today's completed legacy occurrence is the daily execution. The first expected Windows start is 23 December at 05:23 GMT.
+3. At the next slot, tie the native receipt to the returned Actions run ID. Verify the title `Trading notice review - daily YYYY-MM-DD`, first attempt, original App actor, protected main, and successful `review` job. The required steps admit the dispatch, recover missed replies and exact Pages readbacks, run the existing scheduled Maps batch with the existing mail setting, check out current main, verify the refreshed code and run the trading scan. Confirm the existing inbox follow-up for the same run. A quiet review can succeed with no messages or publication.
+
+The scheduler accepts current-user logon catch-up after a three-minute delay, from 05:23 inclusive to 05:53 exclusive. An out-of-window logon exits before the Python worker. There is no registration trigger, missed-start replay or production demand start for trading. The local execution limit is 20 minutes and the initial Actions observation is 12 minutes so a queued review can outlive the local observer without occupying the PDF or validation slots. For an accepted run that is still queued or running, use `& $python -I -S -B $entry check trading '<London-date>' $seal` to read the same run without another dispatch. Retain the claim for any unknown POST. Windows and the Actions job both check for competing daily or legacy runs. Those checks depend on GitHub exposing the runs in time.
+
+For trading rollback, disarm and drain only `BassBeerMap Directory Trading notice review`. Account for the recorded run or an ambiguous POST before restoring the prior trading cron through protected main. Keep the claims and receipts.
+
+## Stage and validate the PDF and validation pair
 
 Run as the intended interactive user in Windows PowerShell 5.1. Set the reviewed full commit SHA and use its clean LF checkout. The existing Maps install supplies the private configuration references. Keep the same sibling root across releases to retain both ledgers.
 
@@ -110,6 +138,8 @@ Run `tests\test_windows_directory_clock_task.ps1` in Windows PowerShell 5.1 from
 
 ```powershell
 & $python -B -m unittest tests.test_windows_directory_clock tests.test_pdf_source_selector tests.test_import_notifications tests.test_google_job_integration tests.test_location_alerts_acceptance tests.test_map_health
+& $python -B -m unittest tests.test_trading_review_clock tests.test_venue_reply_replay tests.test_venue_inbox tests.test_venue_inbox_trading tests.test_trading_notice_candidate
+node --test tests/trading_notice_review.test.mjs tests/frontend_trading_notices.test.js
 ```
 
 On the production host, confirm Windows preserves the task DACL and accepts the registration trigger. Exercise production native ownership for both tasks, including a start while the other job is observing. A shared Task Scheduler engine requires a uniquely identified native instance and verifies the sibling's sealed task definition if present. Verify GitHub's returned run-ID response and authenticated App inventory on the real installation. Status and run history reads depend on the public GitHub API being available.

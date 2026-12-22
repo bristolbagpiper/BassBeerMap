@@ -114,9 +114,19 @@ function gitFile(commit, path) {
   return execFileSync('git', ['show', `${commit}:${path}`], { maxBuffer: 24 * 1024 * 1024 });
 }
 
+function checkDailyDispatch(env) {
+  execFileSync('python', ['-B', 'trading_review_clock.py', 'check'], {
+    env, timeout: 15000, stdio: ['ignore', 'ignore', 'inherit'],
+  });
+}
+
 async function runWorkflow({ env, event, manifestBytes, bundleBytes, commit,
-  now = Date.now(), fetcher = fetch, smtp = sendUsingSmtp, publisher }) {
+  now = Date.now(), fetcher = fetch, smtp = sendUsingSmtp, publisher, checkDaily = checkDailyDispatch }) {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('An exact production commit is required.');
+  if (event.inputs?.daily_slot != null && event.inputs.daily_slot !== '') {
+    if (env.BASS_TRADING_REPLY_TARGETS) throw new Error('Daily trading review cannot replay specific replies.');
+    checkDaily(env);
+  }
   const github = githubApi(env.GITHUB_REPOSITORY, env.GH_TOKEN, fetcher);
   async function checkPublicBundle(expectedBytes) {
     try {

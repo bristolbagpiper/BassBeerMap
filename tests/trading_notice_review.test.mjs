@@ -93,6 +93,36 @@ function mockGitHub(issueFiveBody, repository = 'acme/BassBeerMap') {
 }
 
 function caseState(issue) { return readCase(issue); }
+
+test('daily dispatch checks admission before the usual UTC due scan and cannot replay replies', async () => {
+  const venue_id = 'test-daily-notice';
+  const notice = { venue_id, text: 'Synthetic notice.', source: 'Operator',
+    source_url: 'https://example.edu/notice', published_at: '2026-11-20', review_by: '2026-12-03' };
+  const gh = mockGitHub('Fixture');
+  const env = { GITHUB_REPOSITORY: 'acme/BassBeerMap', GH_TOKEN: 'mock',
+    GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' };
+  const event = { repository: { owner: OWNER }, inputs: { daily_slot: '2026-12-03', delivery_resolution: 'none' } };
+  const sent = [];
+  const args = { env, event, commit: COMMIT, now: DEC_03,
+    manifestBytes: Buffer.from(JSON.stringify({ schema_version: 1, manual_hides: [], notices: [notice] })),
+    bundleBytes: Buffer.from(JSON.stringify({ schema_version: 1,
+      rows: [{ venue_id, pub_name: 'Synthetic venue', place_name: 'Test Town' }],
+      trading_notices: { [venue_id]: notice } })),
+    fetcher: gh.fetcher, smtp: message => { sent.push(message); return 'accepted'; } };
+  await assert.rejects(runWorkflow({ ...args, checkDaily() { throw new Error('authority rejected'); } }), /authority rejected/);
+  await assert.rejects(runWorkflow({ ...args, env: { ...env, BASS_TRADING_REPLY_TARGETS: '[[7,8]]' } }), /cannot replay/);
+  assert.equal(gh.calls.length, 0);
+  assert.equal(sent.length, 0);
+  let checked = 0;
+  const result = await runWorkflow({ ...args, checkDaily(context) { assert.equal(context, env); checked++; } });
+  assert.equal(checked, 1);
+  assert.equal(result.cases.length, 1);
+  assert.equal(sent.length, 1);
+  await runWorkflow({ ...args, event: { ...event, inputs: {} },
+    checkDaily() { assert.fail('ordinary dispatch used the daily admission'); } });
+  assert.equal(sent.length, 1);
+});
+
 function ownerEvent(issue, id, body) {
   const timestamp = new Date(DEC_03).toISOString();
   return { action: 'created', issue, comment: { id, body, user: OWNER, html_url: `${issue.html_url}#issuecomment-${id}`,

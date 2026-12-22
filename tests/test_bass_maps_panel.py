@@ -555,6 +555,8 @@ console.log(JSON.stringify({addressRead, pubRead: extract(pub)}));
                               'addresses': [], 'categories': []}]
         for first in (address_feature(), address_feature('Main Street', 'Main St, Testwick'),
                       address_feature('Mill Street', 'Testwick', route_title='Mill St, Testwick'),
+                      address_feature('Mill Street', 'Testwick, UK', route_title='Mill St, Testwick, UK'),
+                      address_feature('Mill Street', 'Testwick, United Kingdom', route_title='Mill St, Testwick, United Kingdom'),
                       address_feature('Testwick', ''), building):
             fixture = BrowserFixture(first, search({'title': good['panes'][0]['title'], 'href': good['url']}), good, good)
 
@@ -569,12 +571,13 @@ console.log(JSON.stringify({addressRead, pubRead: extract(pub)}));
                                                         good['url'], cid_url(CID)])
 
     def test_street_with_locality_only_pin_requires_route_and_venue_locality(self):
-        page = address_feature('Mill Street', 'Testwick', route_title='Mill St, Testwick')
-        fixture = BrowserFixture(page)
-        with self.assertRaisesRegex(MapsHold, '^google-primary-ambiguous-non-business-feature$') as hold:
-            fixture.observe()
-        self.assertEqual(hold.exception.observation['address'], 'Testwick')
-        self.assertEqual(len(fixture.requests), 1)
+        for pin in ('Testwick', 'Testwick, UK', 'Testwick, United Kingdom'):
+            page = address_feature('Mill Street', pin, route_title=f'Mill St, {pin}')
+            fixture = BrowserFixture(page)
+            with self.subTest(pin=pin), self.assertRaisesRegex(MapsHold, '^google-primary-ambiguous-non-business-feature$') as hold:
+                fixture.observe()
+            self.assertEqual(hold.exception.observation['address'], pin)
+            self.assertEqual(len(fixture.requests), 1)
 
         for pin, route in (
             ('Testwick', 'Mill Street'),
@@ -583,6 +586,20 @@ console.log(JSON.stringify({addressRead, pubRead: extract(pub)}));
             ('Other Town', 'Mill Street, Other Town'),
             ('Testwick, Other Town', 'Mill Street, Testwick'),
             ('Testwick UK', 'Mill Street, Testwick UK'),
+            ('Testwick, UK', 'Mill Street, Testwick'),
+            ('Testwick', 'Mill Street, Testwick, UK'),
+            ('Testwick, UK', 'Mill Street, Testwick, United Kingdom'),
+            ('Testwick, France', 'Mill Street, Testwick, France'),
+            ('Testwick, UK, UK', 'Mill Street, Testwick, UK, UK'),
+            ('Testwick, UK, United Kingdom', 'Mill Street, Testwick, UK, United Kingdom'),
+            ('Testwick, , UK', 'Mill Street, Testwick, , UK'),
+            ('Testwick, UK', 'Mill Street, , UK'),
+            (', UK', 'Mill Street, , UK'),
+            ('Testwick UK, UK', 'Mill Street, Testwick UK, UK'),
+            ('Testwick AB1 2CD, UK', 'Mill Street, Testwick AB1 2CD, UK'),
+            ('Testwick, UK', 'Other Street, Testwick, UK'),
+            ('Testwick, UK', 'Mill Street, Other Town, UK'),
+            ('Other Town, UK', 'Mill Street, Other Town, UK'),
         ):
             fixture = BrowserFixture(address_feature('Mill Street', pin, route_title=route))
             with self.subTest(pin=pin, route=route), self.assertRaisesRegex(MapsHold, 'technical-panel-unavailable'):
@@ -607,10 +624,12 @@ console.log(JSON.stringify({addressRead, pubRead: extract(pub)}));
 
     def test_discovery_requires_address_and_marker_to_bind_the_rendered_feature(self):
         page = address_feature()
+        street = address_feature('Mill Street', 'Testwick, UK', route_title='Mill St, Testwick, UK')
         for first, reason in (
             (address_feature(address='24 Main St, Testwick AB1 2CD'), 'technical-panel-unavailable'),
             (page | {'url': page['url'].replace('23+Main+St', '24+Main+St')}, 'technical-panel-unavailable'),
             (page | {'url': page['url'] + '!1s0x123:0x7b'}, 'ambiguous-identity-bound-marker'),
+            (street | {'url': street['url'] + '!1s0x123:0x7b'}, 'ambiguous-identity-bound-marker'),
         ):
             fixture = BrowserFixture(first)
             with self.subTest(reason=reason), self.assertRaisesRegex(MapsHold, reason):

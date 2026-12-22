@@ -10,12 +10,12 @@ from bass_maps_assessment import (PIN_REVIEW_METRES, address_from_panel, address
                                   observation_time, panel_details, published_details, published_postcode,
                                   repeated_postcode_agrees, same_street, split_panel_street, visitor_approval)
 from bass_maps_case_evidence import link, linked_sources, literal, plain, references, source
-from bass_maps_case_intake import EVIDENCE, MARKER, RECORD, case_identity, issue_comment, issue_number
-from bass_maps_cases import HEX, MAX_RECHECKS, UUID, feature, signatures
+from bass_maps_case_intake import EVIDENCE, MARKER, PRESENTATION, RECORD, case_identity, issue_comment, issue_number
+from bass_maps_cases import HEX, MAX_RECHECKS, UUID, feature, named_marker, parse_utc, signatures, valid_recheck
 from bass_maps_direct import (ADDRESS_QUALIFIER, identity_check_pending, intent as direct_intent, listing_snapshot,
                               remaining, same_published_name)
 from bass_maps_followthrough import (JOURNAL, SETTLED, accepted_cid, actual_check, check_history, field_decisions,
-                                    initial_state, journal_comment, journal_states, read_journal)
+                                    initial_state, journal_comment, journal_states, read_journal, request_for)
 from bass_maps_lifecycle import MAX_ATTEMPTS, advance, due, evidence_scope, journal_retry
 import bass_maps_owner_pin as owner_pin
 from directory_release import distance_metres, point_valid, venue_key
@@ -821,6 +821,10 @@ def reconcile(workflow, number, expected, *, evidence=None):
             return 'reconciliation-held'
         if not state.get('reconciled_field') and workflow.api.head() != workflow.head:
             return 'superseded'
+        if not state.get('reconciled_field') and not state.get('pin_review'):
+            *history, completion = sorted(comments, key=comment_order)
+            original = (issue, read_journal(issue, history, state['venue']), history, *found[3:])
+            return reconcile_publisher_directions(workflow, original, expected, evidence, fetch, found, completion)
         if issue['state'] == 'closed':
             return 'already-reconciled' if issue.get('state_reason') == 'completed' and bot(issue.get('closed_by')) else 'reconciliation-held'
         if not state.get('reconciled_field'):
@@ -832,7 +836,8 @@ def reconcile(workflow, number, expected, *, evidence=None):
     if (question.get('proposal') or {}).get('action') == 'maps-directions':
         if reconciliation_token(found) != expected:
             return 'reconciliation-held'
-        return reconcile_formatting_notice(workflow, found, expected, evidence, fetch, found)
+        retire = reconcile_formatting_notice if state.get('pin_review') else reconcile_publisher_directions
+        return retire(workflow, found, expected, evidence, fetch, found)
     if (issue['state'] != 'open' or issue.get('state_reason') is not None or state['status'] != 'owner_question'
             or state['attempts'] != MAX_RECHECKS or state['visits'] != MAX_RECHECKS
             or not check_history(state) or state.get('due') or state.get('retained_readback')
@@ -1010,6 +1015,189 @@ def reconcile_formatting_notice(workflow, original, expected, evidence, refresh,
                      google_primary=primary_report(original, [panel], [], 'complete', reasons),
                      evidence_retention=retention(original, reasons), reconciled_notice=expected)
     return close(workflow, issue['number'], updated, reconciliation=expected)
+
+
+def publisher_directions_history(original, cid):
+    """Verify the audit, two targeted checks and the first publisher question."""
+    from venue_inbox_maps import journal_question, unpack
+
+    issue, state, comments, row, location, entry = original
+    venue = state['venue']
+    _, _, anchored, body_evidence = case_identity(issue, comments)
+    _, _, trailer = unpack(issue)
+    if (not re.search(rf'^<!-- bass-maps-audit-browser:{UUID} release:{HEX} -->$', trailer, re.M)
+            or MARKER.findall(issue['body']) != [(venue, 'named-listing')]
+            or len(anchored) != 1 or anchored != body_evidence):
+        return False
+    anchor, first, second, third, journal, reserve, accepted = sorted(comments, key=comment_order)
+    _, _, fingerprint = next(iter(anchored))
+    evidence_tag = f'<!-- bass-maps-audit-evidence:v1:{venue}:named-listing:{fingerprint} -->'
+    record = f'<!-- bass-maps-audit-record:v1:{issue["id"]}:{venue}:named-listing -->'
+    presentation = PRESENTATION.findall(trailer)
+    if presentation and (len(presentation) != 1 or presentation[0][1] != 'review'):
+        return False
+    presentation_tag = f'\n<!-- bass-maps-audit-presentation:v2:{presentation[0][0]}:review -->' if presentation else ''
+    if anchor['body'] != f'Audit evidence recorded for this case.\n\n{evidence_tag}{presentation_tag}\n\n{record}':
+        return False
+
+    states = journal_states(issue, comments, venue)
+    _, basis, _, postcodes = field_decisions([venue, state['binding'], None, 0, []], row, location, entry)
+    if ([item['status'] for item in states] != ['scheduled', 'scheduled', 'publisher_review', 'owner_question']
+            or any(JOURNAL.search(item['body']) for item in (anchor, reserve, accepted))
+            or any(journal_states(issue, [first, second, third, journal][:index], venue) != states[:index]
+                   for index in range(1, 5))
+            or [(item['attempts'], item['visits']) for item in states] != [(0, 0), (1, 1), (2, 2), (2, 2)]
+            or any(item.get('question') or item.get('google_primary') or item.get('google_material_hold') for item in states[:-1])
+            or any(item['binding'] != state['binding'] or item['basis'] != basis or item['postcodes'] != postcodes
+                   or item['generation'] != states[0]['generation'] or item['generations'] != [item['generation']]
+                   or item['material'] or any(item.get(key) for key in (
+                       'pin_review', 'investigation', 'last_owner_disposition', 'evidence_failure', 'evidence_retention',
+                       'google_revalidation', 'google_reassessment', 'exact_visitor', 'reopen', 'approval_basis',
+                       'readback_failure', 'retained_readback', 'directions_policy_readback', 'direct_decision',
+                       'direct_directions', 'maps_ai_result', 'reconciled_notice', 'reconciled_field')) for item in states)
+            or postcodes['references'] or states[0].get('result') or states[0].get('event')
+            or states[2]['due'] or state['due']):
+        return False
+    saved_point = {axis: location[axis] for axis in ('lat', 'lng')}
+    for previous, checked in zip(states, states[1:3]):
+        request = request_for(previous)
+        result = checked.get('result') or {}
+        check = dict(issue=issue['number'], issue_id=issue['id'], token=checked.get('event'),
+                     due=request['due'], observed=result.get('at'), results=result.get('observations'))
+        if (set(result) != {'at', 'observations'} or not valid_recheck(check) or check['token'] != request['token']
+                or parse_utc(check['observed']) < parse_utc(check['due']) or not actual_check(result)
+                or check_history(checked) != [*check_history(previous), result]
+                or any(category not in ('ambiguous', 'identity_and_pin_consistent')
+                       or (url.startswith('https://') and feature(url) != cid)
+                       or ((point := named_marker(url)) and point != saved_point)
+                       for category, url in check['results'])):
+            return False
+    previous = states[2]
+    question = state['question']
+    delivery = digest([digest([issue['id'], 'postal_directions']), 0])
+    reserved_body = (f'One owner question email reserved.\n\n'
+                     f'<!-- bass-owner-decision:v1:reserved:{delivery} -->')
+    accepted_body = (f'Owner question delivery accepted.\n\n'
+                     f'<!-- bass-owner-decision:v1:mail:{delivery}:accepted -->')
+    return (state['event'] == previous['event'] and state['result'] == previous['result']
+            and check_history(state) == check_history(previous)
+            and state['fields'] == dict(previous['fields'], maps_name='primary_agrees',
+                                       postal_directions='checked_directions_change')
+            and previous['fields']['maps_link'] in ('check_saved_link', 'candidate_matches_saved_cid')
+            and previous['fields']['maps_point'] in ('approved_saved_point', 'check_marker', 'awaiting_exact_marker_comparison')
+            and not any(value.startswith('checked_') for value in previous['fields'].values())
+            and question_current(original, question) and journal_question(issue, comments, states, venue, question) == journal
+            and reserve['body'] == reserved_body and accepted['body'] == accepted_body
+            and all(not RECEIPT.search(item['body']) and '<!-- bass-maps-ai:' not in item['body']
+                    for item in (anchor, first, second, third, journal))
+            and all(not (EVIDENCE.search(item['body']) or RECORD.search(item['body']))
+                    for item in (first, second, third, journal)))
+
+
+def reconcile_publisher_directions(workflow, original, expected, evidence, refresh, snapshot, completion=None):
+    from bass_pin_review import duplicate_leads, open_duplicate_case
+
+    issue, state, comments, row, location, entry = original
+    hold = 'reconciliation-held'
+    if (not state or len(comments) != 7 or issue.get('locked') is not False
+            or issue.get('comments') != len(snapshot[2]) or (issue['state'] == 'open' and issue.get('state_reason') is not None)
+            or not all(owner_pin.exact_bot(workflow, issue, item) for item in snapshot[2])):
+        return hold
+    venue = state['venue']
+    cid = accepted_cid(location)
+    directions = location.get('directions_address') or {}
+    report = state.get('google_primary') or {}
+    panels = report.get('panels', [])
+    question = state.get('question') or {}
+    current = published_details(row, location)
+    registered = entry.get('google_listing') or {}
+    place_id = current['place_id'] or registered.get('place_id')
+    if (not cid or location.get('precision') != 'venue' or not point_valid(location)
+            or directions.get('postcode') != row['postcode'] or not directions.get('street')
+            or directions.get('policy_verified') or directions.get('owner_reviewed')
+            or [item for item in workflow.bundle['rows'] if item['venue_id'] == venue] != [row]
+            or state.get('google_material_hold') is not True or len(panels) != 1 or report['problems'] != []
+            or report['outcome'] != 'owner_question' or report['current'] != current
+            or report['reasons'] != ['The checked panel has a materially different postcode or street for visitor directions.']
+            or question.get('field') != 'postal_directions' or question.get('maps_ai')
+            or question.get('street') != directions['street'] or question.get('current_cid') != cid
+            or state['binding'] != signatures(row, location)['binding_signature']):
+        return hold
+    recorded, = panels
+    if (not split_pin_identity(row, location, entry, recorded) or recorded['marker'] != current['marker']
+            or (registered.get('maps_url') and registered['maps_url'] != current['link'])
+            or (registered.get('place_id') and registered['place_id'] != place_id)
+            or (place_id and recorded['place_id'] != place_id)
+            or not re.match(r'^\d', recorded.get('street') or '')
+            or not repeated_postcode_agrees(row, directions['street'], recorded)):
+        return hold
+    old = NamedPlace(cid, recorded['name'], recorded['address'], place_id=recorded['place_id'], **recorded['marker'])
+    try:
+        proposal = dict(action='maps-directions', street=recorded['street'], postcode=recorded['postcode'],
+                        cid=cid, named_place=digest(visitor_approval(old, allow_country_suffix=True)))
+        if (recorded != panel_details(old, allow_country_suffix=True) or question['proposal'] != proposal
+                or not publisher_directions_history(original, cid)):
+            return hold
+    except (MapsHold, ValueError):
+        return hold
+
+    reasons = ['The earlier question compared a shortened street field with the same numbered premises. '
+               'The fresh named Maps panel and rendered visitor link agree with the saved directions and point. '
+               'The question is retired and no owner reply is needed.']
+    fields = dict(state['fields'], postal_directions='primary_agrees', maps_link='exact_visitor_readback')
+    if fields['maps_point'] not in SETTLED:
+        fields['maps_point'] = 'primary_agrees'
+    changes = dict(status='complete', question=None, google_material_hold=False, fields=fields,
+                   evidence_retention=retention(original, reasons), reconciled_notice=expected)
+    if completion:
+        completed = snapshot[1]
+        final_report = completed.get('google_primary') or {}
+        completed_panels = final_report.get('panels', [])
+        if (completed != dict(state, **changes, google_primary=final_report, revision=state['revision'] + 1)
+                or len(completed_panels) != 1 or final_report.get('outcome') != 'complete'
+                or final_report.get('problems') != [] or final_report.get('reasons') != reasons
+                or final_report.get('current') != current
+                or dict(completed_panels[0], address=completed_panels[0]['address'].removesuffix(', United Kingdom'))
+                != dict(recorded, address=recorded['address'].removesuffix(', United Kingdom'))):
+            return hold
+        if issue['state'] == 'closed':
+            return 'already-reconciled' if issue.get('state_reason') == 'completed' and bot(issue.get('closed_by')) else hold
+
+    checked_directions = dict(location, directions_address=dict(directions, street=recorded['street']))
+    if secondary_disagreements(row, checked_directions, entry) or open_duplicate_case(workflow.api, venue):
+        return hold
+    if workflow.api.head() != workflow.head:
+        return 'superseded'
+    if not workflow.public():
+        return 'awaiting-readback'
+    try:
+        place, panel = checked_panel(evidence if evidence is not None else Evidence(), row, location, entry,
+                                     workflow.registry, cid, full=True, allow_country_suffix=True)
+    except (EvidenceHold, MapsHold) as error:
+        return ('formatting-panel-unverified' if evidence_problem(cid, error)['kind'] == 'ambiguous'
+                else 'formatting-evidence-unavailable')
+    if (dict(panel, address=panel['address'].removesuffix(', United Kingdom')) !=
+            dict(recorded, address=recorded['address'].removesuffix(', United Kingdom'))
+            or not repeated_postcode_agrees(row, directions['street'], panel)
+            or any(venue in pair for pair in duplicate_leads(workflow.bundle, workflow.registry, {venue: {'panel': panel}}))):
+        return 'formatting-panel-changed'
+    try:
+        workflow.visitor(row, location, visitor_approval(place, allow_country_suffix=True), LIVE_URL + '/',
+                         ordinary_directions=True)
+    except MapsHold:
+        return 'formatting-visitor-readback-held'
+    if open_duplicate_case(workflow.api, venue) or refresh() != snapshot or workflow.api.head() != workflow.head:
+        return 'superseded'
+    if not completion:
+        completed = update(workflow, original, **changes, google_primary=primary_report(original, [panel], [], 'complete', reasons))
+    result = close(workflow, issue['number'], completed, reconciliation=expected)
+    if result == 'closed':
+        exact = refresh()
+        if (not exact or exact[0].get('state') != 'closed' or exact[0].get('state_reason') != 'completed'
+                or not bot(exact[0].get('closed_by')) or exact[1] != completed
+                or not same_reconciliation_snapshot(exact, expected)):
+            raise RuntimeError('Publisher directions closure readback did not match')
+    return result
 
 
 def relies_on_postal_proposal(body, question, location, scope):

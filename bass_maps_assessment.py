@@ -164,18 +164,20 @@ def published_postcode(row, location):
     return (location.get('directions_address') or {}).get('postcode') or row['postcode']
 
 
-def street_with_known_locality(value, localities):
+def premises_prefix(value, localities):
     if parts := street_parts(value):
-        return parts
-    street, comma, tail = value.partition(',')
-    if comma:
-        if ',' not in tail and street_text(tail) in localities:
-            return street_parts(street)
-        return None
+        return parts, ()
+    street, *tail = value.split(',')
+    if tail:
+        names = tuple(street_text(part) for part in tail)
+        if (all(locality_name(name) and name.split()[0] not in DIRECTIONS for name in names)
+                and (parts := street_parts(street.strip()))):
+            return parts, names
+        return None, ()
     for town in localities:
         if parts := street_parts(street_line(value, town)):
-            return parts
-    return None
+            return parts, (town,)
+    return None, ()
 
 
 def different_directions(row, location, panel):
@@ -185,38 +187,43 @@ def different_directions(row, location, panel):
         return True
     if not current:
         return False
-    embedded = list(FULL_POSTCODE.finditer(current))
+    embedded = FULL_POSTCODE.findall(current)
     if not embedded:
         return bool(panel['street'] and not same_street(current, panel['street'], locality=row.get('place_name', '')))
-    if any(postcode(code[0]) != effective for code in embedded):
-        return True
     if not panel['street']:
-        return False
+        codes = embedded + FULL_POSTCODE.findall(panel.get('address') or '')
+        return any(postcode(code) != effective for code in codes)
     return not repeated_postcode_agrees(row, current, panel)
 
 
 def repeated_postcode_agrees(row, current, panel):
-    embedded = list(FULL_POSTCODE.finditer(current))
-    if len(embedded) != 1:
+    full_code = panel.get('postcode') or ''
+    address = panel.get('address') or ''
+    embedded, observed = (list(FULL_POSTCODE.finditer(value)) for value in (current, address))
+    if not FULL_POSTCODE.fullmatch(full_code) or len(embedded) != 1 or len(observed) != 1:
         return False
-    code = embedded[0]
-    effective = postcode(panel['postcode'])
-    if postcode(code[0]) != effective or current[code.end():].strip():
+    code, panel_code = embedded[0], observed[0]
+    if (postcode(code[0]) != postcode(full_code) or postcode(panel_code[0]) != postcode(full_code)
+            or current[code.end():].strip() or address[panel_code.end():].strip() not in ('', ', United Kingdom')):
         return False
-    # An address stored in the street field may repeat the published postcode.
-    # Compare both street segments before their postcodes. The parsed panel
-    # street alone cannot rule out a separate unit, direction or locality.
-    prefix = current[:code.start()].strip().removesuffix(',').rstrip()
-    checked = street_parts(panel['street'])
-    address = panel.get('address', '')
-    observed = FULL_POSTCODE.search(address)
-    if checked is None or not observed or postcode(observed[0]) != effective:
+    checked = street_parts(panel.get('street') or '')
+    if not checked:
         return False
     towns = {street_text(part) for part in row.get('place_name', '').split(':')}
     towns = sorted((town for town in towns if locality_name(town) and town.split()[0] not in DIRECTIONS),
                    key=lambda town: (-len(town), town))
-    panel_prefix = address[:observed.start()].strip().removesuffix(',').rstrip()
-    return street_with_known_locality(prefix, towns) == checked == street_with_known_locality(panel_prefix, towns)
+    saved_street, saved_towns = premises_prefix(current[:code.start()].rstrip(' ,'), towns)
+    panel_street, panel_towns = premises_prefix(address[:panel_code.start()].rstrip(' ,'), towns)
+    if saved_street != checked or panel_street != checked:
+        return False
+    if saved_towns and panel_towns and saved_towns != panel_towns:
+        return False
+    locality = saved_towns or panel_towns
+    if not locality or (len(locality) == 1 and locality[0] in towns):
+        return True
+    # A locality outside the directory wording needs corroboration on both
+    # sides and a matching numbered premises.
+    return bool(checked[0] and saved_towns and saved_towns == panel_towns)
 
 
 def published_details(row, location):

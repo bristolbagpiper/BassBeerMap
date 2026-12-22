@@ -339,11 +339,13 @@ def _non_business(rendered, route, locality):
             pin_locality = street_text(first)
             locality_key = words(first)
             same_feature = street == street_parts(first) if street else words(title) == locality_key
-            # Some street features render only the route's town after the pin icon.
-            locality_only = (street and not rest and ',' not in route_locality and locality_name(pin_locality)
-                             and pin_locality == street_text(route_locality) and locality_key in locality
+            # Compare the town alone when both renderings carry the same country suffix.
+            route_town, *route_suffix = [part.strip() for part in route_locality.split(',')]
+            matching_suffix = rest == route_suffix and rest in ([], ['UK'], ['United Kingdom'])
+            locality_only = (street and matching_suffix and locality_name(pin_locality)
+                             and pin_locality == street_text(route_town) and locality_key in locality
                              and len(pin_locality.split()) == len(locality_key.split()))
-            if not (same_feature or locality_only) or not all(locality_name(street_text(part)) for part in rest):
+            if not (locality_only or (same_feature and all(locality_name(street_text(part)) for part in rest))):
                 return None
         reason, kind = NON_BUSINESS, 'unknown'
     else:

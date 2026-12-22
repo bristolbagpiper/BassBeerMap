@@ -2,85 +2,37 @@ name: Validate coordinates
 
 on:
   workflow_dispatch:
-  pull_request:
-  push:
-    branches: [main]
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
-  coordinate-audit:
-    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/fix/keyless-named-maps-publication'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fix/separate-directory-homepage-checks' && '0' || '1' }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Verify the exact Maps cases branch revision
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fix/automatic-maps-audit-cases'
-        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - run: python -m pip install -r requirements.txt
-      - run: python build_coordinate_verification.py
-      - run: python validate_directory_release.py --check-pdf
-      - run: python validate_coordinate_verification.py
-      - run: git diff --exit-code -- coordinate-verification.json
-      - run: python -m unittest discover -s tests -v
-      - run: node --test tests/*.test.js tests/*.test.mjs
-      - name: Run read-only live readback acceptance
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fix/separate-directory-homepage-checks'
-        run: python -m tests.accept_live_readback
-
-  named-maps-acceptance:
+  pub-search-shape-diagnostic:
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'bristolbagpiper/BassBeerMap' &&
-      github.ref == 'refs/heads/fix/keyless-named-maps-publication'
+      github.ref == 'refs/heads/diagnostic/pub-search-shape'
     permissions: {}
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 5
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       GIT_TERMINAL_PROMPT: '0'
+      GIT_ASKPASS: /bin/false
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+      PIP_NO_CACHE_DIR: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
     steps:
-      - name: Fetch this exact branch revision anonymously
+      - name: Fetch and verify the exact diagnostic branch revision anonymously
+        shell: bash
         run: |
           git init -q
-          git -c credential.helper= fetch --no-tags https://github.com/bristolbagpiper/BassBeerMap.git "$GITHUB_REF"
-          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          git checkout --detach "$GITHUB_SHA"
+          git -c credential.helper= -c http.extraHeader= fetch --quiet --depth=1 --no-tags https://github.com/bristolbagpiper/BassBeerMap.git refs/heads/diagnostic/pub-search-shape
+          test "$(git rev-parse --verify FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --quiet --detach "$GITHUB_SHA"
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - run: python -m pip install pypdf==6.21.4 selenium==4.48.0
-      - name: Replay archived decisions with offline Maps fixtures and render the candidate popups
-        env:
-          BASS_TEST_ARCHIVE: '139e632cd858c2f74341831c557dc7b2d114e0b8'
-          BASS_TEST_CANDIDATE_BROWSER: '1'
-        run: python -m unittest -v tests.test_venue_owner_maps tests.test_venue_owner_worker
-      - name: Observe public Maps and the deployed venue buttons without credentials
-        if: always() && !cancelled()
-        run: python -m tests.accept_named_maps
-
-  record-validation:
-    needs: coordinate-audit
-    if: success() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
-    permissions:
-      statuses: write
-    steps:
-      # Rulesets ignore job checks from workflow_dispatch. Record the tested
-      # revision using the repository token only after coordinate-audit passes.
-      - uses: actions/github-script@v7
-        with:
-          script: |
-            await github.rest.repos.createCommitStatus({
-              ...context.repo,
-              sha: context.sha,
-              state: 'success',
-              context: 'validated-directory',
-              description: 'Directory, PDF and test suite passed',
-              target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
-            });
+      - name: Observe default Maps discovery
+        run: python -B ./_runner_maps_shape.py

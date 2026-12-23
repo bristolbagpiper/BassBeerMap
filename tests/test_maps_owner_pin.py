@@ -23,7 +23,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 import bass_maps_owner as owner
 from bass_maps_assessment import panel_details
 from bass_maps_followthrough import initial_state, journal_comment, read_journal
-from bass_maps_interpretation import audit, capture, consume, jobs, named_thread, pending
+from bass_maps_interpretation import audit, capture, consume, evidence, jobs, named_thread, pending
 from bass_maps_owner_pin import comment_proof, coordinates, exact_bot, original_reply, public_receipt, published_text
 from bass_pin_review import DIRECTORY_ADDRESS_HOLD, PinCases, compare, proposal_for
 from convert_pdf_to_csv import parse_pdf_rows
@@ -33,7 +33,8 @@ from google_listings import targets
 from ingest_directory import stage_import
 from request_pages_release import ASSET_PATHS
 from tests.rehearse_direct_owner import ReplyApi, forbidden
-from tests.rehearse_maps_inventory import ROOT, load_fixture
+from tests.rehearse_maps_inventory import ROOT, load_fixture, public_snapshot
+from tests import test_direct_owner as direct_fixture
 from tests.test_bass_maps_panel import BrowserFixture, panel
 from tests.test_direct_owner import ISSUE, comment_with, issue_with
 from venue_inbox_maps import original_issue, present
@@ -41,7 +42,7 @@ from venue_owner_candidate import EXTRAS, RELEASE_FILES
 from venue_owner_evidence import Evidence
 from venue_owner_intent import OWNER_ID, RECEIPT, REPOSITORY, body_hash, bot, digest, latest_owner, receipt_key, receipts
 from venue_owner_maps import MapsHold, NamedPlace, verify_pin_only
-from venue_owner_workflow import Workflow, main as intake_main, recheck_owner_candidate, replay_maps
+from venue_owner_workflow import Workflow, main as intake_main, recheck_owner_candidate, replay_maps, workflow_at
 
 
 HEAD, OLD, CANDIDATE = '1' * 40, '2' * 40, '3' * 40
@@ -730,6 +731,190 @@ class OwnerPinTests(unittest.TestCase):
                     path.write_bytes(self.assets[path.name])
 
 
+class ReviewedPinRetentionTests(unittest.TestCase):
+    def seed(self, text='approve', *, queue=True, ordinary=False, remaining=False, change_question=None):
+        fixture = direct_fixture.DirectOwnerTests()
+        fixture.setUp()
+        code = fixture.row['postcode']
+        place = replace(PLACE, title=fixture.row['pub_name'], lat=51.5002, lng=-0.1,
+                        address=f'{STREET}, {fixture.row["place_name"]} {code}')
+        building_url = 'https://www.google.com/maps?q=51.5,-0.1'
+        point = {axis: fixture.location[axis] for axis in ('lat', 'lng')}
+        key = venue_key(fixture.row)
+        fixture.entry.update(current_key=key, verified_pin=dict(
+            point, premises_review=dict(venue_key=key, point=point, precision='building', building_url=building_url),
+            evidence=[dict(source='reviewed-premises-location', url=building_url, reference_coordinate=point)]))
+        fixture.location.update(premises_precision='building', google_listing={'maps_url': place.link},
+                                directions_address={'street': STREET, 'postcode': code})
+        fixture.binding = owner.signatures(fixture.row, fixture.location)['binding_signature']
+        fixture.case[1] = fixture.binding
+        fixture.boot()
+        work, api = fixture.workflow, fixture.api
+        work.head = api.commit = OLD
+        work.public = Mock(return_value=True)
+        found = owner.context(work, ISSUE)
+        panel = panel_details(place)
+        question = owner.make_question(found, 'maps_point', observation=dict(panel=panel, at=STAMP),
+                                       reviewed_pin=None if ordinary else fixture.entry['verified_pin']['premises_review'])
+        if change_question:
+            change_question(question)
+        fields = dict(found[1]['fields'], maps_point='checked_marker_disagreement', maps_name='primary_agrees',
+                      maps_link='primary_agrees', postal_directions='check_directions' if remaining else 'primary_agrees')
+        owner.update(work, found, status='owner_question', question=question, fields=fields,
+                     google_material_hold=True, google_primary=owner.primary_report(
+                         found, [panel], [], 'owner_question', ['Fictional marker comparison.']))
+        reply_event = event(work, text)
+        if queue:
+            found = owner.context(work, ISSUE)
+            self.assertEqual(capture(work, named_thread(work, found, reply_event['comment'])), 'interpretation-pending')
+        api.mutations.clear()
+        return work, reply_event, fields
+
+    def advance(self, work):
+        historical = {'directory-release.json': deepcopy(work.bundle), 'venue-registry.json': deepcopy(work.registry)}
+        work.head = work.api.commit = HEAD
+        work.bundle['release_id'] = 'b' * 64
+        work.bundle['locations'][direct_fixture.SECOND]['lat'] = 51.4
+        ancestry = Mock(return_value=SimpleNamespace(returncode=0))
+        read = Mock(side_effect=lambda sha, path: json.dumps(historical[path]).encode() if sha == OLD else forbidden())
+        return historical, ancestry, read
+
+    def replay(self, work, incoming):
+        return replay_maps(work, ISSUE, incoming['comment']['id'], None, forbidden, DAY)
+
+    def test_real_issue_comment_route_and_repeat(self):
+        from tests.test_maps_interpretation import Channel
+
+        work, incoming, fields = self.seed(queue=False)
+        channel = Channel(work, work.api)
+        found = owner.context(work, ISSUE)
+        self.assertIsNone(owner.scoped_reply('approve', found[1]['question']))
+        self.assertEqual(owner.review(work, ISSUE, None, forbidden, DAY, scheduled=True), 'reply-scope-held')
+        self.assertEqual(owner.handle_reply(work, found, incoming['comment'], None, forbidden, DAY),
+                         'reviewed-pin-reply-held')
+        self.assertEqual(work.api.mutations, [])
+        before = deepcopy((work.bundle, work.registry))
+        self.assertEqual(channel.intake(incoming), 'closed')
+        assert_reviewed_retention(work, ISSUE, incoming['comment'], fields, before, 'closed')
+        writes = deepcopy(work.api.mutations)
+        self.assertEqual(channel.intake(incoming), 'already-recorded')
+        self.assertEqual(work.api.mutations, writes)
+
+    def test_scoped_replay_uses_original_release_and_drains_stale_collector(self):
+        from tests.test_maps_interpretation import Channel
+
+        work, incoming, fields = self.seed()
+        _, ancestry, read = self.advance(work)
+        reply = incoming['comment']
+        found = owner.context(work, ISSUE)
+        thread = named_thread(work, found, reply)
+        _, proof = pending(found[2], reply, thread.key)
+        self.assertNotEqual(evidence(work, thread, OLD), proof)
+        self.assertEqual(owner.authenticated_reply(work, found), reply)
+        self.assertEqual(owner.review(work, ISSUE, None, forbidden, DAY, scheduled=True), 'interpretation-held')
+        _, result, job = next(jobs(work, True))
+        self.assertEqual((result, job[0]['intent']), ('ready', {'action': 'maps-ai-hold', 'reason': 'stale'}))
+        before = deepcopy((work.bundle, work.registry))
+        with patch('bass_maps_interpretation.run', ancestry), patch('bass_maps_interpretation._git_bytes', read):
+            self.assertEqual(Channel(work, work.api).intake(incoming), 'reviewed-pin-reply-held')
+            self.assertEqual(work.api.mutations, [])
+            self.assertEqual(self.replay(work, incoming), 'closed')
+            assert_reviewed_retention(work, ISSUE, reply, fields, before, 'closed')
+            writes = deepcopy(work.api.mutations)
+            self.assertEqual(self.replay(work, incoming), 'ineligible-maps-reply')
+            self.assertEqual(consume(work, job[0], forbidden), 'interpretation-recorded')
+            self.assertTrue(all(item[2] is None for item in jobs(work, True)))
+            self.assertEqual(work.api.mutations, writes)
+        ancestry.assert_called_once_with(['git', 'merge-base', '--is-ancestor', OLD, HEAD], capture_output=True)
+        self.assertEqual(read.call_count, 2)
+
+    def test_other_unsettled_field_stays_open(self):
+        work, incoming, fields = self.seed(remaining=True)
+        before = deepcopy((work.bundle, work.registry))
+        self.assertEqual(self.replay(work, incoming), 'publisher_review')
+        assert_reviewed_retention(work, ISSUE, incoming['comment'], fields, before, 'publisher_review')
+        self.assertEqual(list(jobs(work, True)), [(ISSUE, 'interpretation-recorded', None)])
+        writes = deepcopy(work.api.mutations)
+        self.assertEqual(self.replay(work, incoming), 'ineligible-maps-reply')
+        self.assertEqual(work.api.mutations, writes)
+
+    def test_pending_and_current_checks_fail_closed(self):
+        guards = ('binding', 'ancestor', 'row', 'location', 'registry', 'edited-reply', 'edited-introduction',
+                  'edited-pending', 'duplicate-pending', 'new-owner', 'new-outcome', 'publication')
+        for guard in guards:
+            with self.subTest(guard=guard):
+                work, incoming, _ = self.seed()
+                historical, ancestry, read = self.advance(work)
+                venue = direct_fixture.VENUE
+                api, reply = work.api, incoming['comment']
+                comments = api.comments[ISSUE]
+                introduction = owner.question_introduction(comments, owner.context(work, ISSUE)[1]['question'])
+                if guard == 'binding':
+                    historical['directory-release.json']['release_id'] = 'c' * 64
+                if guard == 'ancestor':
+                    ancestry.return_value.returncode = 1
+                if guard == 'row':
+                    historical['directory-release.json']['rows'][0]['pub_name'] = 'Changed'
+                if guard == 'location':
+                    historical['directory-release.json']['locations'][venue]['lat'] -= 0.01
+                if guard == 'registry':
+                    historical['venue-registry.json']['venues'][venue]['extra'] = True
+                if guard.startswith('edited-'):
+                    api.edited.add({'edited-reply': reply, 'edited-introduction': introduction,
+                                    'edited-pending': comments[-1]}[guard]['id'])
+                if guard == 'duplicate-pending':
+                    api.request('POST', f'/{ISSUE}/comments', {'body': comments[-1]['body']})
+                if guard == 'new-owner':
+                    api.inject('Please wait')
+                if guard == 'new-outcome':
+                    found = owner.context(work, ISSUE)
+                    thread = named_thread(work, found, reply)
+                    _, proof = pending(found[2], reply, thread.key)
+                    api.request('POST', f'/{ISSUE}/comments', {'body': audit(thread, proof, 'stale', 'Fictional outcome.')})
+                if guard == 'publication':
+                    work.public.return_value = False
+                api.mutations.clear()
+                with patch('bass_maps_interpretation.run', ancestry), patch('bass_maps_interpretation._git_bytes', read):
+                    self.assertIn(self.replay(work, incoming), {'reviewed-pin-reply-held',
+                                                                'ineligible-maps-reply', 'awaiting-readback'})
+                self.assertEqual(api.mutations, [])
+
+    def test_ordinary_comparison_and_other_replies_keep_existing_routing(self):
+        from tests.test_maps_interpretation import Channel
+
+        for ordinary, text, expected in ((True, 'approve', 'interpretation-pending'),
+                                         (False, 'approve, but move the pin', 'interpretation-pending'),
+                                         (False, 'I do not approve', 'interpretation-pending'),
+                                         (False, 'request pin review', 'clarification-recorded')):
+            with self.subTest(ordinary=ordinary, text=text):
+                work, incoming, _ = self.seed(text, queue=False, ordinary=ordinary)
+                self.assertEqual(Channel(work, work.api).intake(incoming), expected)
+                self.assertIsNone(owner.context(work, ISSUE)[1].get('last_owner_disposition'))
+        work, incoming, _ = self.seed(queue=False, change_question=lambda question: question.update(
+            text=question['text'].replace('I recommend keeping', 'I recommend moving')))
+        self.assertEqual(Channel(work, work.api).intake(incoming), 'reviewed-pin-reply-held')
+        self.assertEqual(work.api.mutations, [])
+
+
+def assert_reviewed_retention(work, number, reply, fields, before, result):
+    api = work.api
+    issue, comments = api.issues[number], api.comments[number]
+    venue = owner.candidates(api, include_closed=True)[number]
+    state = read_journal(issue, comments, venue)
+    decision = state['last_owner_disposition']
+    retained = [item for item in comments if 'Before and after are identical.' in item['body']]
+    closed = result == 'closed'
+    assert state['fields'] == dict(fields, maps_point='owner_retained')
+    assert decision == dict(owner=receipt_key(issue, reply), field='maps_point', action='retained', url=reply['html_url'])
+    assert state['maps_ai_result']['intent'] == owner.REVIEWED_PIN_RETAIN
+    assert (work.bundle, work.registry) == before
+    assert len(retained) == 1 and reply['html_url'] in retained[0]['body']
+    assert [method for method, *_ in api.mutations] == (['POST', 'PATCH', 'POST'] if closed else ['POST'])
+    assert issue['state'] == ('closed' if closed else 'open')
+    if closed:
+        assert issue['state_reason'] == 'completed' and 'GitHub readback verified closure' in comments[-1]['body']
+
+
 def check_rehearsal(promotion, work, found, reply, panel, result, layouts):
     issue, _, _, row, location, entry = found
     number, venue = issue['number'], row['venue_id']
@@ -811,12 +996,55 @@ def saved_place(path):
     return place, saved
 
 
+def rehearse_reviewed_retention(args, issues, comments):
+    from tests.bass_acceptance import OfflineGuard
+
+    if Path.cwd() != ROOT or not args.head or not re.fullmatch(r'[a-f0-9]{40}', args.head):
+        raise ValueError('Run from the checkout root and supply its full current --head')
+    api = ReplyApi(issues, comments, args.issue)
+    api.edited.update(args.edited_comment)
+    guard = OfflineGuard(ROOT / '.reviewed-pin-rehearsal-no-writes')
+    guard.process = set()  # Git reads are permitted with remote transports disabled.
+    sys.addaudithook(guard)
+    try:
+        with patch.dict(os.environ, GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1',
+                        GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='', GIT_TERMINAL_PROMPT='0'):
+            api.commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+            shallow = subprocess.check_output(['git', 'rev-parse', '--is-shallow-repository'], text=True).strip()
+            if api.commit != args.head or shallow != 'false':
+                raise ValueError('Use a full clone checked out at the captured current head')
+            with patch('venue_owner_workflow.public_assets_match',
+                       side_effect=lambda assets: dict.fromkeys(assets, True)):
+                work = workflow_at(api, api.commit)
+                work.send = work.visitor = work.directions_visitor = forbidden
+                found = owner.context(work, args.issue)
+                reply = latest_owner(found[0], found[2]) if found else None
+                if not reply or reply['id'] != args.comment:
+                    raise ValueError('Supply an open case with the selected original owner reply')
+                disk = public_snapshot()
+                before = deepcopy((work.bundle, work.registry))
+                first = replay_maps(work, args.issue, args.comment, None, forbidden, DAY)
+                writes = deepcopy(api.mutations)
+                repeat = replay_maps(work, args.issue, args.comment, None, forbidden, DAY)
+                assert api.mutations == writes and public_snapshot() == disk and not guard.blocked
+                print(json.dumps(dict(result=first, repeat=repeat, in_memory_ticket_writes=len(writes),
+                                      public_verification='simulated', historical_git_reads='local')))
+                if first not in ('closed', 'publisher_review') or repeat not in ('already-recorded', 'ineligible-maps-reply'):
+                    return 1
+                assert_reviewed_retention(work, args.issue, reply, found[1]['fields'], before, first)
+                return 0
+    finally:
+        guard.active = False
+
+
 def rehearse(args):
     from tests.bass_acceptance import OfflineGuard
 
     issues, comments = load_fixture(args.issues, args.comments)
     if any(issue['comments'] != len(comments[str(issue['number'])]) for issue in issues):
         raise ValueError('Supply complete issue and comment captures')
+    if not args.panel:
+        return rehearse_reviewed_retention(args, issues, comments)
     api = ReplyApi(issues, comments, args.issue)
     api.clock = datetime.now(timezone.utc)
     api.edited.update(args.edited_comment)
@@ -891,7 +1119,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--issues', type=Path, required=True)
     parser.add_argument('--comments', type=Path, required=True)
-    parser.add_argument('--panel', type=Path, required=True)
+    parser.add_argument('--panel', type=Path, help='Supply only for the coordinate-change rehearsal')
     parser.add_argument('--fresh-panel', type=Path)
     parser.add_argument('--issue', type=int, required=True)
     parser.add_argument('--comment', type=int, required=True)

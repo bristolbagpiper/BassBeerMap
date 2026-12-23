@@ -36,6 +36,12 @@ MAX_CASES = 4
 ADDRESS = r"[\w ,.\x26’'\-]{5,260}"
 APPROVAL = re.compile(r'(?:yes[, ]+)?(?:i )?(?:approv(?:e|ed)(?: (?:it|this|the recommendation))?|'
                       r'agreed|yes(?:,? please)?|go ahead)', re.I)
+REVIEWED_PIN_RECOMMENDATION = (
+    'I recommend keeping the reviewed building pin. The Google marker alone does not establish a '
+    'better arrival point for visitors. Reply **keep existing** or **request pin review**. '
+    'A review request does not authorise moving the pin. You can add visitor evidence in a separate comment.')
+REVIEWED_PIN_APPROVAL = re.compile(r'approve[.!]?', re.I)
+REVIEWED_PIN_RETAIN = 'reviewed-pin-retention'
 KEEP_POSTCODE = r'(?:please )?keep (?:the )?(?:existing|current|published) (?:directions )?postcode'
 OMIT_NUMBER = re.compile(rf'{KEEP_POSTCODE}(?:[.,;]\s*|\s+and\s+|\n\s*)'
                          r'(?:please )?(?:omit|leave out) (?:the )?(?:(?:house|street) )?number[.!]?', re.I)
@@ -167,6 +173,11 @@ def authenticated_reply(workflow, found):
     reply = latest_owner(issue, comments)
     if not reply or (reply['created_at'], reply['id']) <= comment_order(introduction):
         return None
+    if reviewed_pin_approval(reply['body'], question):
+        # This admits the original pair for replay. Only the event handler may
+        # settle it, after independently proving any pending receipt.
+        return (question_current(found, question) and owner_pin.exact_bot(workflow, issue, introduction)
+                and named_original(workflow, found)) or False
     from bass_maps_interpretation import mentions, newer_interpretation
 
     if newer_interpretation(comments, introduction) and question['field'] not in mentions(reply['body']):
@@ -287,7 +298,18 @@ def keeps_postcode_without_number(body):
     return bool(OMIT_NUMBER.fullmatch(body.strip()))
 
 
+def reviewed_pin_approval(body, question):
+    proposal = question.get('proposal') or {}
+    return (REVIEWED_PIN_APPROVAL.fullmatch(body.strip()) and question.get('field') == 'maps_point'
+            and not question.get('maps_ai') and question.get('retain') == 'Keep the published pin'
+            and set(proposal) == {'action', 'review_only', 'evidence'}
+            and proposal['action'] == 'compare' and proposal['review_only'] is True
+            and question['text'].endswith('\n\n' + REVIEWED_PIN_RECOMMENDATION))
+
+
 def reply_scope(body, question, *, location=None):
+    if reviewed_pin_approval(body, question):
+        return {'action': REVIEWED_PIN_RETAIN, 'field': 'maps_point'}
     if question.get('maps_ai'):
         from bass_maps_interpretation import confirmation
 
@@ -466,9 +488,7 @@ def make_question(found, field, *, address=None, checked=None, point=None, pin_r
         text = f'{call} Reply **keep existing** or describe what needs correcting on this issue.'
         if reviewed_pin:
             proposal['review_only'] = True
-            text = ('I recommend keeping the reviewed building pin. The Google marker alone does not establish a '
-                    'better arrival point for visitors. Reply **keep existing** or **request pin review**. '
-                    'A review request does not authorise moving the pin. You can add visitor evidence in a separate comment.')
+            text = REVIEWED_PIN_RECOMMENDATION
         alternative = ''
     elif field == 'postal_directions':
         keep = 'Keep the published directions' if published else 'Leave the directions address blank'
@@ -1603,6 +1623,8 @@ def recover(workflow, number, *, today):
     key = receipt_key(issue, reply)
     staged = receipts(comments).get(('staged', key))
     question = state['question']
+    if question and reviewed_pin_approval(reply['body'], question):
+        return None
     if question and question.get('maps_ai'):
         from bass_maps_interpretation import proposal_current
 
@@ -1863,6 +1885,8 @@ def handle_reply(workflow, found, reply, evidence, publish, today, *, scheduled=
     number, question = issue['number'], state['question']
     key = receipt_key(issue, reply)
     proposal = question.get('proposal') or {}
+    if reviewed_pin_approval(reply['body'], question):
+        return 'reviewed-pin-reply-held'
     if not question_current(found, question):
         if not proposal.get('explicit_pin_cid'):
             update(workflow, found, status='publisher_review', question=None)
@@ -2016,6 +2040,8 @@ def scheduled_work(workflow, found, day, *, allow_mail, duplicates):
         if reply is False:
             return 'reply-authentication-held'
         if reply:
+            if reviewed_pin_approval(reply['body'], question):
+                return 'reply-scope-held'
             key = receipt_key(issue, reply)
             # An exact staged effect may require readback after its publication
             # changes the question binding. recover() verifies it on main.
@@ -2221,8 +2247,10 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
             return 'direct-reply-held'
         return (recover(workflow, number, today=today) if state.get('direct_directions') else None) or handle_direct(
             workflow, found, reply, scope, evidence, publish, today)
-    from bass_maps_interpretation import blocks, capture_named, confirm_retention, created
+    from bass_maps_interpretation import blocks, capture_named, confirm_retention, created, reviewed_pin_retention
 
+    if event and not scheduled and (result := reviewed_pin_retention(workflow, found, event)):
+        return result
     if event and (result := confirm_retention(workflow, found, event)):
         return result
     if event:

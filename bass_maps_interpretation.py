@@ -2,15 +2,17 @@
 
 from dataclasses import dataclass
 import re
+from subprocess import run
 
 import bass_maps_owner as owner
 from bass_maps_case_evidence import literal
 from bass_maps_case_intake import EVIDENCE, RECORD, issue_comment, issue_number
 from bass_maps_direct import FIELD_NAMES, identity_check_pending, intent as direct_intent, listing_snapshot, remaining
-from bass_maps_owner_pin import approval_for as owner_pin_approval, disposed as owner_pin_disposed
+from bass_maps_owner_pin import approval_for as owner_pin_approval, disposed as owner_pin_disposed, exact_bot
 from hermes_owner_interpreter import MAPS_FIELDS, MAPS_VERSION, MODEL, maps_prompt
+from request_pages_release import PagesReleaseError, _git_bytes
 from venue_owner_intent import (OWNER_ID, POSTCODE, body_hash, bot, digest, google_cid, latest_owner, postcode,
-                               receipt_key, receipts, words)
+                               load_strict, receipt_key, receipts, words)
 from venue_review_cases import owner_user
 
 
@@ -134,8 +136,12 @@ def pair_thread(workflow, found):
 
 
 def evidence(workflow, thread, head):
+    return release_evidence(thread, head, workflow.bundle['release_id'])
+
+
+def release_evidence(thread, head, release_id):
     issue, reply = thread.issue, thread.reply
-    return digest([MAPS_VERSION, MODEL, head, workflow.bundle['release_id'], issue['id'], issue['number'],
+    return digest([MAPS_VERSION, MODEL, head, release_id, issue['id'], issue['number'],
                    issue_evidence(issue), reply['id'], reply['node_id'], reply['user']['id'],
                    reply['html_url'], reply['created_at'], body_hash(reply['body']), thread.binding])
 
@@ -203,13 +209,17 @@ def post(workflow, issue, body):
         raise RuntimeError('Maps interpretation readback did not match')
 
 
-def created(workflow, event, issue, reply):
-    return (event.get('action') == 'created' and not event['issue'].get('pull_request')
+def original_event(event, issue, reply):
+    return (not event['issue'].get('pull_request')
             and event['issue'].get('state') == 'open' and issue_evidence(event['issue']) == issue_evidence(issue)
-            and owner_user(event.get('sender') or {}, workflow.api.owner, OWNER_ID)
             and type(reply['user']['id']) is int and 0 < reply['id'] < 2**53
             and 'performed_via_github_app' in reply and reply['performed_via_github_app'] is None
             and event['comment'].get('html_url') == reply['html_url'] and owner.same_event(event, issue, reply))
+
+
+def created(workflow, event, issue, reply):
+    return (event.get('action') == 'created' and owner_user(event.get('sender') or {}, workflow.api.owner, OWNER_ID)
+            and original_event(event, issue, reply))
 
 
 def capture(workflow, thread):
@@ -542,6 +552,93 @@ def confirm_pair_offer(workflow, found, event):
     return match[0] if match else None
 
 
+def reviewed_pin_release(workflow, thread, head, binding):
+    """Prove the old receipt using only the unchanged venue inputs and committed release data."""
+    if (not re.fullmatch(r'[a-f0-9]{40}', head)
+            or run(['git', 'merge-base', '--is-ancestor', head, workflow.head], capture_output=True).returncode):
+        return False
+    try:
+        bundle = load_strict(_git_bytes(head, 'directory-release.json'))
+        registry = load_strict(_git_bytes(head, 'venue-registry.json'))
+    except PagesReleaseError:
+        return False
+    _, _, _, row, location, entry = thread.named
+    venue = row['venue_id']
+    return (re.fullmatch(owner.HEX, bundle['release_id'])
+            and [item for item in bundle['rows'] if item['venue_id'] == venue] == [row]
+            and bundle['locations'].get(venue) == location and registry['venues'].get(venue) == entry
+            and release_evidence(thread, head, bundle['release_id']) == binding)
+
+
+def reviewed_pin_retention(workflow, found, event):
+    # A plain assent gets its meaning from this one rendered recommendation.
+    body = event['comment']['body']
+    if not owner.REVIEWED_PIN_APPROVAL.fullmatch(body.strip()):
+        return None
+    issue, state, comments, row, _, _ = found
+    recorded = state.get('maps_ai_result') or {}
+    question = state.get('question') or {}
+    proposal = question.get('proposal') or {}
+    already_retained = (recorded.get('intent') == owner.REVIEWED_PIN_RETAIN
+                        and recorded.get('owner') == receipt_key(issue, event['comment']))
+    if not already_retained and not (question.get('field') == 'maps_point'
+                                     and proposal.get('action') == 'compare' and proposal.get('review_only')):
+        return None
+    held = 'reviewed-pin-reply-held'
+    # The protected one-pair replay supplies exact GitHub records without a
+    # webhook action or sender. It can prove an ancestor receipt; a webhook cannot.
+    replay = set(event) == {'issue', 'comment'}
+    reply = owner.named_original(workflow, found, event=event, captured=already_retained)
+    if not reply or not (original_event(event, issue, reply) if replay else created(workflow, event, issue, reply)):
+        return held
+    if already_retained:
+        if not applied_receipt_current(workflow, found):
+            return held
+        return owner.close(workflow, issue['number'], state) if state['status'] == 'complete' else 'already-recorded'
+    if (state['status'] != 'owner_question' or state['fields']['maps_point'] not in
+            {'check_marker_disagreement', 'checked_marker_disagreement'}
+            or not owner.reviewed_pin_approval(body, question)
+            or not owner.question_current(found, question)
+            or any(state.get(key) for key in ('direct_directions', 'readback_failure', 'retained_readback',
+                                             'approval_basis', 'google_revalidation', 'evidence_failure'))
+            or ('staged', receipt_key(issue, reply)) in receipts(comments)):
+        return held
+    introduction = owner.question_introduction(comments, question)
+    if (not introduction or owner.comment_order(introduction) >= owner.comment_order(reply)
+            or not exact_bot(workflow, issue, introduction)):
+        return held
+    from bass_pin_review import open_duplicate_case
+
+    if open_duplicate_case(workflow.api, row['venue_id']):
+        return held
+    thread = named_thread(workflow, found, reply)
+    after = [item for item in comments if owner.comment_order(item) > owner.comment_order(reply)]
+    interpretations = [item for item in comments if owner.comment_order(item) > owner.comment_order(introduction)
+                       and '<!-- bass-maps-ai:' in item['body']]
+    if interpretations != after or len(after) > 1:
+        return held
+    binding = evidence(workflow, thread, workflow.head)
+    if after:
+        try:
+            if not exact_bot(workflow, issue, after[0]):
+                return held
+            queued = pending(comments, reply, thread.key)
+            if not queued or outcome(thread, queued[1], api=workflow.api):
+                return held
+            head, proof = queued
+            if not (head == workflow.head and proof == binding
+                    or replay and head != workflow.head and reviewed_pin_release(workflow, thread, head, proof)):
+                return held
+            binding = proof
+        except (KeyError, TypeError, ValueError):
+            return held
+    if not workflow.public(refresh=True):
+        return 'awaiting-readback'
+    if owner.context(workflow, issue['number']) != found or not owner.verified_original(workflow, issue, reply):
+        return 'superseded'
+    return retain(workflow, thread, binding, 'maps_point', owner.REVIEWED_PIN_RETAIN)
+
+
 def retain(workflow, thread, binding, field, action, *, source=None):
     issue, state, _, row, location, _ = thread.named
     selected = MAPS_FIELDS if field == 'all' else (field,)
@@ -551,6 +648,9 @@ def retain(workflow, thread, binding, field, action, *, source=None):
     if identity_check and 'maps_name' not in outstanding:
         outstanding.append('maps_name')
     material_hold = field != 'all' and bool(state.get('google_material_hold')) and not thread.facts['conflicts']
+    if action == owner.REVIEWED_PIN_RETAIN:
+        outstanding = [item for item, status in fields.items()
+                       if item in outstanding or status not in owner.SETTLED]
     question = state.get('question')
     if question and question['field'] not in outstanding:
         question = None
@@ -565,6 +665,8 @@ def retain(workflow, thread, binding, field, action, *, source=None):
     if identity_check:
         closing += ' A technical failure left the separate Maps business identity check incomplete.'
     origin = f' The interpretation came from [this reply]({source["html_url"]}).' if source else ''
+    if action == owner.REVIEWED_PIN_RETAIN:
+        origin = ' The owner approved the recommendation to keep the reviewed building pin.'
     remaining_fields = 'field still to be established' if material_hold else unresolved(outstanding)
     audit_text = audit(thread, binding, 'retained',
                        f'{verb} {checks(thread, selected)}. Before and after are identical. '

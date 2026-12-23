@@ -46,6 +46,7 @@ class DecisionFirst(unittest.TestCase):
         self.sent = []
         self.work = workflow(self.api, dict(release_id='fixture', rows=[ROW], locations={VENUE: LOCATION}, trading_notices={}),
                              {'venues': {VENUE: {'listing': ROW}}}, self.sent)
+        self.work.public = Mock(return_value=True)
         evidence_marker = f'<!-- bass-maps-audit-evidence:v1:{VENUE}:named-listing:{"b"*64} -->'
         self.api.issues[NUMBER]['body'] = f'{evidence_marker}\n{issue["body"]}'
         self.api.add_comment(NUMBER, f'{evidence_marker}\n'
@@ -241,7 +242,7 @@ class DecisionFirst(unittest.TestCase):
         self.assertEqual(cases.named(VENUE, result, False), (NUMBER, 'would-record-investigation'))
 
     def test_non_commands_use_normal_interpretation_without_recording_a_pin_review_request(self):
-        for text in ('do not move the pin', 'approve', 'Please move the marker to the Google point.',
+        for text in ('do not move the pin', 'Please move the marker to the Google point.',
                      'Review the pin if the entrance changes',
                      'Request pin review\nAlso fix the postcode.'):
             with self.subTest(text=text):

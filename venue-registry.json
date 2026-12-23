@@ -1510,7 +1510,7 @@
             "status": "resolved"
           }
         ],
-        "last_checked": "2026-11-26",
+        "last_checked": "2026-12-23",
         "manual_action_required": false,
         "next_action": "No pin check requested",
         "place_name": "Fazeley",
@@ -1524,10 +1524,6 @@
           "camra": {
             "status": "confirmed",
             "url": "https://camra.org.uk/pubs/131620"
-          },
-          "fsa_independent": {
-            "status": "coordinate_disagreement",
-            "url": "https://ratings.food.gov.uk/business/1728682"
           }
         },
         "source_error": null,
@@ -42186,6 +42182,151 @@
         "postcode": "B78 3RF",
         "pub_name": "Plough and Harrow"
       },
+      "maps_point_approvals": [
+        {
+          "checked_at": "2026-12-23",
+          "comment_id": 7993238357,
+          "google_address": "40 Atherstone St, Fazeley, Tamworth B78 3RF, United Kingdom",
+          "google_link": {
+            "maps_url": "https://www.google.com/maps?cid=5143862768025898034"
+          },
+          "google_place_id": "",
+          "google_point": {
+            "lat": 52.6140788,
+            "lng": -1.6968959
+          },
+          "google_postcode": "B78 3RF",
+          "google_title": "The Plough and Harrow",
+          "owner_pin": {
+            "introduction": "c6e5f89e43c624bd6fded1027402d87977ed9efa5343ca38f413b7d71141a120",
+            "owner": "33655ade49f3218dd30b6f96797056c368ba865b8318a7c8bf3fa557bae4d8c2",
+            "pending": "d260638305947d0c7c00e64e79ebdee5235e5c3ebc71aac52ae7360169308e06",
+            "previous": {
+              "checked_at": "2026-11-26",
+              "directions_address": {
+                "checked_at": "2026-11-26",
+                "postcode": "B78 3RF",
+                "street": "Atherstone Street"
+              },
+              "google_listing": {
+                "maps_url": "https://www.google.com/maps?cid=5143862768025898034"
+              },
+              "lat": 52.61399421111111,
+              "lng": -1.6967393777777777,
+              "postcode_location": {
+                "lat": 52.614117,
+                "lng": -1.69689
+              },
+              "precision": "venue",
+              "premises_precision": "reference"
+            },
+            "thread": "8b541f9aa7946b1bdcd354943a3444ab861cdcb0043b9b72879a0ebfeb36f7f7"
+          },
+          "previous_directions": {
+            "checked_at": "2026-11-26",
+            "postcode": "B78 3RF",
+            "street": "Atherstone Street"
+          },
+          "previous_pin": {
+            "evidence": [
+              {
+                "checked_at": "2026-11-02",
+                "difference_metres": 26.6,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "Atherstone Street",
+                "reference_coordinate": {
+                  "lat": 52.6142,
+                  "lng": -1.69694
+                },
+                "reference_name": "Plough & Harrow, Fazeley - 17th Century Coaching Inn",
+                "reference_postcode": "B78 3RF",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/131620"
+              },
+              {
+                "checked_at": "2026-11-03",
+                "difference_metres": 26.6,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "Atherstone Street",
+                "reference_coordinate": {
+                  "lat": 52.6142,
+                  "lng": -1.69694
+                },
+                "reference_name": "Plough & Harrow, Fazeley - 17th Century Coaching Inn",
+                "reference_postcode": "B78 3RF",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/131620"
+              },
+              {
+                "checked_at": "2026-11-06",
+                "difference_metres": 26.6,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "Atherstone Street",
+                "reference_coordinate": {
+                  "lat": 52.6142,
+                  "lng": -1.69694
+                },
+                "reference_name": "Plough & Harrow, Fazeley - 17th Century Coaching Inn",
+                "reference_postcode": "B78 3RF",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/131620"
+              },
+              {
+                "checked_at": "2026-11-13",
+                "difference_metres": 26.6,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "Atherstone Street",
+                "reference_coordinate": {
+                  "lat": 52.6142,
+                  "lng": -1.69694
+                },
+                "reference_name": "Plough & Harrow, Fazeley - 17th Century Coaching Inn",
+                "reference_postcode": "B78 3RF",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/131620"
+              },
+              {
+                "checked_at": "2026-11-26",
+                "difference_metres": 26.6,
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "Atherstone Street",
+                "reference_coordinate": {
+                  "lat": 52.6142,
+                  "lng": -1.69694
+                },
+                "reference_name": "Plough & Harrow, Fazeley - 17th Century Coaching Inn",
+                "reference_postcode": "B78 3RF",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/131620"
+              }
+            ],
+            "lat": 52.61399421111111,
+            "lng": -1.6967393777777777,
+            "premises_review": {
+              "basis": "The available evidence does not identify an individual building at this point.",
+              "checked_at": "2026-11-27",
+              "point": {
+                "lat": 52.61399421111111,
+                "lng": -1.6967393777777777
+              },
+              "precision": "reference",
+              "sources": [
+                "https://camra.org.uk/pubs/131620"
+              ],
+              "venue_key": "plough and harrow|fazeley|b78 3rf"
+            },
+            "source": "openstreetmap-gb-extract"
+          },
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/146#issuecomment-7993238357",
+          "reviewed_by": "bristolbagpiper",
+          "source_url": "https://www.google.com/maps?cid=5143862768025898034",
+          "venue_key": "plough and harrow|fazeley|b78 3rf"
+        }
+      ],
       "verification_attempt": {
         "checked_at": "2026-11-26",
         "evidence": {
@@ -42285,24 +42426,27 @@
             "reference_postcode": "B78 3RF",
             "source": "camra",
             "url": "https://camra.org.uk/pubs/131620"
+          },
+          {
+            "checked_at": "2026-12-23",
+            "match": "owner_approved_current_named_panel_and_exact_google_marker",
+            "provider_premises_id": "5143862768025898034",
+            "reference_coordinate": {
+              "lat": 52.6140788,
+              "lng": -1.6968959
+            },
+            "reference_name": "The Plough and Harrow",
+            "reference_postcode": "B78 3RF",
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/146#issuecomment-7993238357",
+            "reviewed_by": "bristolbagpiper",
+            "source": "google-maps-named-place",
+            "source_url": "https://www.google.com/maps?cid=5143862768025898034",
+            "url": "https://www.google.com/maps?cid=5143862768025898034"
           }
         ],
-        "lat": 52.61399421111111,
-        "lng": -1.6967393777777777,
-        "premises_review": {
-          "basis": "The available evidence does not identify an individual building at this point.",
-          "checked_at": "2026-11-27",
-          "point": {
-            "lat": 52.61399421111111,
-            "lng": -1.6967393777777777
-          },
-          "precision": "reference",
-          "sources": [
-            "https://camra.org.uk/pubs/131620"
-          ],
-          "venue_key": "plough and harrow|fazeley|b78 3rf"
-        },
-        "source": "openstreetmap-gb-extract"
+        "lat": 52.6140788,
+        "lng": -1.6968959,
+        "source": "owner-reviewed-google-maps"
       }
     },
     "v-13f74f7e-8175-550d-b8b3-ca94a57e5233": {

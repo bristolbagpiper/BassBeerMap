@@ -2798,8 +2798,6 @@ def panel_question(found, panel, at, fields):
         fields['maps_point'] = 'primary_agrees'
     if not state['material'] and not fields['maps_name'].startswith('checked_') and fields['maps_name'] != 'owner_retained':
         fields['maps_name'] = 'primary_agrees'  # The panel reader bound the business.
-    if postal and not panel['street']:
-        return None
     if postal:
         fields['postal_directions'] = 'checked_directions_change'
         address = (dict(address_from_panel(panel), named_place=digest(approval)) if panel['street'] else None)
@@ -2938,9 +2936,10 @@ def primary_decision(workflow, found, checked, problems, fields, reasons, *, pre
                 and distance_metres(location, panel['marker']) > PIN_REVIEW_METRES):
             fields['maps_point'] = 'checked_marker_disagreement'
         if not address['street']:
-            reasons.append('The checked postcode differs from visitor directions and the panel lacks a usable street.')
+            reasons.append('The postcode evidence conflicts and the panel lacks a usable street.')
             fields['postal_directions'] = 'checked_directions_change'
-            return 'google_primary_conflict', None
+            return 'owner_question', make_question(found, 'postal_directions',
+                                                    observation=dict(panel=panel, at=observation_time()))
         reasons.append('The checked panel has a materially different postcode or street for visitor directions.')
         fields['postal_directions'] = 'checked_directions_change'
         return 'owner_question', make_question(found, 'postal_directions', address=address)

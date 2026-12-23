@@ -19,7 +19,7 @@ class WorkflowStructureTests(unittest.TestCase):
         self.assertNotIn('  push:', research)
         self.assertIn('contents: read', research)
         self.assertIn('validate_directory_release.py --root candidate-research --previous .', research)
-        self.assertIn('actions/upload-artifact@v4', research)
+        self.assertIn('actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4', research)
         self.assertNotIn('git add', research)
         self.assertNotIn('git push', research)
         self.assertNotIn('copyfile', research)

@@ -7,7 +7,8 @@ import time
 from datetime import date, timedelta
 from urllib.parse import urlencode, unquote, urlsplit
 
-from directory_release import checked_redirects, distance_metres, point_valid, redirect_counterpart, reviewed_trading_name
+from directory_release import (checked_redirects, distance_metres, named_marker_approval, point_valid,
+                               redirect_counterpart, reviewed_trading_name)
 from hermes_google_browser import _DOM_READ, _point_from_url, _postcode_in_text, GOOGLE_CHALLENGE
 
 IDENTITY = ('pub_name', 'place_name', 'postcode')
@@ -199,7 +200,14 @@ def targets(rows, registry, previous_rows, today, previous_registry=None, pendin
         counterpart_binding = [counterpart[k] for k in IDENTITY] + point if link and counterpart else None
         legacy_changed = not equivalent_locality and any(prior.get(k) != row[k] for k in IDENTITY)
         if check.get('binding') is not None and check['binding'] not in (binding, counterpart_binding):
-            legacy_changed = True
+            # The pin reply already rechecked the same CID at the new point. Keep
+            # independent identity changes and priority retries eligible as before.
+            approval = named_marker_approval(row, entry) or {}
+            previous_pin = approval.get('previous_pin') or {}
+            checked_move = (check.get('outcome') == 'named_listing' and approval.get('owner_pin')
+                            and link == approval.get('google_link')
+                            and check['binding'] == binding[:len(IDENTITY)] + [previous_pin.get('lat'), previous_pin.get('lng')])
+            legacy_changed |= not checked_move
         old_entry = _previous_entry(previous_registry, key)
         material_changed = False
         if old_entry is not None:

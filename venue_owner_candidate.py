@@ -5,7 +5,7 @@ from pathlib import Path
 
 from bass_maps_assessment import PIN_REVIEW_METRES, checked_panel, visitor_approval
 from convert_pdf_to_csv import PdfReader, parse_pdf_rows
-from directory_release import (FIELDS, RELEASE_FILES, distance_metres, read_json, read_rows, reconcile,
+from directory_release import (FIELDS, RELEASE_FILES, distance_metres, premises_review_valid, read_json, read_rows, reconcile,
                                validate_pdf_listings, validate_release, venue_key, write_json, write_release)
 from google_listings import IDENTITY
 from trading_notice_candidate import stage as stage_trading
@@ -306,14 +306,19 @@ def stage_maps(target, root, row, scope, evidence, reply, owner, today, registry
 
 
 def stage_owner_pin(target, root, row, scope, evidence, reply, owner, today, registry, previous):
-    from bass_maps_owner_pin import fresh_panel
+    from bass_maps_owner_pin import fresh_panel, same_destination
 
     entry = registry['venues'][row['venue_id']]
     pin = entry['verified_pin']
     panel, seal = scope['panel'], scope['owner_pin']
     point = scope['point']
+    has_listing = bool(previous.get('google_listing') or entry.get('google_listing'))
+    premises = pin.get('premises_review')
     if (not original(reply) or owner != REPOSITORY.split('/')[0]
-            or previous != seal['previous'] or previous.get('google_listing') or entry.get('google_listing')
+            or previous != seal['previous'] or (has_listing and not same_destination(row, previous, entry, panel))
+            or ('premises_review' in pin and (not has_listing or not premises_review_valid(row, pin)
+                or premises['precision'] != 'reference' or previous.get('premises_precision') != 'reference'
+                or premises.get('visitor_hint')))
             or point != panel['marker'] or not publishable_maps_point(target, row, point)):
         raise EvidenceHold('explicit-pin-baseline-or-override-changed')
     try:
@@ -325,6 +330,8 @@ def stage_owner_pin(target, root, row, scope, evidence, reply, owner, today, reg
     approval = dict(review, owner_pin=seal, previous_pin=pin, comment_id=reply['id'], venue_key=venue_key(row),
                     google_title=panel['name'], google_address=panel['address'], google_postcode=panel['postcode'],
                     google_point=point, google_place_id=panel['place_id'])
+    if has_listing:
+        approval.update(google_link=previous['google_listing'], previous_directions=previous['directions_address'])
     entry.setdefault('maps_point_approvals', []).append(approval)
     # The full panel address belongs to the decision receipt. It supplies no new directions evidence.
     observed = dict(review, source='google-maps-named-place', url=panel['link'], provider_premises_id=panel['cid'],
@@ -332,6 +339,9 @@ def stage_owner_pin(target, root, row, scope, evidence, reply, owner, today, reg
                     reference_name=panel['name'], reference_postcode=panel['postcode'])
     entry['verified_pin'] = dict(pin, **point, source='owner-reviewed-google-maps',
                                  evidence=[*pin['evidence'], observed])
+    if premises:
+        # The reference review describes the old coordinates in previous_pin.
+        entry['verified_pin'].pop('premises_review')
     metadata = read_json(target / 'directory-meta.json')
     rows = read_rows(target / 'pubs.csv')
     coordinates = read_json(target / 'pub-coordinates.json')['coordinates']

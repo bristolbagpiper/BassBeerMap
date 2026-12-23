@@ -94,7 +94,7 @@ def split_panel_street(value):
     return ''
 
 
-def panel_details(place, *, allow_country_suffix=False):
+def panel_details(place, *, allow_country_suffix=False, allow_uk_suffix=False):
     title, address = plain(place.title, 160), plain(place.address, 300)
     codes = list(FULL_POSTCODE.finditer(address))
     code = codes[0] if len(codes) == 1 else OUTWARD.search(address) if not codes else None
@@ -105,7 +105,8 @@ def panel_details(place, *, allow_country_suffix=False):
                     and street == prefix.partition(',')[0].strip() else '')
     if (not google_cid(place.cid) or place.link != cid_url(place.cid) or not title
             or title != place.title or address != place.address or code is None
-            or (words(tail) and not ((allow_country_suffix or split_street) and codes and tail == ', United Kingdom'))
+            or (words(tail) and not (codes and ((allow_country_suffix or split_street) and tail == ', United Kingdom'
+                                               or allow_uk_suffix and tail == ', UK')))
             or not point_valid(place.point)
             or (place.place_id and not re.fullmatch(PLACE_ID, place.place_id))):
         raise MapsHold('google-primary-ambiguous-invalid-panel-details')
@@ -120,10 +121,11 @@ def require_full_panel(panel):
         raise MapsHold('google-primary-ambiguous-outward-postcode-only')
 
 
-def checked_panel(evidence, row, location, entry, registry, cid=None, *, full=False, allow_country_suffix=False):
+def checked_panel(evidence, row, location, entry, registry, cid=None, *, full=False, allow_country_suffix=False,
+                  allow_uk_suffix=False):
     place = evidence.maps_primary(row, location, entry, registry, cid)
     saved = listing_cid((location.get('google_listing') or {}).get('maps_url'))
-    details = panel_details(place, allow_country_suffix=allow_country_suffix)
+    details = panel_details(place, allow_country_suffix=allow_country_suffix, allow_uk_suffix=allow_uk_suffix)
     if cid is not None and details['cid'] != cid:
         raise MapsHold('google-primary-ambiguous-requested-cid-changed')
     if not details['postcode']:

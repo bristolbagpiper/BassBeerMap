@@ -1076,6 +1076,20 @@ def named_marker_approval(row, entry):
     url = approval.get('review_url', '')
     comment = approval.get('comment_id')
     source = approval.get('source_url', '')
+    if seal := approval.get('owner_pin'):
+        from google_listings import public_link
+
+        previous = seal.get('previous') or {}
+        archived = approval.get('previous_pin') or {}
+        premises = archived.get('premises_review')
+        if (previous.get('google_listing') != {'maps_url': source}
+                or public_link(row, entry.get('google_listing')) != previous['google_listing']
+                or previous.get('directions_address') != approval.get('previous_directions')
+                or previous.get('premises_precision') != 'reference'
+                or any(previous.get(axis) != archived.get(axis) for axis in ('lat', 'lng'))
+                or (premises is not None and (not premises_review_valid(row, archived)
+                                               or premises['precision'] != 'reference'))):
+            return None
     if (approval.get('venue_key') == venue_key(row) and approval.get('reviewed_by') == 'bristolbagpiper'
             and type(comment) is int and comment > 0
             and re.fullmatch(r'https://github\.com/bristolbagpiper/BassBeerMap/issues/[1-9]\d*#issuecomment-' + str(comment), url)

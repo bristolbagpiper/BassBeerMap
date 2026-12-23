@@ -378,7 +378,7 @@ def verify_visitor(row, point, approval, site, *, browser=anonymous_browser, ord
 
 
 def verify_pin_only(row, location, site, *, browser=anonymous_browser):
-    """Read the actual point, directions and fallback search in both visitor layouts."""
+    """Read the actual point, directions and Maps destination in both visitor layouts."""
     from selenium.common.exceptions import WebDriverException
 
     saved = location['directions_address']
@@ -392,6 +392,10 @@ def verify_pin_only(row, location, site, *, browser=anonymous_browser):
         included = any(part.strip().lower() == locality.lower() for part in street.split(','))
         address = ', '.join(part for part in (street, '' if included else locality, code) if part)
     name = re.sub(r'\s+\(PMC\)$', '', row['pub_name'], flags=re.I)
+    listing = location.get('google_listing') or {}
+    destination = listing.get('maps_url')
+    if listing and (not listing_cid(destination) or listing != {'maps_url': destination}):
+        raise MapsHold('public-pin-only-invalid-saved-destination')
     try:
         for mobile in (False, True):
             with browser() as driver:
@@ -415,6 +419,10 @@ def verify_pin_only(row, location, site, *, browser=anonymous_browser):
                 if (title, postal, directions) != (row['pub_name'], row['postcode'], displayed) or len(links) != 1:
                     raise MapsHold('public-pin-only-venue-details-mismatch')
                 label, href = links[0]
+                if destination:
+                    if (label, href) != ('Open in Google Maps', destination):
+                        raise MapsHold('public-pin-only-cid-mismatch')
+                    continue
                 url = urlsplit(href)
                 if (label != 'Find in Google Maps' or url._replace(query='').geturl() != MAPS + '/search/'
                         or parse_qs(url.query, keep_blank_values=True) != {'api': ['1'], 'query': [f'{name}, {address}']}):

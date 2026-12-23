@@ -39980,6 +39980,134 @@
         "postcode": "DE13 9LP",
         "pub_name": "Hourglass"
       },
+      "maps_point_approvals": [
+        {
+          "checked_at": "2026-12-23",
+          "comment_id": 7992942868,
+          "google_address": "6A High St, Tutbury, Burton-on-Trent DE13 9LP, United Kingdom",
+          "google_link": {
+            "maps_url": "https://www.google.com/maps?cid=17860193985151182103"
+          },
+          "google_place_id": "",
+          "google_point": {
+            "lat": 52.8573369,
+            "lng": -1.6858417
+          },
+          "google_postcode": "DE13 9LP",
+          "google_title": "The Hourglass, Tutbury",
+          "previous_directions": {
+            "checked_at": "2026-11-26",
+            "postcode": "DE13 9LP",
+            "street": "6A High Street"
+          },
+          "previous_google_listing": {
+            "checked_at": "2026-11-27",
+            "maps_url": "https://www.google.com/maps?cid=17860193985151182103",
+            "matched_name": "The Hourglass, Tutbury",
+            "place_name": "Tutbury",
+            "postcode": "DE13 9LP",
+            "pub_name": "Hourglass"
+          },
+          "previous_pin": {
+            "evidence": [
+              {
+                "checked_at": "2026-11-02",
+                "difference_metres": 11.6,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "6A High Street",
+                "reference_coordinate": {
+                  "lat": 52.857364780902,
+                  "lng": -1.685822215939
+                },
+                "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
+                "reference_postcode": "DE13 9LP",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/195813"
+              },
+              {
+                "checked_at": "2026-11-03",
+                "difference_metres": 11.6,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "6A High Street",
+                "reference_coordinate": {
+                  "lat": 52.857364780902,
+                  "lng": -1.685822215939
+                },
+                "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
+                "reference_postcode": "DE13 9LP",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/195813"
+              },
+              {
+                "checked_at": "2026-11-06",
+                "difference_metres": 11.6,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "6A High Street",
+                "reference_coordinate": {
+                  "lat": 52.857364780902,
+                  "lng": -1.685822215939
+                },
+                "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
+                "reference_postcode": "DE13 9LP",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/195813"
+              },
+              {
+                "checked_at": "2026-11-13",
+                "difference_metres": 11.6,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "6A High Street",
+                "reference_coordinate": {
+                  "lat": 52.857364780902,
+                  "lng": -1.685822215939
+                },
+                "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
+                "reference_postcode": "DE13 9LP",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/195813"
+              },
+              {
+                "checked_at": "2026-11-26",
+                "difference_metres": 11.6,
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "6A High Street",
+                "reference_coordinate": {
+                  "lat": 52.857364780902,
+                  "lng": -1.685822215939
+                },
+                "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
+                "reference_postcode": "DE13 9LP",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/195813"
+              }
+            ],
+            "lat": 52.8574362,
+            "lng": -1.685949,
+            "premises_review": {
+              "basis": "The available evidence does not identify an individual building at this point.",
+              "checked_at": "2026-11-27",
+              "point": {
+                "lat": 52.8574362,
+                "lng": -1.685949
+              },
+              "precision": "reference",
+              "sources": [
+                "https://camra.org.uk/pubs/195813"
+              ],
+              "venue_key": "hourglass|tutbury|de13 9lp"
+            },
+            "source": "openstreetmap-gb-extract"
+          },
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/143#issuecomment-7992942868",
+          "reviewed_by": "bristolbagpiper",
+          "source_url": "https://www.google.com/maps?cid=17860193985151182103",
+          "venue_key": "hourglass|tutbury|de13 9lp"
+        }
+      ],
       "verification_attempt": {
         "checked_at": "2026-11-26",
         "evidence": {
@@ -40007,96 +40135,26 @@
       "verified_pin": {
         "evidence": [
           {
-            "checked_at": "2026-11-02",
-            "difference_metres": 11.6,
-            "disposition": "superseded_by_source_refresh",
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "6A High Street",
+            "checked_at": "2026-12-23",
+            "match": "owner_approved_current_named_panel_and_exact_google_marker",
+            "provider_premises_id": "17860193985151182103",
+            "reference_address": "6A High St, Tutbury, Burton-on-Trent DE13 9LP, United Kingdom",
             "reference_coordinate": {
-              "lat": 52.857364780902,
-              "lng": -1.685822215939
+              "lat": 52.8573369,
+              "lng": -1.6858417
             },
-            "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
+            "reference_name": "The Hourglass, Tutbury",
             "reference_postcode": "DE13 9LP",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/195813"
-          },
-          {
-            "checked_at": "2026-11-03",
-            "difference_metres": 11.6,
-            "disposition": "superseded_by_source_refresh",
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "6A High Street",
-            "reference_coordinate": {
-              "lat": 52.857364780902,
-              "lng": -1.685822215939
-            },
-            "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
-            "reference_postcode": "DE13 9LP",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/195813"
-          },
-          {
-            "checked_at": "2026-11-06",
-            "difference_metres": 11.6,
-            "disposition": "superseded_by_source_refresh",
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "6A High Street",
-            "reference_coordinate": {
-              "lat": 52.857364780902,
-              "lng": -1.685822215939
-            },
-            "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
-            "reference_postcode": "DE13 9LP",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/195813"
-          },
-          {
-            "checked_at": "2026-11-13",
-            "difference_metres": 11.6,
-            "disposition": "superseded_by_source_refresh",
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "6A High Street",
-            "reference_coordinate": {
-              "lat": 52.857364780902,
-              "lng": -1.685822215939
-            },
-            "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
-            "reference_postcode": "DE13 9LP",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/195813"
-          },
-          {
-            "checked_at": "2026-11-26",
-            "difference_metres": 11.6,
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "6A High Street",
-            "reference_coordinate": {
-              "lat": 52.857364780902,
-              "lng": -1.685822215939
-            },
-            "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
-            "reference_postcode": "DE13 9LP",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/195813"
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/143#issuecomment-7992942868",
+            "reviewed_by": "bristolbagpiper",
+            "source": "google-maps-named-place",
+            "source_url": "https://www.google.com/maps?cid=17860193985151182103",
+            "url": "https://www.google.com/maps?cid=17860193985151182103"
           }
         ],
-        "lat": 52.8574362,
-        "lng": -1.685949,
-        "premises_review": {
-          "basis": "The available evidence does not identify an individual building at this point.",
-          "checked_at": "2026-11-27",
-          "point": {
-            "lat": 52.8574362,
-            "lng": -1.685949
-          },
-          "precision": "reference",
-          "sources": [
-            "https://camra.org.uk/pubs/195813"
-          ],
-          "venue_key": "hourglass|tutbury|de13 9lp"
-        },
-        "source": "openstreetmap-gb-extract"
+        "lat": 52.8573369,
+        "lng": -1.6858417,
+        "source": "owner-reviewed-google-maps"
       }
     },
     "v-1259d276-decd-56b7-8b71-12dfc9a13efd": {

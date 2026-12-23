@@ -2,7 +2,7 @@
   "counts": {
     "verified_venue": 1117
   },
-  "generated_at": "2026-12-21",
+  "generated_at": "2026-12-23",
   "policy": {
     "max_evidence_age_days": 400,
     "venue_pin": "Building, site and reference positions have separate precision labels. Missing positions use the listed postcode."
@@ -36831,86 +36831,29 @@
       "venue_id": "v-db9df189-c856-5dc4-916d-8c83c4c56001"
     },
     "hourglass|tutbury|de13 9lp": {
-      "coordinate_source": "openstreetmap-gb-extract",
+      "coordinate_source": "owner-reviewed-google-maps",
       "display_precision": "venue",
       "evidence": [
         {
-          "checked_at": "2026-11-02",
-          "difference_metres": 11.6,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "6A High Street",
+          "checked_at": "2026-12-23",
+          "match": "owner_approved_current_named_panel_and_exact_google_marker",
+          "provider_premises_id": "17860193985151182103",
+          "reference_address": "6A High St, Tutbury, Burton-on-Trent DE13 9LP, United Kingdom",
           "reference_coordinate": {
-            "lat": 52.857364780902,
-            "lng": -1.685822215939
+            "lat": 52.8573369,
+            "lng": -1.6858417
           },
-          "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
+          "reference_name": "The Hourglass, Tutbury",
           "reference_postcode": "DE13 9LP",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/195813"
-        },
-        {
-          "checked_at": "2026-11-03",
-          "difference_metres": 11.6,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "6A High Street",
-          "reference_coordinate": {
-            "lat": 52.857364780902,
-            "lng": -1.685822215939
-          },
-          "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
-          "reference_postcode": "DE13 9LP",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/195813"
-        },
-        {
-          "checked_at": "2026-11-06",
-          "difference_metres": 11.6,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "6A High Street",
-          "reference_coordinate": {
-            "lat": 52.857364780902,
-            "lng": -1.685822215939
-          },
-          "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
-          "reference_postcode": "DE13 9LP",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/195813"
-        },
-        {
-          "checked_at": "2026-11-13",
-          "difference_metres": 11.6,
-          "disposition": "superseded_by_source_refresh",
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "6A High Street",
-          "reference_coordinate": {
-            "lat": 52.857364780902,
-            "lng": -1.685822215939
-          },
-          "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
-          "reference_postcode": "DE13 9LP",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/195813"
-        },
-        {
-          "checked_at": "2026-11-26",
-          "difference_metres": 11.6,
-          "match": "venue_name_and_full_postcode",
-          "reference_address": "6A High Street",
-          "reference_coordinate": {
-            "lat": 52.857364780902,
-            "lng": -1.685822215939
-          },
-          "reference_name": "Hourglass, Tutbury - Victorian Terrace Micropub",
-          "reference_postcode": "DE13 9LP",
-          "source": "camra",
-          "url": "https://camra.org.uk/pubs/195813"
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/143#issuecomment-7992942868",
+          "reviewed_by": "bristolbagpiper",
+          "source": "google-maps-named-place",
+          "source_url": "https://www.google.com/maps?cid=17860193985151182103",
+          "url": "https://www.google.com/maps?cid=17860193985151182103"
         }
       ],
-      "lat": 52.8574362,
-      "lng": -1.685949,
+      "lat": 52.8573369,
+      "lng": -1.6858417,
       "place_name": "Tutbury",
       "postcode": "DE13 9LP",
       "premises_precision": "reference",

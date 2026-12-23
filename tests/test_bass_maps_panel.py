@@ -174,6 +174,36 @@ class ConsentFixture(BrowserFixture):
 
 
 class PrimaryMapsTests(unittest.TestCase):
+    def test_saved_pub_title_variation_reopens_only_at_the_numbered_premises(self):
+        row = dict(ROW, pub_name='Lantern Inn')
+        location = dict(LOCATION, google_listing={'maps_url': cid_url(CID)},
+                        directions_address={'street': '23-25 Main Street North', 'postcode': ROW['postcode']})
+        entry = {'listing': row}
+        title = 'The Lantern Testwick'
+        address = '23-25 Main St N, Testwick AB1 2CD, United Kingdom'
+        saved = panel(title=title, address=address)
+        driver = BrowserFixture(saved, saved)
+        self.assertEqual(driver.observe(row, location, entry).title, title)
+        self.assertEqual(driver.requests, [cid_url(CID), cid_url(CID)])
+        for variant in (
+                panel(title='The Lantern Lower Testwick', address=address),
+                panel(title='The Lantern Testwick Hotel', address=address),
+                panel(title=title, address=address.replace('23-25', '23')),
+                panel(title=title, address='Unit 2, ' + address),
+                panel(title=title, address=address.replace(' St N', ' St South')),
+                panel(title=title, address=address.replace('AB1 2CD', 'AB1 2CE')),
+                panel(title=title, address=address, feature=ADDRESS_FEATURE),
+                panel(title=title, address=address, category='Building'),
+                dict(saved, url=saved['url'].replace(f'!3d{POINT["lat"]}', f'!3d{POINT["lat"] + .001}'))):
+            with self.subTest(variant=variant):
+                with self.assertRaises(MapsHold):
+                    BrowserFixture(variant).observe(row, location, entry)
+        with self.assertRaisesRegex(MapsHold, 'direct-cid-reopen-mismatch'):
+            BrowserFixture(saved, panel(title='A Different Business', address=address)).observe(row, location, entry)
+        registry = {'venues': {row['venue_id']: entry, 'other': {'google_listing': location['google_listing']}}}
+        with self.assertRaisesRegex(MapsHold, 'identity-already-bound-to-another-venue'):
+            BrowserFixture(saved, saved).observe(row, location, entry, registry)
+
     @unittest.skipUnless(shutil.which('node'), 'Node is required for the offline DOM fixture')
     def test_hotel_dom_ignores_only_sponsored_headings_and_uses_title_bound_tabs(self):
         fixture = r"""

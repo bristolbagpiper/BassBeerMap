@@ -11,7 +11,7 @@ from bass_maps_case_intake import EVIDENCE, MARKER, PRESENTATION, RECORD, case_i
 from bass_maps_cases import HEX, MAX_RECHECKS, REPO, SHA, UUID, parse_utc, signatures
 from bass_maps_direct import FIELD_NAMES, intent as direct_intent
 from bass_maps_followthrough import JOURNAL, SETTLED, accepted_cid, actual_check, journal_states
-from bass_maps_lifecycle import next_step
+from bass_maps_lifecycle import MAX_ATTEMPTS, next_step
 from bass_maps_owner import (CLOSED_REASSESSMENT, ELIGIBLE, approval_failure, changes_field, closed_reassessment_token,
                              comment_order, investigation, pin_move_reply, question_current, question_introduction,
                              question_scope, released_effect, reply_scope)
@@ -34,6 +34,7 @@ AUDIT_END = ('The owner decision will appear below on this issue when a specific
              'is ready for review.')
 FIELDS = {'postal_directions': 'directions address', 'maps_link': 'Maps link', 'maps_point': 'saved pin'}
 HOUSE_NUMBER = re.compile(r'^\d+[A-Za-z]?(?:\s*[-–]\s*\d+[A-Za-z]?)?(?=\s|$)')
+EXHAUSTED_TOPIC = 'review Maps evidence'
 
 
 def safe_markdown(value):
@@ -359,6 +360,15 @@ def question_view(found, states, question, reply, revalidation):
         else:
             key, seen = receipt_stages(issue, comments, reply)
             scope = reply_scope(reply['body'], question, location=location)
+            if fresh and proposal.get('review_only'):
+                from bass_maps_owner_pin import coordinates
+
+                if coordinates(reply['body']):
+                    return blocked(title, 'Use **request pin review** if you want the publisher to compare arrival evidence.',
+                                   'The saved pin was checked against the building. This comparison cannot authorise a move.')
+            if fresh and scope and scope['action'] == 'review-pin' and seen.get('ack') == question['id']:
+                return blocked(title, 'Entrance or arrival-point evidence on the original issue can restart the review.',
+                               'The review request is recorded. The existing pin is tied to a reviewed building.')
             if failure := approval_failure(found, key):
                 if failure['owner'] == key and fresh:
                     step = (f"The publisher retries the evidence check {retry_day(failure)}."
@@ -439,7 +449,8 @@ def view(found, states, evidence, reply, kept):
     from bass_maps_interpretation import blocks
     from bass_maps_owner_pin import approval_for, coordinates, disposed
 
-    if reply and original(reply) and coordinates(reply['body']):
+    review_only = ((state.get('question') or {}).get('proposal') or {}).get('review_only')
+    if reply and original(reply) and coordinates(reply['body']) and not review_only:
         key = receipt_key(issue, reply)
         if approval_for(entry, issue, reply) and not disposed(state, key):
             failure = state.get('readback_failure') or {}
@@ -532,6 +543,25 @@ def view(found, states, evidence, reply, kept):
     reason = literal(recorded_reason, 320)
     _, retry = investigation(found)
     step = next_step(retry) if retry else None
+    decision = state.get('last_owner_disposition') or {}
+    link_followup = (state.get('pin_review') and decision.get('field') == 'maps_link'
+                     and decision.get('action') == 'published'
+                     and state['pin_review'].get('link') != accepted_cid(location))
+    if retry and retry['attempts'] >= MAX_ATTEMPTS and not link_followup:
+        reasons = {
+            'ambiguous': 'The checks could not establish a unique named business at the published premises.',
+            'unavailable': 'The checks did not return usable named-business evidence.',
+            'partial': 'Google supplied only part of the business postcode.',
+            'technical': 'A browser or provider failure prevented verification.',
+            'conflict': 'The checked evidence still leaves a material discrepancy unresolved.',
+        }
+        latest = (outcome or '').removeprefix('google_primary_')
+        explanation = reasons.get(latest, reasons.get(retry['outcome'], 'The evidence is incomplete.'))
+        if latest == 'technical':
+            step = next_step(dict(retry, outcome='technical'))
+        if reason:
+            explanation = f'{explanation} {reason}'
+        return blocked(EXHAUSTED_TOPIC, step, explanation)
     fields = state['fields']
     if (kept and status == 'publisher_review' and outcome == 'owner_question'
             and not (retry or revalidation or state['material'] or state.get('investigation')
@@ -544,9 +574,7 @@ def view(found, states, evidence, reply, kept):
     if state.get('pin_review'):
         title = 'checking the Maps marker'
         metres = None
-        decision = state.get('last_owner_disposition') or {}
-        if (decision.get('field') == 'maps_link' and decision.get('action') == 'published'
-                and state['pin_review'].get('link') != accepted_cid(location)):
+        if link_followup:
             return investigating(title, 'The scheduled pin review checks the marker after link readback.',
                                  'The publisher has verified the approved Maps link.')
         if re.search(PIN_REVIEW_TRAILER, issue.get('body', '')):
@@ -622,7 +650,7 @@ def present(issue, comments, bundle, registry):
         reply = latest_owner(issue, comments)
         kept = retained_directions(found, states, reply) if state['status'] in ('owner_question', 'publisher_review') else None
         label, topic, lines = view(found, states, evidence, reply, kept)
-        if (not state.get('question') and not state.get('direct_directions')
+        if (topic != EXHAUSTED_TOPIC and not state.get('question') and not state.get('direct_directions')
                 and not kept
                 and state['status'] in ('scheduled', 'publisher_review', 'assessment', 'exhausted', 'postal_evidence_held')):
             lines.append('You can reply here in your own words. Say which detail should stay or change. '

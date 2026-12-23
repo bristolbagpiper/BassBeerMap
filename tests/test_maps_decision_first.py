@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import date, timedelta
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
@@ -10,11 +11,12 @@ from unittest.mock import Mock, patch
 
 from bass_maps_assessment import panel_details, published_details
 from bass_maps_cases import PIN, digest
-from bass_maps_followthrough import initial_state
+from bass_maps_followthrough import initial_state, journal_states
 from bass_maps_lifecycle import evidence_scope
-from bass_maps_owner import context, publisher_batch, recover, review, update
+from bass_maps_owner import bound_context, context, publisher_batch, recover, review, update
 from bass_pin_review import PAIR_FINDING, PAIR_OPENING, PAIR_PREVIOUS_OPENING, PAIR_QUESTION, PinCases, compare, proposal_for
 from tests.rehearse_maps_decisions import Inventory, forbidden, unavailable, workflow
+from venue_inbox_maps import view
 from venue_owner_evidence import Evidence
 from venue_owner_intent import OWNER_ID, REPOSITORY
 from venue_owner_maps import MapsHold, NamedPlace
@@ -85,12 +87,225 @@ class DecisionFirst(unittest.TestCase):
         self.assertEqual(context(self.work, NUMBER)[1]['question']['field'], 'maps_point')
         self.assertEqual(len(self.sent), 2)
 
-    def test_unsupported_only_closure(self):
+    def test_exhausted_inconclusive_pin_stays_open_and_blocked(self):
         self.journal('ambiguous', with_panel=False)
-        update(self.work, context(self.work, NUMBER), investigation=None)
+        before = context(self.work, NUMBER)
+        self.assertEqual(self.notice(), 'pin-review-awaiting-fresh-check')
+        self.assertEqual(self.sent, [])
+        self.assertEqual(context(self.work, NUMBER), before)
+        status, _, lines = view(before, [], '', None, None)
+        self.assertEqual(status, 'Blocked')
+        self.assertIn('new evidence', ' '.join(lines))
+
+    def test_pending_ambiguous_audit_preserves_its_inbox_title_until_exhaustion(self):
+        self.journal('ambiguous', with_panel=False)
+        found = context(self.work, NUMBER)
+        record = dict(found[1]['investigation'], attempts=2)
+        update(self.work, found, pin_review=None, visits=2, investigation=record)
+        found = context(self.work, NUMBER)
+        label, title, lines = view(found, [], '', None, None)
+        self.assertEqual((label, title), ('Investigating', 'checking the Maps identity'))
+        self.assertIn('The completed checks did not establish a unique business.', ' '.join(lines))
+        update(self.work, found, investigation=dict(record, attempts=3))
+        self.assertEqual(view(context(self.work, NUMBER), [], '', None, None)[0], 'Blocked')
+
+    def test_recorded_match_with_default_directions_can_finish_after_public_readback(self):
+        location = self.work.bundle['locations'][VENUE]
+        location.pop('directions_address')
+        found = context(self.work, NUMBER)
+        place = replace(PLACE, address='8 Lantern Road, Exampleford AB1 2AE', lat=location['lat'])
+        report = dict(at=AT, current=published_details(found[3], location), outcome='complete', reasons=[],
+                      panels=[panel_details(place)], problems=[], supplementary=[], supplementary_urls=[])
+        update(self.work, found, pin_review={'fingerprint': 'c' * 64, 'link': None}, google_primary=report)
+        self.work.public = Mock(return_value=False)
+        self.assertEqual(self.notice(), 'awaiting-readback')
+        self.assertEqual(self.api.issues[NUMBER]['state'], 'open')
+        self.work.public.return_value = True
         self.assertEqual(self.notice(), 'closed')
         self.assertEqual(self.sent, [])
-        self.assertEqual(self.api.issues[NUMBER]['state_reason'], 'completed')
+
+    def saved_panel(self, *, title_variant=False, address=None):
+        row = self.work.bundle['rows'][0]
+        entry = self.work.registry['venues'][VENUE]
+        location = self.work.bundle['locations'][VENUE]
+        pin = {axis: location[axis] for axis in ('lat', 'lng')}
+        building = 'https://www.openstreetmap.org/way/123'
+        location.update(premises_precision='building', google_listing={'maps_url': PLACE.link})
+        entry.update(current_key='fixture', verified_pin={
+            'premises_review': dict(venue_key='fixture', precision='building', point=pin, building_url=building),
+            'evidence': [dict(source='reviewed-premises-location', reference_coordinate=pin, url=building)],
+        })
+        if title_variant:
+            row['pub_name'] = 'Lantern Arms Inn'
+        else:
+            location.pop('directions_address')
+        entry['listing'] = row
+        place = replace(PLACE, title='The Lantern Arms Exampleford' if title_variant else PLACE.title,
+                        address=address or '8 Lantern Rd, Exampleford AB1 2AE, United Kingdom',
+                        lat=location['lat'] if title_variant else PLACE.lat)
+        self.work.visitor = Mock()
+        self.offline = Evidence(opener=forbidden, primary=Mock(return_value=place))
+        return place
+
+    def exhausted_comparison(self, *, title_variant=False):
+        place = self.saved_panel(title_variant=title_variant)
+        found = context(self.work, NUMBER)
+        state, (row, location, entry) = found[1], found[3:]
+        fields = dict(state['fields'], maps_point='approved_saved_point')
+        scope = evidence_scope(row, location, entry)
+        pin, material, problems = None, [], []
+        if title_variant:
+            material = [[1, place.cid, 'lanternarmsexampleford', place.lat, place.lng, '']]
+            scope = digest([scope, material])
+            problems = [dict(cid=None, kind='ambiguous', reason='google-primary-ambiguous-venue-name-or-premises-unmatched',
+                             observation=dict(cid=place.cid, kind='business', name=place.title, address=place.address,
+                                              marker=place.point))]
+        else:
+            pin = dict(fingerprint='c' * 64, link=place.cid)
+            fields.update(postal_directions='source_preserved', maps_name='primary_agrees', maps_link='evidence_retained')
+        outcome = 'ambiguous' if title_variant else 'conflict'
+        report = dict(at=AT, current=published_details(row, location), outcome='google_primary_' + outcome,
+                      reasons=[], panels=[] if title_variant else [panel_details(place, allow_country_suffix=True)],
+                      problems=problems, supplementary=[], supplementary_urls=[])
+        update(self.work, found, pin_review=pin, google_primary=report, material=material, fields=fields,
+               investigation=dict(scope=scope, day=DAY.isoformat(), attempts=3, outcome=outcome))
+        return place
+
+    def test_exhausted_title_lead_requires_fresh_panel_and_exact_visitor_before_closing(self):
+        self.exhausted_comparison(title_variant=True)
+        self.assertEqual(publisher_batch(self.work, DAY, allow_mail=True)[1][NUMBER], 'investigation-exhausted')
+        self.assertEqual(self.notice(), 'closed')
+        self.assertEqual(self.notice(), 'no-owner-decision-needed')
+        self.offline.primary.assert_called_once()
+        self.work.visitor.assert_called_once()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.api.writes, ['comment', 'comment', 'issue'])
+
+    def test_exhausted_title_lead_stays_open_on_failed_visitor_readback(self):
+        self.exhausted_comparison(title_variant=True)
+        self.work.visitor.side_effect = MapsHold('public-venue-google-panel-changed')
+        self.assertEqual(self.notice(), 'google-primary-conflict')
+        self.assertEqual(self.notice(), 'investigation-exhausted')
+        self.offline.primary.assert_called_once()
+        self.assertEqual(self.api.issues[NUMBER]['state'], 'open')
+        self.assertEqual(self.sent, [])
+
+    def test_corroborated_title_does_not_discard_an_independent_candidate(self):
+        self.exhausted_comparison(title_variant=True)
+        found = context(self.work, NUMBER)
+        update(self.work, found, material=[*found[1]['material'], [1, '5382', 'differentpub', None, None, '']])
+        self.assertEqual(publisher_batch(self.work, DAY, allow_mail=True)[1][NUMBER], 'assessment')
+        self.assertEqual(self.notice(), 'google-primary-conflict')
+        self.work.visitor.assert_not_called()
+        self.assertEqual(self.api.issues[NUMBER]['state'], 'open')
+        self.assertEqual(self.sent, [])
+
+    def test_reviewed_pin_comparison_rechecks_and_keeps_original_decision_thread(self):
+        self.exhausted_comparison()
+        self.assertEqual(self.notice(), 'notice-accepted')
+        self.assertEqual(self.notice(), 'notice-already-accepted')
+        self.work.visitor.assert_called_once()
+        found = context(self.work, NUMBER)
+        question = found[1]['question']
+        self.assertEqual(question['proposal']['action'], 'compare')
+        self.assertTrue(question['proposal']['review_only'])
+        self.assertIn('building reviewed for the saved pin', question['text'])
+        self.assertIn('request pin review', question['text'])
+        self.assertIn('was checked against', question['text'])
+        self.assertIn('marker alone does not establish a better arrival point', question['text'])
+        self.assertIn('does not authorise moving the pin', question['text'])
+        event = self.reply('Request pin review.')
+        self.assertEqual(review(self.work, NUMBER, self.offline, forbidden, DAY, event=event), 'clarification-recorded')
+        self.assertEqual(review(self.work, NUMBER, self.offline, forbidden, DAY, event=event), 'already-recorded')
+        found = context(self.work, NUMBER)
+        status, _, _ = view(found, journal_states(found[0], found[2], VENUE), '', event['comment'], None)
+        self.assertEqual(status, 'Blocked')
+        event = self.reply('keep existing')
+        self.assertEqual(review(self.work, NUMBER, self.offline, forbidden, DAY, event=event), 'closed')
+        writes = list(self.api.writes)
+        review(self.work, NUMBER, self.offline, forbidden, DAY, event=event)
+        self.assertEqual(self.api.writes, writes)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(found[4], self.work.bundle['locations'][VENUE])
+
+        settled = bound_context(self.work, NUMBER, VENUE, allow_closed=True)
+        _, state, _, row, location, entry = settled
+        result = compare(self.offline, row, location, entry, self.work.registry)
+        result['proposal'] = proposal_for(self.work, row, location, result['panel'])
+        identity = {'release_id': self.work.bundle['release_id'], 'source_commit': self.work.head}
+        cases = PinCases(self.work, identity, write=False, allow_mail=False)
+        self.assertEqual(cases.named(VENUE, result, False), (NUMBER, 'closed-preserved'))
+        self.assertEqual(self.api.writes, writes)
+        update(self.work, settled, fields=dict(state['fields'], postal_directions='checked_directions_change'))
+        cases = PinCases(self.work, identity, write=False, allow_mail=False)
+        self.assertEqual(cases.named(VENUE, result, False), (NUMBER, 'would-record-investigation'))
+
+    def test_non_commands_use_normal_interpretation_without_recording_a_pin_review_request(self):
+        for text in ('do not move the pin', 'approve', 'Please move the marker to the Google point.',
+                     'Review the pin if the entrance changes',
+                     'Request pin review\nAlso fix the postcode.'):
+            with self.subTest(text=text):
+                self.setUp()
+                self.exhausted_comparison()
+                self.assertEqual(self.notice(), 'notice-accepted')
+                event = self.reply(text)
+                self.assertEqual(review(self.work, NUMBER, self.offline, forbidden, DAY, event=event),
+                                 'interpretation-pending')
+                writes = list(self.api.writes)
+                self.assertEqual(review(self.work, NUMBER, self.offline, forbidden, DAY, event=event),
+                                 'interpretation-recorded')
+                self.assertEqual(self.api.writes, writes)
+                self.assertFalse(any('The request is held for a premises review.' in comment['body']
+                                     for comment in self.api.comments[NUMBER]))
+                self.assertEqual(len(self.sent), 1)
+
+    def test_protected_coordinate_instruction_is_held_and_direct_keep_repeats_quietly(self):
+        self.exhausted_comparison()
+        self.assertEqual(self.notice(), 'notice-accepted')
+        event = self.reply('Move the pin to 52.10012, -1.5')
+        writes = list(self.api.writes)
+        for _ in range(2):
+            self.assertEqual(review(self.work, NUMBER, self.offline, forbidden, DAY, event=event),
+                             'explicit-pin-evidence-held')
+        self.assertEqual(self.api.writes, writes)
+        found = context(self.work, NUMBER)
+        status, _, lines = view(found, journal_states(found[0], found[2], VENUE), '', event['comment'], None)
+        self.assertEqual(status, 'Blocked')
+        self.assertIn('cannot authorise a move', ' '.join(lines))
+        event = self.reply('The pin is correct.')
+        self.assertEqual(review(self.work, NUMBER, self.offline, forbidden, DAY, event=event), 'closed')
+        writes = list(self.api.writes)
+        self.assertEqual(review(self.work, NUMBER, self.offline, forbidden, DAY, event=event), 'already-recorded')
+        self.assertEqual(self.api.writes, writes)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_pin_producer_requires_visitor_readback_before_review_only_comparison(self):
+        self.saved_panel()
+        _, _, _, row, location, entry = context(self.work, NUMBER)
+        result = compare(self.offline, row, location, entry, self.work.registry)
+        self.assertEqual(result['status'], 'gap')
+        field, details, hold = proposal_for(self.work, row, location, result['panel'])
+        self.assertEqual((field, hold), ('maps_point', None))
+        self.assertEqual(set(details), {'reviewed_pin'})
+        self.work.visitor.side_effect = MapsHold('public-venue-google-panel-changed')
+        field, details, hold = proposal_for(self.work, row, location, result['panel'])
+        self.assertIsNone(field)
+        self.assertEqual(details, {})
+        self.assertIn('visitor link', hold)
+
+    def test_reviewed_pin_hot_path_checks_visitor_and_other_gaps_stay_held(self):
+        for address, lat, expected in (
+                ('8 Lantern Rd, Exampleford AB1 2AE, United Kingdom', PLACE.lat, 'notice-accepted'),
+                ('Exampleford AB1 2AE, United Kingdom', PLACE.lat, 'google-primary-conflict'),
+                ('8 Lantern Rd, Exampleford AB1 2AE, United Kingdom', PLACE.lat + .001, 'google-primary-conflict')):
+            with self.subTest(address=address, lat=lat):
+                self.setUp()
+                place = self.saved_panel(address=address)
+                self.offline.primary.return_value = replace(place, lat=lat)
+                found = context(self.work, NUMBER)
+                update(self.work, found, fields=dict(found[1]['fields'], maps_point='approved_saved_point'))
+                self.assertEqual(self.notice(), expected)
+                self.assertEqual(len(self.sent), int(expected == 'notice-accepted'))
 
     def test_technical_failure_preserves_other_unresolved_fields(self):
         self.journal('technical')
@@ -250,22 +465,21 @@ class DecisionFirst(unittest.TestCase):
         self.assertGreater(result['metres'], 10)
         self.assertFalse(material(result))
 
-    def test_closed_diagnostic_reimport_only_reopens_for_new_material(self):
+    def test_held_diagnostic_reimport_only_restarts_for_new_material(self):
         self.journal('ambiguous', with_panel=False)
         before = context(self.work, NUMBER)
-        self.notice()
         issue = self.api.issues[NUMBER]
         from bass_maps_followthrough import read_journal
 
-        closed = read_journal(issue, self.api.comments[NUMBER], VENUE)
-        case = [VENUE, closed['binding'], 'e' * 64, 0, []]
-        self.assertEqual(initial_state(issue, case, *before[3:], closed), closed)
+        held = read_journal(issue, self.api.comments[NUMBER], VENUE)
+        case = [VENUE, held['binding'], 'e' * 64, 0, []]
+        self.assertEqual(initial_state(issue, case, *before[3:], held), held)
         url = ('https://www.google.com/maps/place/Lantern+Arms/@52.1,-1.5,17z/'
                'data=!1s0x111:0x1505!8m2!3d52.10012!4d-1.5')
-        changed = [VENUE, closed['binding'], 'f' * 64, PIN, [[PIN, DAY.isoformat(), url]]]
-        reassessed = initial_state(issue, changed, *before[3:], closed)
+        changed = [VENUE, held['binding'], 'f' * 64, PIN, [[PIN, DAY.isoformat(), url]]]
+        reassessed = initial_state(issue, changed, *before[3:], held)
         self.assertTrue(reassessed['material'])
-        self.assertNotEqual(reassessed['generation'], closed['generation'])
+        self.assertNotEqual(reassessed['generation'], held['generation'])
 
     def pair(self, *, legacy=False):
         issue = self.api.issues[NUMBER]

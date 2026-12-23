@@ -7,9 +7,10 @@ import json
 from pathlib import Path
 import re
 
+from bass_maps_assessment import visitor_approval
 from bass_maps_case_intake import case_identity, issue_comment, issue_number
 from bass_maps_followthrough import read_journal
-from bass_maps_owner import context, reconcile, reconciliation_token, review
+from bass_maps_owner import comparison_recovery, context, place_from_panel, reconcile, reconciliation_token, review
 from bass_pin_review import DUPLICATE, PAIR_LEGACY_OPENING, PAIR_PREVIOUS_OPENING, PAIR_QUESTION
 from directory_release import read_json
 from tests.rehearse_maps_inventory import load_fixture, public_snapshot
@@ -130,7 +131,7 @@ def identity(issue, comments):
                 anchored=bool(anchored), pair=DUPLICATE.findall(issue['body']))
 
 
-def rehearse(issues, comments, number, bundle, registry, day):
+def rehearse(issues, comments, number, bundle, registry, day, *, simulate_comparison=False, census_only=False):
     sent = []
     api = Inventory(issues, comments, number)
     work = workflow(api, bundle, registry, sent)
@@ -138,6 +139,29 @@ def rehearse(issues, comments, number, bundle, registry, day):
     issue, thread = api.issues[number], api.comments[number]
     before = identity(issue, thread)
     original_body = issue['body']
+    original_thread = deepcopy(thread)
+    visitor_reads = []
+    if simulate_comparison:
+        found = context(work, number)
+        mode = comparison_recovery(found) if found else None
+        if not mode:
+            raise ValueError(f'Issue #{number} has no eligible comparison to simulate')
+        report = found[1]['google_primary']
+        place = place_from_panel(report['panels'][0] if mode == 'pin' else report['problems'][0]['observation'])
+
+        def primary(row, _location, _entry, _registry, cid):
+            if row != found[3] or cid not in (None, place.cid):
+                raise AssertionError('Unexpected browser evidence request')
+            return place
+
+        def visitor(row, location, approval, _site):
+            if (row != found[3] or location != found[4]
+                    or approval != visitor_approval(place, allow_country_suffix=True)):
+                raise AssertionError('Unexpected visitor verification request')
+            visitor_reads.append(approval)
+
+        work.visitor = visitor
+        evidence.primary = primary
 
     def run():
         try:
@@ -145,9 +169,9 @@ def rehearse(issues, comments, number, bundle, registry, day):
         except (KeyError, ValueError, LookupError, RuntimeError, TypeError) as error:
             return f'held:{type(error).__name__}'
 
-    result = run()
+    result = 'census-only' if census_only else run()
     counts = len(api.writes), len(sent)
-    repeat = run()
+    repeat = 'census-only' if census_only else run()
     repaired = 'pair-body' in api.writes
     labels = [label['name'] for label in issue.get('labels', [])]
     question = sent[0]['body'] if sent else None
@@ -174,11 +198,14 @@ def rehearse(issues, comments, number, bundle, registry, day):
                 unresolved_fields=unresolved, action=result, subject=sent[0]['subject'] if sent else None,
                 question=question, repeat=repeat, repeat_writes=len(api.writes) - counts[0],
                 repeat_emails=len(sent) - counts[1], original_body_unchanged=issue['body'] == original_body,
+                original_comments_unchanged=thread[:len(original_thread)] == original_thread,
                 duplicate_presentation_repaired=repaired,
                 duplicate_evidence_unchanged=(issue['body'].partition('\n\n')[2] ==
                                               original_body.partition('\n\n')[2]) if repaired else None,
                 release_unchanged=(work.bundle, work.registry) == (bundle, registry),
-                verification='Recorded evidence only. Live Maps, GitHub and Pages were unavailable in this rehearsal.')
+                simulated_visitor_reads=len(visitor_reads),
+                verification=('Captured evidence and simulated browser, visitor, Pages, GitHub and email.'
+                              if simulate_comparison else 'Recorded evidence only. No external effects.'))
 
 
 def rehearse_formatting(issues, comments, number, bundle, registry, place):
@@ -222,11 +249,15 @@ def main():
     parser.add_argument('--issues', type=Path, required=True)
     parser.add_argument('--comments', type=Path, required=True)
     parser.add_argument('--issue', type=int)
+    parser.add_argument('--simulate-comparison', type=int, action='append', default=[], metavar='ISSUE',
+                        help='Simulate fresh evidence for this original. Other issues are census-only.')
     parser.add_argument('--formatting-panel', type=Path,
                         help='Rehearse token-guarded retirement using a recorded NamedPlace JSON object')
     args = parser.parse_args()
     if args.formatting_panel and args.issue is None:
         parser.error('Formatting retirement requires exactly one --issue')
+    if args.formatting_panel and args.simulate_comparison:
+        parser.error('Select either formatting retirement or comparison simulation.')
     issues, comments = load_fixture(args.issues, args.comments)
     if any(not issue_number(issue) or issue.get('comments') != len(comments[str(issue['number'])]) for issue in issues):
         parser.error('Provide complete REST issue and comment records for every issue.')
@@ -235,6 +266,9 @@ def main():
         if args.issue not in numbers:
             parser.error('The selected issue must be present in the inventory.')
         numbers = [args.issue]
+    targets = set(args.simulate_comparison)
+    if not targets <= set(numbers):
+        parser.error('Each simulated comparison must be in the selected inventory.')
     before = public_snapshot()
     bundle = read_json(ROOT / 'directory-release.json')
     registry = read_json(ROOT / 'venue-registry.json')
@@ -243,7 +277,9 @@ def main():
         report = rehearse_formatting(issues, comments, args.issue, bundle, registry, place)
     else:
         day = date.today()
-        report = [rehearse(issues, comments, number, bundle, registry, day) for number in sorted(numbers)]
+        report = [rehearse(issues, comments, number, bundle, registry, day,
+                           simulate_comparison=number in targets, census_only=bool(targets and number not in targets))
+                  for number in sorted(numbers)]
     print(json.dumps(report, indent=2))
     if public_snapshot() != before:
         raise AssertionError('Release files changed during rehearsal')

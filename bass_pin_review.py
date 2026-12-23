@@ -7,7 +7,8 @@ import re
 from time import sleep
 
 from bass_maps_assessment import (PIN_REVIEW_METRES, address_from_panel, checked_panel, different_directions,
-                                  observation_time, published_details, visitor_approval)
+                                  observation_time, panel_details, published_details, reviewed_building_gap,
+                                  reviewed_building_pin, visitor_approval)
 from bass_maps_case_evidence import RELEASE_LINK, link, literal, plain
 from bass_maps_case_intake import Intake, case_identity, issue_comment, issue_number
 from bass_maps_cases import HEX, VENUE, digest, signatures
@@ -57,7 +58,13 @@ DIRECTORY_ADDRESS_HOLD = 'The publisher needs a full business street address at 
 def compare(evidence, row, location, entry, registry):
     """Return a comparison or a diagnostic. A diagnostic cannot authorize a question."""
     try:
-        place, panel = checked_panel(evidence, row, location, entry, registry)
+        saved_building = bool(accepted_cid(location) and reviewed_building_pin(location, entry))
+        place, panel = checked_panel(evidence, row, location, entry, registry,
+                                     allow_country_suffix=saved_building)
+        if (saved_building and place.address.endswith(', United Kingdom')
+                and (place.cid != accepted_cid(location) or panel['postcode'] != row['postcode']
+                     or different_directions(row, location, panel))):
+            panel = panel_details(place)
     except (EvidenceHold, MapsHold) as error:
         problem = evidence_problem(None, error)
         observation = problem.get('observation', {})
@@ -558,15 +565,22 @@ def proposal_for(workflow, row, location, panel):
     address = address_from_panel(panel)
     listing = location.get('google_listing') or {}
     if different_directions(row, location, panel) and panel['street']:
-        return 'postal_directions', dict(address=dict(address, named_place=digest(visitor_approval(place)))), None
+        return 'postal_directions', dict(address=dict(address, named_place=digest(visitor_approval(
+            place, allow_country_suffix=place.cid == accepted_cid(location))))), None
     if panel['postcode'] != row['postcode'] or not panel['street']:
         return None, {}, DIRECTORY_ADDRESS_HOLD
+    if review := reviewed_building_gap(row, location, workflow.registry['venues'][row['venue_id']], panel):
+        try:
+            verify_within(workflow, row, location, panel)
+        except MapsHold:
+            return None, {}, VISITOR_HOLD
+        return 'maps_point', dict(reviewed_pin=review), None
     if (not publishable_maps_point(workflow.root, row, point)
             or location.get('premises_precision') in ('building', 'site') or 'visitor_hint' in location):
         return None, {}, 'The move needs a premises or override review before a pin-only correction can be offered.'
     if not listing:
         return 'maps_link', dict(address=address, checked={place.cid: place}), None
-    approval = visitor_approval(place)
+    approval = visitor_approval(place, allow_country_suffix=True)
     if approval['google_link'] != listing:
         return None, {}, 'The panel and public Maps link need a common verified CID.'
     try:
@@ -581,7 +595,7 @@ def verify_within(workflow, row, location, panel):
 
     point = panel['marker']
     place = NamedPlace(panel['cid'], panel['name'], panel['address'], point['lat'], point['lng'], panel['place_id'])
-    approval = visitor_approval(place)
+    approval = visitor_approval(place, allow_country_suffix=True)
     if approval['google_link'] != location['google_listing']:
         raise MapsHold('google-primary-ambiguous-visitor-link-mismatch')
     workflow.visitor(row, location, approval, LIVE_URL + '/')
@@ -876,6 +890,20 @@ class PinCases(Intake):
                            if question else None)
         decision = (previous or {}).get('last_owner_disposition') or {}
         prior_panel = (previous or {}).get('google_primary') or {}
+        if (kwargs.get('reviewed_pin') and closed and not question and previous and previous['status'] == 'complete'
+                and previous['binding'] == binding and not previous['material']
+                and all(value in SETTLED for value in previous['fields'].values())
+                and decision.get('field') == 'maps_point' and decision.get('action') == 'retained'
+                and owner and decision.get('owner') == receipt_key(issue, owner)
+                and verified_original(self.workflow, issue, owner)
+                and previous['fields']['maps_point'] == 'owner_retained'
+                and prior_panel.get('panels') == [panel] and not prior_panel.get('problems')
+                and prior_panel.get('current') == published_details(row, location)
+                and not observed_cids(previous) - {panel['cid']}
+                and any(prior['binding'] == binding
+                        and (proposal := (prior.get('question') or {}).get('proposal') or {}).get('review_only')
+                        and proposal.get('evidence') == digest(panel) for prior in states)):
+            return number, 'closed-preserved'
         new_exact = bool(panel and panel.get('postcode') and panel not in prior_panel.get('panels', []))
         if closed and decision.get('action') == 'published':
             return number, self.lead(issue, comments, fingerprint, report) if new_exact and material(result) else 'closed-preserved'
@@ -1008,7 +1036,7 @@ class PinCases(Intake):
         if previous and previous['binding'] == binding:
             protected_point = fields['maps_point'] == 'approved_saved_point'
             fields.update(previous['fields'])
-            if protected_point:
+            if protected_point and fields['maps_point'] != 'owner_retained':
                 fields['maps_point'] = 'approved_saved_point'
         else:
             fields.update(postal_directions='source_preserved', maps_name='evidence_retained',
@@ -1022,6 +1050,11 @@ class PinCases(Intake):
             if field in ('maps_link', 'maps_point'):
                 if field == 'maps_link' and fields['maps_link'] != 'owner_retained':
                     question = make_question(current, field, **kwargs, pin_review=True)
+                elif kwargs.get('reviewed_pin') and fields['maps_point'] not in {
+                        'owner_retained', 'retained_reviewed_point', 'exact_visitor_readback'}:
+                    question = make_question(current, field, **kwargs, pin_review=True,
+                                             observation=dict(panel=panel, at=result['at']))
+                    fields['maps_point'] = 'checked_marker_disagreement'
                 elif field == 'maps_point' and (fields['maps_point'] not in
                         {'approved_saved_point', 'retained_reviewed_point', 'exact_visitor_readback'}
                         and (fields['maps_point'] != 'owner_retained'
@@ -1035,6 +1068,8 @@ class PinCases(Intake):
         if question:
             field = question['field']
         if question and prior_proposal(states, binding, question):
+            if question['proposal'].get('review_only'):
+                fields['maps_point'] = 'approved_saved_point'
             question = None
             hold = 'The same proposal is already in this issue history. Fresh evidence is needed.'
         status = result['status']

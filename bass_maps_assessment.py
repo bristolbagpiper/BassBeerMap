@@ -3,8 +3,8 @@
 from datetime import datetime, timezone
 import re
 
-from bass_maps_case_evidence import plain
-from directory_release import distance_metres, point_valid
+from bass_maps_case_evidence import plain, source
+from directory_release import active_evidence, distance_metres, point_valid
 from venue_owner_intent import POSTCODE, google_cid, postcode, words
 from venue_owner_maps import PLACE_ID, MapsHold, cid_url, listing_cid
 
@@ -122,12 +122,12 @@ def require_full_panel(panel):
 
 def checked_panel(evidence, row, location, entry, registry, cid=None, *, full=False, allow_country_suffix=False):
     place = evidence.maps_primary(row, location, entry, registry, cid)
+    saved = listing_cid((location.get('google_listing') or {}).get('maps_url'))
     details = panel_details(place, allow_country_suffix=allow_country_suffix)
     if cid is not None and details['cid'] != cid:
         raise MapsHold('google-primary-ambiguous-requested-cid-changed')
     if not details['postcode']:
         directions = location.get('directions_address') or {}
-        saved = listing_cid((location.get('google_listing') or {}).get('maps_url'))
         if (saved != place.cid or details['outward_postcode'] != published_postcode(row, location).split()[0].upper()
                 or words(details['street']) != words(directions.get('street') or '')
                 or not re.match(r'^\d', details['street'])
@@ -149,6 +149,34 @@ def visitor_approval(place, *, allow_country_suffix=False):
 
 def address_from_panel(panel):
     return {key: panel[key] for key in ('street', 'postcode', 'address', 'cid', 'link')}
+
+
+def reviewed_building_pin(location, entry):
+    point = {axis: location[axis] for axis in ('lat', 'lng')}
+    pin = entry.get('verified_pin') or {}
+    review = pin.get('premises_review') or {}
+    building = source(review.get('building_url'))
+    if (location.get('precision') != 'venue' or location.get('premises_precision') != 'building'
+            or review.get('precision') != 'building' or review.get('point') != point or not building
+            or not review.get('venue_key') or review['venue_key'] != entry.get('current_key')
+            or not any(item.get('source') == 'reviewed-premises-location'
+                       and item.get('reference_coordinate') == point and item.get('url') == review['building_url']
+                       for item in active_evidence(pin))):
+        return None
+    return review
+
+
+def reviewed_building_gap(row, location, entry, panel):
+    review = reviewed_building_pin(location, entry)
+    if (not review or any(item.get('google_point') == review['point'] for item in entry.get('maps_point_approvals', []))
+            or not panel.get('postcode') or panel['postcode'] != row['postcode']
+            or not street_parts(panel.get('street') or '') or different_directions(row, location, panel)
+            or panel['link'] != (location.get('google_listing') or {}).get('maps_url')
+            or (point_valid(previous := review.get('previous_point'))
+                and distance_metres(previous, panel['marker']) <= PIN_REVIEW_METRES)
+            or not PIN_REVIEW_METRES < distance_metres(location, panel['marker']) <= 50):
+        return None
+    return review
 
 
 def same_street(left, right, *, locality=''):

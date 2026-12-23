@@ -8,6 +8,7 @@ import tempfile
 
 from bass_maps_assessment import (PIN_REVIEW_METRES, address_from_panel, address_street, checked_panel, different_directions,
                                   observation_time, panel_details, published_details, published_postcode,
+                                  reviewed_building_gap, reviewed_building_pin,
                                   repeated_postcode_agrees, same_street, split_panel_street, visitor_approval)
 from bass_maps_case_evidence import link, linked_sources, literal, plain, references, source
 from bass_maps_case_intake import EVIDENCE, MARKER, PRESENTATION, RECORD, case_identity, issue_comment, issue_number
@@ -17,6 +18,7 @@ from bass_maps_direct import (ADDRESS_QUALIFIER, identity_check_pending, intent 
 from bass_maps_followthrough import (JOURNAL, SETTLED, accepted_cid, actual_check, check_history, field_decisions,
                                     initial_state, journal_comment, journal_states, read_journal, request_for)
 from bass_maps_lifecycle import MAX_ATTEMPTS, advance, due, evidence_scope, journal_retry
+from bass_maps_panel import saved_pub_title_variant
 import bass_maps_owner_pin as owner_pin
 from directory_release import distance_metres, point_valid, venue_key
 import directions_policy as directions
@@ -129,6 +131,13 @@ def question_current(found, question):
     _, state, _, row, location, entry = found
     current = (state['binding'] == signatures(row, location)['binding_signature']
                and question_scope(state, location, question['field']) == question['scope'])
+    proposal = question.get('proposal') or {}
+    if current and proposal.get('review_only'):
+        report = state.get('google_primary') or {}
+        panels = report.get('panels', [])
+        return (report.get('current') == published_details(row, location) and not report.get('problems')
+                and len(panels) == 1 and proposal['evidence'] == digest(panels[0])
+                and bool(reviewed_building_gap(row, location, entry, panels[0])))
     if not current or not (question.get('proposal') or {}).get('explicit_pin_cid'):
         return current
     report = state.get('google_primary') or {}
@@ -317,6 +326,10 @@ def reply_scope(body, question, *, location=None):
 
 def scoped_reply(body, question):
     reply = body.strip().rstrip('.!').strip()
+    proposal = question['proposal']
+    if proposal.get('review_only') and re.fullmatch(
+            r'(?:please )?request (?:a )?pin review', reply, re.I):
+        return {'action': 'review-pin', 'field': 'maps_point'}
     if '\n' in reply or '\r' in reply:
         return None
     field = question['field']
@@ -328,7 +341,6 @@ def scoped_reply(body, question):
                     ) or reply.casefold() == question['retain'].casefold():
         return retain
     if APPROVAL.fullmatch(reply):
-        proposal = question['proposal']
         if proposal.get('explicit_pin_cid') or proposal['action'] in ('choose-maps-link', 'compare'):
             return None
         return dict(proposal)
@@ -431,7 +443,7 @@ def pin_move_reply(proposal):
 
 
 def make_question(found, field, *, address=None, checked=None, point=None, pin_review=False, observation=None,
-                  explicit_pin_cid=False):
+                  explicit_pin_cid=False, reviewed_pin=None):
     issue, state, _, row, location, entry = found
     current_cid = accepted_cid(location)
     listing = location.get('google_listing') or {}
@@ -452,6 +464,11 @@ def make_question(found, field, *, address=None, checked=None, point=None, pin_r
                 else 'Which street and postcode should visitors use?')
         proposal = dict(action='compare', evidence=digest(observation['panel']))
         text = f'{call} Reply **keep existing** or describe what needs correcting on this issue.'
+        if reviewed_pin:
+            proposal['review_only'] = True
+            text = ('I recommend keeping the reviewed building pin. The Google marker alone does not establish a '
+                    'better arrival point for visitors. Reply **keep existing** or **request pin review**. '
+                    'A review request does not authorise moving the pin. You can add visitor evidence in a separate comment.')
         alternative = ''
     elif field == 'postal_directions':
         keep = 'Keep the published directions' if published else 'Leave the directions address blank'
@@ -541,7 +558,12 @@ def make_question(found, field, *, address=None, checked=None, point=None, pin_r
         if field == 'postal_directions':
             observed += '\n\nThis decision covers visitor directions only. The PDF listing, pin and Maps link stay as published.'
         elif field == 'maps_point':
-            observed += '\n\nThe PDF listing, visitor directions and Maps link stay as published.'
+            if reviewed_pin:
+                saved_point = link('Saved point', f'https://www.google.com/maps?q={location["lat"]},{location["lng"]}')
+                evidence = link('building reviewed for the saved pin', reviewed_pin['building_url'])
+                observed += f'\n\n**Premises evidence:** The {saved_point} was checked against the {evidence}.'
+            else:
+                observed += '\n\nThe PDF listing, visitor directions and Maps link stay as published.'
         facts = f'{facts}\n\n{observed}'
     text = f'### Owner decision — {label}\n\n{facts}\n\n{text}\n\n{prompt}'.rstrip()
     identifier = digest([issue['id'], state['revision'] + 1, field, scope, proposal, text])
@@ -1394,7 +1416,8 @@ def authorize(workflow, payload, evidence=None):
         if not proposal_current(workflow, found, reply):
             return None
     scope = reply_scope(reply['body'], question, location=location)
-    if not scope or scope['action'] == 'retain' or payload['intent'] != {'action': scope['action']}:
+    if (not scope or (question.get('proposal') or {}).get('review_only') or scope['action'] == 'retain'
+            or payload['intent'] != {'action': scope['action']}):
         return None
     if relies_on_split_direction_error(state, scope):
         return None
@@ -1845,6 +1868,15 @@ def handle_reply(workflow, found, reply, evidence, publish, today, *, scheduled=
             update(workflow, found, status='publisher_review', question=None)
         return 'superseded'
     scope = reply_scope(reply['body'], question, location=location)
+    if scope and scope['action'] == 'review-pin':
+        if context(workflow, number) != found:
+            return 'superseded'
+        workflow.assert_main()
+        recorded = workflow.record(number, 'ack', key, 'The request is held for a premises review. The saved point '
+                                   'is tied to a reviewed building. Please add evidence of the visitor entrance or '
+                                   'arrival point on this issue so the publisher can compare it with the building review.',
+                                   question['id'])
+        return 'clarification-recorded' if recorded else 'already-recorded'
     if not scope:
         label = {'postal_directions': 'directions street and postcode', 'maps_link': 'Maps visitor link',
                  'maps_point': 'saved pin'}[question['field']]
@@ -1936,7 +1968,8 @@ def scheduled_work(workflow, found, day, *, allow_mail, duplicates):
 
     status = state['status']
     reply = latest_owner(issue, comments)
-    if reply and owner_pin.coordinates(reply['body']) and status != 'complete':
+    review_only = ((state.get('question') or {}).get('proposal') or {}).get('review_only')
+    if reply and owner_pin.coordinates(reply['body']) and status != 'complete' and not review_only:
         if owner_pin.disposed(state, receipt_key(issue, reply)):
             return 'direct-remaining-held'
         if owner_pin.approval_for(entry, issue, reply):
@@ -1996,6 +2029,8 @@ def scheduled_work(workflow, found, day, *, allow_mail, duplicates):
             scope = reply_scope(reply['body'], question, location=location)
             if not scope or proposal.get('action') == 'retain':
                 return 'reply-scope-held'
+            if scope['action'] == 'review-pin' and receipts(comments).get(('ack', key)) == question['id']:
+                return 'pin-decision-blocked'
             if scope['action'] != 'retain' and (state.get('google_revalidation') and proposal.get('pin_review')
                                                or row['venue_id'] in duplicates and
                                                question['field'] in ('maps_link', 'maps_point')):
@@ -2166,6 +2201,12 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
             from bass_maps_interpretation import recover_closed
 
             return recover_closed(workflow, number, event) or 'ignored'
+        if notice_only:
+            venue = candidates(workflow.api, include_closed=True).get(number)
+            closed = bound_context(workflow, number, venue, allow_closed=True)
+            if (closed and closed[0]['state'] == 'closed' and closed[0].get('state_reason') == 'completed'
+                    and bot(closed[0].get('closed_by')) and verified_title_closure(closed)):
+                return 'no-owner-decision-needed'
         return 'ignored'
     issue, state, _, row, location, entry = found
     if is_owner_pin:
@@ -2220,6 +2261,8 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
         return 'edited-reply-held'
     if notice_only and state['status'] == 'complete' and state.get('google_reassessment'):
         return close(workflow, number, state) if all(value in SETTLED for value in state['fields'].values()) else 'reassessment-held'
+    if notice_only and state['status'] == 'complete' and verified_title_closure(found):
+        return close(workflow, number, state)
     if notice_only and (reply or state['status'] in ('complete', 'retained_readback') or
                         (state.get('google_reassessment') and latest_owner(issue, found[2]))):
         return 'existing-disposition-or-reply-held'
@@ -2280,10 +2323,17 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
         return 'evidence-check-scheduled'
     if owner and notice_only:
         return 'existing-disposition-or-reply-held'
-    if state.get('pin_review'):
-        return 'pin-review-awaiting-fresh-check'
     if row['venue_id'] in duplicates:
         return 'duplicate-evidence-held'
+    _, record = investigation(found)
+    if notice_only and not owner and (recovery := comparison_recovery(found)):
+        if not workflow.public():
+            return 'awaiting-readback'
+        return assess(workflow, found, evidence, allow_mail=allow_mail, notice_only=True, day=today, recovery=recovery)
+    if state.get('pin_review'):
+        return 'pin-review-awaiting-fresh-check'
+    if record and record['attempts'] >= MAX_ATTEMPTS:
+        return 'investigation-exhausted'
     if not workflow.public():
         return 'awaiting-readback'
     return assess(workflow, found, evidence, allow_mail=allow_mail, notice_only=notice_only, day=today)
@@ -2562,7 +2612,14 @@ def primary_panels(workflow, found, evidence):
         if cid in checked:
             continue
         try:
-            place, panel = checked_panel(evidence, row, location, entry, workflow.registry, cid)
+            saved_building = bool(saved and cid is None and location.get('premises_precision') == 'building')
+            place, panel = checked_panel(evidence, row, location, entry, workflow.registry, cid,
+                                         allow_country_suffix=saved_building)
+            if (saved_building and place.address.endswith(', United Kingdom')
+                    and not saved_pub_title_variant(place, row, location)
+                    and not (place.cid == saved and reviewed_building_pin(location, entry)
+                             and panel['postcode'] == row['postcode'] and not different_directions(row, location, panel))):
+                panel = panel_details(place)
         except (EvidenceHold, MapsHold) as error:
             problems.append(evidence_problem(cid, error))
         else:
@@ -2600,12 +2657,13 @@ def prior_material_hold(state):
             or (state.get('google_primary') or {}).get('outcome') == 'google_primary_conflict')
 
 
-def ambiguous_assessment(found, problems, fields, reasons):
+def ambiguous_assessment(found, problems, fields, reasons, *, previously_closed=False):
     _, state, _, row, location, entry = found
     if not any(item['kind'] == 'ambiguous' for item in problems):
         reasons.append('The exact business panel was unavailable. The comparison can be retried.')
         return 'google_primary_unavailable', None
-    reasons.extend(secondary_disagreements(row, location, entry))
+    secondary = secondary_disagreements(row, location, entry)
+    reasons.extend(secondary)
     checks = check_history(state)
     if (prior_material_hold(state) or state['material']
             or any(category in ('identity_conflict', 'pin_conflict') for check in checks
@@ -2613,13 +2671,14 @@ def ambiguous_assessment(found, problems, fields, reasons):
             or any(item['reason'] == 'google-primary-ambiguous-candidate-limit' for item in problems)):
         reasons.append('The ambiguous result leaves a recorded material lead unresolved.')
         return 'google_primary_ambiguous', None
-    if (state['visits'] >= MAX_RECHECKS and len(checks) == MAX_RECHECKS
+    if secondary:
+        return 'google_primary_conflict', None
+    if (previously_closed and state['visits'] >= MAX_RECHECKS and len(checks) == MAX_RECHECKS
             and all(actual_check(check) for check in checks)):
         for field, value in fields.items():
             if value not in SETTLED:
                 fields[field] = 'evidence_retained'
-        reasons.append('Two completed targeted checks and the available supplementary records establish no material correction.')
-        reasons.append('Google business identity and visitor details remain unconfirmed. The existing settings are retained.')
+        reasons.append('The retrospective check leaves the already closed issue without a supported correction.')
         return 'google_primary_inconclusive', None
     reasons.append('The evidence does not yet establish an exact business panel for comparison.')
     return 'google_primary_ambiguous', None
@@ -2633,14 +2692,95 @@ def panels_disagree(left, right):
             or distance_metres(left['marker'], right['marker']) > 50)
 
 
+def place_from_panel(panel):
+    marker = panel['marker']
+    return NamedPlace(panel['cid'], panel['name'], panel['address'], marker['lat'], marker['lng'], panel.get('place_id', ''))
+
+
+COMPARISON_RECHECK_HELD = 'The targeted comparison could not confirm the recorded premises evidence.'
+
+
+def title_leads_agree(found, place):
+    issue, state, comments, row, location, entry = found
+    if (not saved_pub_title_variant(place, row, location) or observed_cids(state) - {place.cid}
+            or secondary_disagreements(row, location, entry)
+            or any(value.startswith(('checked_', 'independent_postal_')) for value in state['fields'].values())):
+        return False
+    code = published_postcode(row, location).replace(' ', '').upper()
+    for prior in journal_states(issue, comments, state['venue']):
+        if any((cid != place.cid or (name and name not in {norm(place.title), norm(row['pub_name'])})
+                or (lat is not None or lng is not None) and (
+                    not point_valid(point := {'lat': lat, 'lng': lng})
+                    or distance_metres(point, location) > PIN_REVIEW_METRES)
+                or set(filter(None, codes.split(','))) - {code})
+               for _, cid, name, lat, lng, codes in prior['material']):
+            return False
+        if any(category == 'trading_conflict' or
+               category in ('identity_conflict', 'pin_conflict') and (
+                   feature(url) != place.cid or category == 'pin_conflict' and (
+                       not (marker := named_marker(url)) or distance_metres(marker, location) > PIN_REVIEW_METRES))
+               for check in check_history(prior) for category, url in check['observations']):
+            return False
+        report = prior.get('google_primary') or {}
+        if (prior.get('question') or report.get('outcome') == 'google_primary_conflict'
+                or any(place_from_panel(panel) != place for panel in report.get('panels', []))):
+            return False
+        for problem in report.get('problems', []):
+            if problem['kind'] == 'technical':
+                continue
+            observed = problem.get('observation') or {}
+            if (problem['reason'] != 'google-primary-ambiguous-venue-name-or-premises-unmatched'
+                    or observed.get('kind') != 'business' or not point_valid(observed.get('marker'))):
+                return False
+            other = place_from_panel(observed)
+            if not saved_pub_title_variant(other, row, location) or norm(other.title) != norm(place.title):
+                return False
+    return True
+
+
+def comparison_recovery(found):
+    """Admit a targeted read of an existing exact lead through the owner-only route."""
+    _, state, _, row, location, entry = found
+    report = state.get('google_primary') or {}
+    if (state['status'] != 'publisher_review' or state.get('last_owner_disposition')
+            or report.get('current') != published_details(row, location)
+            or COMPARISON_RECHECK_HELD in report.get('reasons', [])):
+        return None
+    panels, problems = report.get('panels', []), report.get('problems', [])
+    if (state.get('pin_review') and state['fields']['maps_point'] == 'approved_saved_point'
+            and report.get('outcome') == 'google_primary_conflict' and len(panels) == 1 and not problems
+            and state['pin_review'].get('link') == accepted_cid(location)
+            and not observed_cids(state) - {panels[0]['cid']}
+            and reviewed_building_gap(row, location, entry, panels[0])):
+        return 'pin'
+    if state['material'] and not panels and len(problems) == 1 and report.get('outcome') == 'google_primary_ambiguous':
+        observed = problems[0].get('observation') or {}
+        if (observed.get('kind') == 'business' and point_valid(observed.get('marker'))
+                and all(observed.get(key) for key in ('cid', 'name', 'address'))
+                and title_leads_agree(found, place_from_panel(observed))):
+            return 'title'
+    return None
+
+
+def verified_title_closure(found):
+    _, state, _, row, location, _ = found
+    report = state.get('google_primary') or {}
+    panels = report.get('panels', [])
+    return (state['status'] == report.get('outcome') == 'complete' and state.get('evidence_retention')
+            and state['fields']['maps_link'] == 'exact_visitor_readback'
+            and all(value in SETTLED for value in state['fields'].values())
+            and report.get('current') == published_details(row, location)
+            and len(panels) == 1 and saved_pub_title_variant(place_from_panel(panels[0]), row, location))
+
+
 def panel_question(found, panel, at, fields):
     """Compare an exact business panel, independently of lookup and retry status."""
     _, state, _, row, location, entry = found
     if not panel.get('postcode'):
         return None
     marker = panel['marker']
-    place = NamedPlace(panel['cid'], panel['name'], panel['address'], marker['lat'], marker['lng'], panel['place_id'])
-    approval = visitor_approval(place)
+    place = place_from_panel(panel)
+    approval = visitor_approval(place, allow_country_suffix=True)
     observation = dict(panel=panel, at=at)
     directions = location.get('directions_address') or {}
     point = {key: location[key] for key in ('lat', 'lng')}
@@ -2650,6 +2790,7 @@ def panel_question(found, panel, at, fields):
         (directions.get('owner_reviewed') and (entry.get('reviewed_postal_address') or {}).get('review_url')))
     gap = distance_metres(location, marker) > PIN_REVIEW_METRES and not (
         fields['maps_point'] in {'owner_retained', 'approved_saved_point', 'retained_reviewed_point', 'exact_visitor_readback'} or
+        reviewed_building_pin(location, entry) or
         any(item.get('google_point') == point for item in entry.get('maps_point_approvals', [])))
     if gap:
         fields['maps_point'] = 'checked_marker_disagreement'
@@ -2657,13 +2798,15 @@ def panel_question(found, panel, at, fields):
         fields['maps_point'] = 'primary_agrees'
     if not state['material'] and not fields['maps_name'].startswith('checked_') and fields['maps_name'] != 'owner_retained':
         fields['maps_name'] = 'primary_agrees'  # The panel reader bound the business.
+    if postal and not panel['street']:
+        return None
     if postal:
         fields['postal_directions'] = 'checked_directions_change'
         address = (dict(address_from_panel(panel), named_place=digest(approval)) if panel['street'] else None)
         if fields['maps_link'] == 'no_verified_public_link' and not location.get('google_listing'):
             fields['maps_link'] = 'evidence_retained'
         return make_question(found, 'postal_directions', address=address, observation=observation)
-    if not gap:
+    if not gap or not panel['street']:
         return None
     if fields['postal_directions'] not in SETTLED:
         fields['postal_directions'] = 'primary_agrees'
@@ -2692,24 +2835,6 @@ def recorded_panel(found):
     return panels[0], report['at']
 
 
-def unsupported_comparison(found):
-    issue, state, comments, row, location, _ = found
-    report = state.get('google_primary') or {}
-    outcome = report.get('outcome')
-    history = journal_states(issue, comments, state['venue'])
-    checked_conflict = any((prior.get('google_primary') or {}).get('panels') or prior.get('question')
-                           for prior in history)
-    return (outcome in ('google_primary_ambiguous', 'google_primary_unavailable')
-            and not report.get('panels') and report.get('current') == published_details(row, location)
-            and not any(problem.get('kind') == 'technical' for problem in report.get('problems', []))
-            and not checked_conflict and not state.get('direct_decision')
-            and not state.get('last_owner_disposition') and not state.get('question')
-            and not state['material'] and not observed_cids(state)
-            and not any(value.startswith('checked_') for field, value in state['fields'].items() if field != 'maps_point')
-            and not any(category == 'trading_conflict' for check in check_history(state)
-                        for category, _ in check['observations']))
-
-
 def recorded_work(found, duplicates):
     issue, state, comments, row, location, _ = found
     fields = dict(state['fields'])
@@ -2728,8 +2853,6 @@ def recorded_work(found, duplicates):
                 and not any(value.startswith('checked_') for field, value in fields.items() if field != 'maps_point')
                 and not location.get('google_listing') and distance_metres(location, details['marker']) <= PIN_REVIEW_METRES):
             return {field: value if value in SETTLED else 'evidence_retained' for field, value in fields.items()}, None
-    if row['venue_id'] not in duplicates and unsupported_comparison(found):
-        return {field: value if value in SETTLED else 'evidence_retained' for field, value in fields.items()}, None
     return None
 
 
@@ -2742,13 +2865,8 @@ def resolve_recorded(workflow, found, work, *, allow_mail, notice_only):
         return 'superseded'
     fields, question = work
     if not question:
-        exact = recorded_panel(found)
-        reasons = [(
-            'The checked business and marker agree with the published visitor settings.'
-            if exact else 'The recorded lookup did not establish a match for this business or a supported correction.'
-        ) + ' The published listing and visitor settings stay as they are.']
-        report = dict(state['google_primary'], outcome='complete' if exact else 'google_primary_inconclusive',
-                      reasons=reasons)
+        reasons = ['The checked business and marker agree with the published visitor settings.']
+        report = dict(state['google_primary'], outcome='complete', reasons=reasons)
         updated = update(workflow, found, status='complete', fields=fields, due=None, google_primary=report,
                          google_material_hold=False, investigation=None, evidence_retention=retention(found, reasons))
         return close(workflow, number, updated)
@@ -2761,13 +2879,13 @@ def resolve_recorded(workflow, found, work, *, allow_mail, notice_only):
     return 'awaiting-original-owner-reply'
 
 
-def primary_decision(workflow, found, checked, problems, fields, reasons):
+def primary_decision(workflow, found, checked, problems, fields, reasons, *, previously_closed=False):
     _, state, _, row, location, entry = found
     if any(item['kind'] == 'technical' for item in problems):
         reasons.append('A technical failure prevented a complete Google comparison. The assessment can be retried.')
         return 'google_primary_technical', None
     if not checked or any(item['reason'] == 'google-primary-ambiguous-candidate-limit' for item in problems):
-        return ambiguous_assessment(found, problems, fields, reasons)
+        return ambiguous_assessment(found, problems, fields, reasons, previously_closed=previously_closed)
     saved = accepted_cid(location)
     saved_id = (location.get('google_listing') or {}).get('place_id')
     current = next((item for cid, item in checked.items()
@@ -2775,6 +2893,10 @@ def primary_decision(workflow, found, checked, problems, fields, reasons):
     place, panel = current or next(iter(checked.values()))
     if any(panels_disagree(panel, other) for _, other in checked.values()):
         reasons.append('Multiple exact Google panels disagree materially on the premises address or marker.')
+        return 'google_primary_conflict', None
+    if saved_pub_title_variant(place, row, location) and (
+            len(checked) != 1 or problems or not title_leads_agree(found, place)):
+        reasons.append('The title variation leaves separate premises evidence unresolved.')
         return 'google_primary_conflict', None
 
     if not panel['postcode']:
@@ -2799,10 +2921,12 @@ def primary_decision(workflow, found, checked, problems, fields, reasons):
     owner_link = (fields['maps_link'] == 'owner_retained'
                   or any(approval.get('google_link') == location.get('google_listing')
                          for approval in entry.get('maps_link_approvals', [])))
-    owner_pin = (fields['maps_point'] in {'owner_retained', 'approved_saved_point', 'retained_reviewed_point'}
+    building = reviewed_building_pin(location, entry)
+    owner_pin = (fields['maps_point'] in {'owner_retained', 'retained_reviewed_point', 'exact_visitor_readback'}
                  or any(item.get('google_point') == {axis: location[axis] for axis in ('lat', 'lng')}
                         for item in entry.get('maps_point_approvals', [])))
-    address = dict(address_from_panel(panel), named_place=digest(visitor_approval(place)))
+    approval = visitor_approval(place, allow_country_suffix=bool(current and saved))
+    address = dict(address_from_panel(panel), named_place=digest(approval))
     if fields['maps_name'] != 'owner_retained':
         fields['maps_name'] = 'primary_agrees'
     if owner_directions:
@@ -2810,13 +2934,13 @@ def primary_decision(workflow, found, checked, problems, fields, reasons):
             fields['postal_directions'] = 'reviewed_directions'
         reasons.append('The owner-reviewed directions remain in place.')
     elif different_directions(row, location, panel):
-        if not owner_pin and distance_metres(location, panel['marker']) > PIN_REVIEW_METRES:
+        if (not (owner_pin or building or fields['maps_point'] == 'approved_saved_point')
+                and distance_metres(location, panel['marker']) > PIN_REVIEW_METRES):
             fields['maps_point'] = 'checked_marker_disagreement'
         if not address['street']:
             reasons.append('The checked postcode differs from visitor directions and the panel lacks a usable street.')
             fields['postal_directions'] = 'checked_directions_change'
-            return 'owner_question', make_question(found, 'postal_directions',
-                                                    observation=dict(panel=panel, at=observation_time()))
+            return 'google_primary_conflict', None
         reasons.append('The checked panel has a materially different postcode or street for visitor directions.')
         fields['postal_directions'] = 'checked_directions_change'
         return 'owner_question', make_question(found, 'postal_directions', address=address)
@@ -2825,7 +2949,6 @@ def primary_decision(workflow, found, checked, problems, fields, reasons):
         reasons.append('The panel agrees with the effective directions postcode and shows no material street change.'
                        if panel['street'] else
                        'The panel confirms the postcode and supplies no usable street. The published street is retained.')
-    approval = visitor_approval(place)
     if not current and (saved or saved_id) and not owner_link:
         reasons.append('The panel establishes a checked visitor destination distinct from the published link.')
         fields['maps_link'] = 'checked_destination_change'
@@ -2849,12 +2972,28 @@ def primary_decision(workflow, found, checked, problems, fields, reasons):
 
     delta = distance_metres(location, panel['marker'])
     reasons.append(f'The checked marker is {delta:.0f} metres from the saved point.')
-    if owner_pin:
+    if len(checked) > 1 and not owner_link:
+        fields['maps_name'] = 'checked_identity_disagreement'
+        reasons.append('The checked panels still identify different Maps listings.')
+        return 'google_primary_conflict', None
+    if owner_pin or building or fields['maps_point'] == 'approved_saved_point':
+        if (not previously_closed and not owner_pin and delta > PIN_REVIEW_METRES
+                and location.get('premises_precision') == 'building'):
+            review = reviewed_building_gap(row, location, entry, panel)
+            if review and current and saved and len(checked) == 1 and not problems:
+                fields['maps_point'] = 'checked_marker_disagreement'
+                return 'owner_question', make_question(found, 'maps_point', reviewed_pin=review,
+                                                        observation=dict(panel=panel, at=observation_time()))
+            reasons.append('The reviewed building pin and Google marker differ. The evidence does not support a scoped comparison.')
+            return 'google_primary_conflict', None
         if fields['maps_point'] not in SETTLED:
             fields['maps_point'] = 'approved_saved_point'
         reasons.append('The reviewed or owner-retained point remains in place.')
     elif delta > PIN_REVIEW_METRES:
         fields['maps_point'] = 'checked_marker_disagreement'
+        if not panel['street']:
+            reasons.append('Google did not supply the business street needed to compare the two points.')
+            return 'google_primary_conflict', None
         if delta > 50 and current and saved and publishable_maps_point(workflow.root, row, panel['marker']):
             return 'owner_question', make_question(found, 'maps_point', address=address, point=approval)
         reasons.append('The checked marker differs from the saved point.')
@@ -2862,10 +3001,6 @@ def primary_decision(workflow, found, checked, problems, fields, reasons):
                                                 observation=dict(panel=panel, at=observation_time()))
     else:
         fields['maps_point'] = 'primary_agrees'
-    if len(checked) > 1 and not owner_link:
-        fields['maps_name'] = 'checked_identity_disagreement'
-        reasons.append('The checked panels still identify different Maps listings.')
-        return 'google_primary_conflict', None
     return 'complete', None
 
 
@@ -2883,7 +3018,7 @@ def primary_report(found, panels, problems, status, reasons):
                 supplementary_urls=list(dict.fromkeys(support))[:6])
 
 
-def assess(workflow, found, evidence, *, allow_mail, notice_only, refresh=None, reassessment=None, day=None):
+def assess(workflow, found, evidence, *, allow_mail, notice_only, refresh=None, reassessment=None, day=None, recovery=None):
     issue, state, *_ = found
     number = issue['number']
     if refresh is None:
@@ -2891,7 +3026,19 @@ def assess(workflow, found, evidence, *, allow_mail, notice_only, refresh=None, 
     fields = dict(state['fields'])
     checked, problems = primary_panels(workflow, found, evidence)
     reasons = []
-    status, question = primary_decision(workflow, found, checked, problems, fields, reasons)
+    previously_closed = bool(reassessment and issue['state'] == 'closed')
+    candidate = next(iter(checked.values()), None)
+    if recovery and (len(checked) != 1 or problems or (
+            recovery == 'title' and not saved_pub_title_variant(candidate[0], found[3], found[4])) or (
+            recovery == 'pin' and not reviewed_building_gap(*found[3:], candidate[1]))):
+        status = ('google_primary_technical' if any(problem['kind'] == 'technical' for problem in problems)
+                  else 'google_primary_conflict')
+        question = None
+    else:
+        status, question = primary_decision(workflow, found, checked, problems, fields, reasons,
+                                            previously_closed=previously_closed)
+    if recovery and status not in ('complete', 'owner_question'):
+        reasons.append(COMPARISON_RECHECK_HELD)
     if question and prior_proposal(journal_states(issue, found[2], state['venue']), state['binding'], question,
                                    generation=state['generation']):
         status, question = 'google_primary_conflict', None
@@ -2902,7 +3049,8 @@ def assess(workflow, found, evidence, *, allow_mail, notice_only, refresh=None, 
     report = primary_report(found, panel_data, problems, status, reasons)
     # The installed Windows V4 receipt verifier recognises publisher_review.
     # The exact held outcome and panel evidence live only on the GitHub case.
-    complete = status in ('complete', 'google_primary_partial_agreement', 'google_primary_inconclusive')
+    complete = status == 'complete' or (previously_closed and status in (
+        'google_primary_inconclusive', 'google_primary_partial_agreement'))
     held = not complete and status != 'owner_question'
     changes = dict(status='complete' if complete else 'publisher_review' if held else status, fields=fields,
                    question=question, due=None,
@@ -2918,7 +3066,8 @@ def assess(workflow, found, evidence, *, allow_mail, notice_only, refresh=None, 
     prior = state.get('google_primary') or {}
     if day is not None:
         scope, record = investigation(found)
-        changes['investigation'] = advance(record, scope, day, status.removeprefix('google_primary_')) if held else None
+        outcome = 'partial' if status == 'google_primary_partial_agreement' else status.removeprefix('google_primary_')
+        changes['investigation'] = advance(record, scope, day, outcome) if held else None
     if (held and state['status'] == 'publisher_review'
             and {key: value for key, value in prior.items() if key != 'at'} ==
                 {key: value for key, value in report.items() if key != 'at'}):

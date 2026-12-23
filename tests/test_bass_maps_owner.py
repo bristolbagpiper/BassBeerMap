@@ -498,7 +498,7 @@ class MapsOwnerTests(unittest.TestCase):
                        browser=payload['browser'], part=payload['part'], payload_sha256=digest(payload))
         self.assertIs(verify_receipt(receipt, payload, 21, 'offline-receipt'), receipt)
 
-    def test_partial_bench_panel_closes_without_full_readback_or_publication_authority(self):
+    def test_partial_bench_panel_holds_without_full_readback_or_publication_authority(self):
         self.case(BENCH)
         self.evidence.primary = None
         row = dict(self.work.registry['venues'][BENCH]['listing'], venue_id=BENCH)
@@ -507,7 +507,7 @@ class MapsOwnerTests(unittest.TestCase):
                            'Bench & Bar, 93 Christchurch St, Fenton, Stoke-on-Trent ST4',
                            location['lat'], location['lng'])
         with patch('bass_maps_panel.observe_primary', return_value=panel) as reader:
-            self.assertEqual(self.review(mail=True), 'closed')
+            self.assertEqual(self.review(mail=True), 'google-primary-partial-agreement')
             reader.assert_called_once()
             state = self.state()
             record = state['google_primary']
@@ -651,7 +651,7 @@ class MapsOwnerTests(unittest.TestCase):
             visit.assert_called_once()
         self.assertEqual(len(self.sent), 1)
 
-    def test_two_checks_can_finish_an_ambiguous_building_without_confirming_it(self):
+    def test_two_checks_do_not_finish_an_ambiguous_building_without_confirming_it(self):
         self.complete_targeted_checks(BLACK_BULL)
         observation = {'kind': 'building', 'name': '32 Post Street', 'address': '32 Post St, Godmanchester PE29 2AQ',
                        'cid': '123', 'marker': {'lat': 52.312, 'lng': -0.175}}
@@ -671,14 +671,14 @@ class MapsOwnerTests(unittest.TestCase):
             self.assertEqual(secondary_disagreements(*found[3:]), [])
         self.evidence.primary = lambda *_: (_ for _ in ()).throw(
             MapsHold('google-primary-ambiguous-building-panel', observation=observation))
-        self.assertEqual(self.review(mail=True), 'closed')
+        self.assertEqual(self.review(mail=True), 'google-primary-ambiguous')
         record = self.state()['google_primary']
-        self.assertEqual(record['outcome'], 'google_primary_inconclusive')
+        self.assertEqual(record['outcome'], 'google_primary_ambiguous')
         self.assertEqual(record['problems'][0]['observation'], observation)
         self.assertFalse(record['panels'])
-        self.assertEqual(self.state()['fields']['maps_link'], 'evidence_retained')
+        self.assertEqual(self.state()['status'], 'publisher_review')
         self.assertTrue(any('Non-authoritative Google observation' in comment['body'] for comment in self.api.comments))
-        self.assertEqual(self.review(mail=True), 'ignored')
+        self.assertEqual(self.review(mail=True), 'google-primary-ambiguous')
         self.assertFalse(self.sent or self.published)
 
     def test_google_only_link_approval_stages_exact_link_and_rejects_panel_drift(self):

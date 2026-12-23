@@ -204,7 +204,8 @@ def scope(workflow, found, reply, *, replay):
     saved_directions = location.get('directions_address') or {}
     pin = entry.get('verified_pin') or {}
     if (state['status'] != 'owner_question' or question.get('field') != 'maps_point'
-            or proposal.get('action') != 'compare' or question.get('maps_ai') or not owner.question_current(found, question)
+            or proposal.get('action') != 'compare' or proposal.get('review_only')
+            or question.get('maps_ai') or not owner.question_current(found, question)
             or state['fields']['maps_point'] not in {'check_marker_disagreement', 'checked_marker_disagreement'}
             or any(state.get(key) for key in ('direct_directions', 'readback_failure', 'retained_readback',
                                               'google_revalidation', 'evidence_failure'))

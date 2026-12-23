@@ -321,6 +321,27 @@ def _numbered_address(value, title=''):
     return None
 
 
+def saved_pub_title_variant(place, row, location):
+    """A town suffix may replace a generic pub suffix at the exact saved premises."""
+    town = _name(row['place_name'].partition(':')[0])
+    expected, observed = _name(row['pub_name']), _name(place.title)
+    if not town or observed[-len(town):] != town:
+        return False
+    base = observed[:-len(town)]
+    if not base or (base != expected and not (expected[-1:] in {('inn',), ('pub',)} and base == expected[:-1])):
+        return False
+    directions = location.get('directions_address') or {}
+    street = street_parts(directions.get('street') or '')
+    code = postcode(row['postcode'])
+    return bool(
+        street and street[0] and postcode(directions.get('postcode') or '') == code
+        and place.cid == listing_cid((location.get('google_listing') or {}).get('maps_url'))
+        and _numbered_address(place.address, place.title) == (street, code)
+        and location.get('precision') == 'venue' and location.get('premises_precision') == 'building'
+        and point_valid(location) and point_valid(place.point)
+        and distance_metres(location, place.point) <= PIN_REVIEW_METRES)
+
+
 def _non_business(rendered, route, locality):
     title, address = (_clean(rendered[key], limit) for key, limit in (('title', 160), ('address', 300)))
     if not title or (rendered['address'] and not address) or re.search(r'https?://|\bwww\.', title + ' ' + address, re.I):
@@ -689,7 +710,8 @@ def observe_primary(row, location, entry, registry, cid=None, *, browser=anonymo
             if saved_match and (alias := _name(stored.get('matched_name') if stored_bound else '')):
                 names.add(alias)
             name_matches = (_matches(place.title, names, locality) or
-                            (kind == 'hotel' and _hotel_name_matches(place.title, names, locality)))
+                            (kind == 'hotel' and _hotel_name_matches(place.title, names, locality)) or
+                            (kind == 'business' and saved_pub_title_variant(place, row, location)))
             if not name_matches or not _venue_match(place, row, location, locality, saved_match, saved_cid, kind):
                 raise MapsHold(AMBIGUOUS + 'venue-name-or-premises-unmatched', observation=observed)
 

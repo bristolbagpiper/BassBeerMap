@@ -38,11 +38,7 @@ on:
       - 'venue_postcode_review.py'
       - 'directory-release.json'
 
-permissions:
-  contents: read
-  deployments: read
-  pages: read
-  issues: write
+permissions: {}
 
 concurrency:
   group: directory-data
@@ -59,14 +55,19 @@ jobs:
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'issue_comment' &&
         github.event.workflow_run.head_repository.id == github.event.repository.id))
+    permissions:
+      contents: read
+      deployments: read
+      pages: read
+      issues: write
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
       - name: Validate the location register and embedded notices
@@ -97,14 +98,14 @@ jobs:
         run: python notify_location_review.py --report notification-report.json --state-seed location-alert-state.json --resolution "$UNCERTAIN_RESOLUTION" --homepage-resolution "$HOMEPAGE_RESOLUTION" --index-output location-review-report.md
       - name: Upload review report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: location-review-report
           path: |
             location-review-report.md
       - name: Make notification failures visible
         if: failure()
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const title = 'BassBeerMap location notification failed';
@@ -115,7 +116,7 @@ jobs:
             else await github.rest.issues.create({...context.repo, title, body});
       - name: Close recovered notification failures
         if: success() && steps.email.outputs.result != 'uncertain' && steps.email.outputs.homepage_delivery != 'held'
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const issues = await github.paginate(github.rest.issues.listForRepo, {...context.repo, state:'open'});

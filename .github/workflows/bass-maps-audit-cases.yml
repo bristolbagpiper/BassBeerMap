@@ -13,9 +13,7 @@ on:
         required: true
         type: string
 
-permissions:
-  contents: read
-  issues: write
+permissions: {}
 
 jobs:
   intake:
@@ -23,6 +21,9 @@ jobs:
       github.repository == 'bristolbagpiper/BassBeerMap' &&
       github.ref == 'refs/heads/main' && github.actor_id == '366681427' &&
       github.event.sender.id == 366681427 && github.run_attempt == '1'
+    permissions:
+      contents: read
+      issues: write
     concurrency:
       group: directory-data
       queue: max

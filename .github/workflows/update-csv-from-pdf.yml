@@ -12,11 +12,7 @@ on:
       - main
     paths: ["*.pdf"]
 
-permissions:
-  actions: write
-  contents: write
-  pages: write
-  issues: write
+permissions: {}
 
 concurrency:
   group: directory-data
@@ -27,6 +23,11 @@ concurrency:
 jobs:
   update-csv:
     if: github.actor != 'github-actions[bot]'
+    permissions:
+      actions: write
+      contents: write
+      pages: write
+      issues: write
     runs-on: ubuntu-latest
     timeout-minutes: 65
     outputs:
@@ -37,7 +38,7 @@ jobs:
       pin_review_release: ${{ steps.pages_release.outputs.directory_sha256 }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           # Queued jobs validate/publish against the latest main data, while
@@ -45,7 +46,7 @@ jobs:
           ref: main
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.13"
 
@@ -158,7 +159,7 @@ jobs:
       - name: Upload candidate validation and review artifacts
         id: candidate_artifact
         if: always() && steps.import_plan.outputs.import == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: directory-import-review
           path: candidate-release/
@@ -226,7 +227,7 @@ jobs:
 
       - name: Report Pages deployment failure
         if: failure() && steps.pages_release.outcome == 'failure'
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           EXPECTED_PAGES_COMMIT: ${{ steps.source_fingerprint.outputs.recovered_commit || steps.publication.outputs.commit }}
         with:
@@ -240,7 +241,7 @@ jobs:
 
       - name: Close recovered Pages deployment failures
         if: steps.pages_release.outcome == 'success'
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const { data: issues } = await github.rest.issues.listForRepo({...context.repo, state: 'open'});
@@ -271,7 +272,7 @@ jobs:
           steps.source_fingerprint.outputs.unchanged == 'true' &&
           (steps.pdf_review.outputs.pending == 'true' ||
            (steps.publication.outputs.state == 'published' && steps.publication.outputs.review_changed == 'true'))
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             await github.rest.actions.createWorkflowDispatch({
@@ -280,7 +281,7 @@ jobs:
 
       - name: Close resolved import alerts
         if: always() && steps.candidate_validation.outcome == 'success' && steps.publication.outcome == 'success' && steps.pages_release.outcome != 'failure'
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const { data: issues } = await github.rest.issues.listForRepo({...context.repo, state:'open'});
@@ -290,7 +291,7 @@ jobs:
 
       - name: Report rejected import
         if: failure() && steps.canonical_event.outputs.current != 'false' && (steps.source_fingerprint.outputs.unchanged != 'true' || inputs.allow_reindex || steps.google_resume.outcome == 'failure') && steps.publication.outcome != 'success' && steps.publication.outputs.validation_unconfirmed != 'true'
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const fs = require('fs');

@@ -175,7 +175,20 @@ def main(argv=None):
                       run_url=os.environ.get('AUDIT_RUN_URL', ''))
         write_json(args.status, result)
         code = 1
-    print(json.dumps(result, indent=2))
+    provider = result.get('provider')
+    counts = result.get('counts')
+    counts = counts if isinstance(counts, dict) else {}
+    summary = {
+        'provider': provider if provider in ('places-api', 'hermes-browser', 'hermes-local') else 'unknown',
+        'configured': result.get('configured') is True,
+        'locally_handled': result.get('locally_handled') is True,
+        'hard_failure': result.get('hard_failure') is True,
+        'counts': {key: counts[key] for key in (
+            'total', 'current', 'unchecked_or_stale', 'checked_this_run', 'review_count',
+            'requests_this_run', 'attempted_venue_count',
+        ) if type(counts.get(key)) is int and counts[key] >= 0},
+    }
+    print(json.dumps(summary, indent=2))
     return code
 
 

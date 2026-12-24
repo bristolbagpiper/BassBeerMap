@@ -194,6 +194,22 @@ def _identity_ok(item, title, ref_names):
     return any(name and name_matches(name, title, item.get('place_name', '')) for name in names)
 
 
+def _google_consent_url(url):
+    if not isinstance(url, str) or re.search(r'[\x00-\x20\x7f\\]', url):
+        return False
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    return parsed.scheme == 'https' and parsed.netloc.lower() in (
+        'consent.google.com', 'consent.google.com:443')
+
+
+def _consent_button_visible(dom):
+    return any(button.get('inViewport') is True for button in dom.get('consentButtons', [])
+               if isinstance(button, dict))
+
+
 def _consent_ref(snapshot):
     """Return a native snapshot ref only for an ordinary visible consent rejection."""
     text = str(snapshot.get('snapshot') or snapshot.get('text') or '')
@@ -264,21 +280,23 @@ def _resolve_page(browser, task_id, expected_name, expected_postcodes, ref_names
         if not snap.get('success'):
             raise BrowserStepError('Browser could not take a page snapshot')
         snap_text = str(snap.get('snapshot') or snap.get('text') or '')
-        on_consent = ('consent.google.com' in str(snap.get('url') or '').lower()
-                      or bool(re.search(r'before you continue|choose your privacy settings', snap_text, re.I)))
+        if GOOGLE_CHALLENGE.search(snap_text):
+            return {'category': 'unavailable', 'stop': True,
+                    'detail': 'Google presented an automated-traffic challenge'}
+        dom = _extract(browser, task_id)
+        on_consent = _google_consent_url(dom.get('url'))
+        snapshot_consent = _google_consent_url(snap.get('url'))
+        if (on_consent or snapshot_consent) and (
+                not on_consent or ('url' in snap and not snapshot_consent)):
+            return {'category': 'unavailable', 'stop': True,
+                    'detail': 'Google consent origin could not be verified'}
         if on_consent and consent_attempted:
             if consent_wait_deadline is None or time.monotonic() >= consent_wait_deadline:
                 return {'category': 'unavailable', 'stop': True, 'detail': 'Google consent screen stayed open'}
             time.sleep(min(1, max(0, consent_wait_deadline - time.monotonic())))
             continue
-        if GOOGLE_CHALLENGE.search(snap_text):
-            return {'category': 'unavailable', 'stop': True,
-                    'detail': 'Google presented an automated-traffic challenge'}
-        if on_consent and not consent_attempted:
-            dom = _extract(browser, task_id)
-            visible = any(x.get('inViewport') is True for x in dom.get('consentButtons', [])
-                          if isinstance(x, dict))
-            if not visible:
+        if on_consent:
+            if not _consent_button_visible(dom):
                 if consent_scrolls >= 3:
                     return {'category': 'unavailable', 'stop': True,
                             'detail': 'Google consent controls were not visible'}
@@ -293,8 +311,18 @@ def _resolve_page(browser, task_id, expected_name, expected_postcodes, ref_names
             fresh = _response(browser.browser_snapshot(full=False, task_id=task_id))
             if not fresh.get('success'):
                 raise BrowserStepError('Browser could not refresh the Google consent snapshot')
+            if GOOGLE_CHALLENGE.search(str(fresh.get('snapshot') or fresh.get('text') or '')):
+                return {'category': 'unavailable', 'stop': True,
+                        'detail': 'Google presented an automated-traffic challenge'}
             fresh_ref = _consent_ref(fresh)
             if not fresh_ref:
+                continue
+            fresh_dom = _extract(browser, task_id)
+            if (not _google_consent_url(fresh_dom.get('url'))
+                    or ('url' in fresh and not _google_consent_url(fresh['url']))):
+                return {'category': 'unavailable', 'stop': True,
+                        'detail': 'Google consent origin could not be verified'}
+            if not _consent_button_visible(fresh_dom):
                 continue
             click = _response(browser.browser_click(fresh_ref, task_id=task_id))
             if not click.get('success'):
@@ -303,14 +331,18 @@ def _resolve_page(browser, task_id, expected_name, expected_postcodes, ref_names
             consent_wait_deadline = min(deadline, time.monotonic() + 8)
             time.sleep(min(1, max(0, deadline - time.monotonic())))
             continue
-        last = _extract(browser, task_id)
+        last = dom
         url = str(last.get('url') or '')
+        try:
+            path = urlparse(url).path
+        except ValueError:
+            return {'category': 'unavailable', 'stop': False}
         if last.get('addressOnly') is True and _valid_place_url(url):
             return {'category': 'ambiguous', 'result_url': url, 'stop': False, 'address_only': True}
         # Results is a normal Maps search heading, not a challenge. Follow a
         # single named visible candidate only through its correlated native ref;
         # the detail page must still pass the full identity/postcode checks below.
-        is_search = '/maps/search' in urlparse(url).path
+        is_search = '/maps/search' in path
         is_results_heading = (isinstance(last.get('h1'), list)
                               and len(last['h1']) == 1
                               and str(last['h1'][0]).strip().casefold() == 'results')

@@ -293,8 +293,24 @@ def read_json(path, default=None):
     return json.loads(path.read_text(encoding='utf-8')) if path.exists() else copy.deepcopy(default)
 
 
+_CREDENTIAL_KEYS = {'api_key', 'access_token', 'refresh_token', 'password', 'authorization', 'client_secret'}
+
+
+def _reject_credential_fields(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(key, str) and key.lower().replace('-', '_') in _CREDENTIAL_KEYS:
+                raise ValueError('JSON output contains a credential field')
+            _reject_credential_fields(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _reject_credential_fields(item)
+
+
 def write_json(path, value):
-    Path(path).write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8', newline='\n')
+    output = json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + '\n'
+    _reject_credential_fields(value)
+    Path(path).write_text(output, encoding='utf-8', newline='\n')
 
 
 def read_rows(path):

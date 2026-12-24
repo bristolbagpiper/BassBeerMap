@@ -52,6 +52,7 @@ class ConsentBrowser(FakeBrowser):
         self.dom_reads = [
             {'url': 'https://consent.google.com/', 'consentButtons': [{'inViewport': False}]},
             {'url': 'https://consent.google.com/', 'consentButtons': [{'inViewport': visible_after_scroll}]},
+            {'url': 'https://consent.google.com/', 'consentButtons': [{'inViewport': visible_after_scroll}]},
             dom,
         ]
 
@@ -59,7 +60,8 @@ class ConsentBrowser(FakeBrowser):
         return self.snapshots.pop(0) if len(self.snapshots) > 1 else self.snapshots[0]
 
     def browser_console(self, expression=None, task_id=None):
-        return {'success': True, 'result': self.dom_reads.pop(0)}
+        dom = self.dom_reads.pop(0) if len(self.dom_reads) > 1 else self.dom_reads[0]
+        return {'success': True, 'result': dom}
 
     def browser_scroll(self, direction, task_id=None):
         self.scrolls.append(direction)
@@ -86,6 +88,68 @@ class SearchResultBrowser(FakeBrowser):
     def browser_click(self, ref, task_id=None):
         self.clicked.append(ref)
         return {'success': True, 'clicked': ref}
+
+
+class ConsentOriginTests(unittest.TestCase):
+    def test_consent_url_requires_exact_https_origin(self):
+        for url in (
+            'https://example.test/?next=https://consent.google.com/',
+            'https://consent.google.com.example.test/',
+            'https://consent.google.com@example.test/',
+            'https://user@consent.google.com/',
+            'http://consent.google.com/',
+            'https://consent.google.com:444/',
+            'https://consent.google.com:/',
+            'https://[consent.google.com/',
+            '',
+        ):
+            with self.subTest(url=url), patch('hermes_google_browser.PAGE_DEADLINE', 0.01), patch(
+                    'hermes_google_browser.time.sleep'):
+                browser = ConsentBrowser({})
+                browser.snapshots[0]['url'] = 'https://consent.google.com/'
+                browser.dom_reads[0]['url'] = url
+                result = _resolve_page(browser, 'task', 'Example Inn', {'BS11AA'}, set())
+                self.assertEqual(result['category'], 'unavailable')
+                self.assertEqual(browser.scrolls, [])
+                self.assertEqual(browser.clicked, [])
+
+    def test_consent_text_and_url_substring_do_not_authorize_action_on_maps(self):
+        dom = {'url': PLACE_URL, 'h1': ['Example Inn'],
+               'addressButtons': [{'label': 'Address: BS1 1AA'}],
+               'consentButtons': [{'inViewport': True}]}
+        browser = ConsentBrowser(dom)
+        browser.snapshots[0]['url'] = PLACE_URL + '?next=https://consent.google.com/'
+        browser.dom_reads[0] = dom
+        result = _resolve_page(browser, 'task', 'Example Inn', {'BS11AA'}, set())
+        self.assertEqual(result['category'], 'identity_and_pin_consistent')
+        self.assertEqual(browser.scrolls, [])
+        self.assertEqual(browser.clicked, [])
+
+    def test_consent_rechecks_origin_before_scroll_and_at_fresh_click(self):
+        for changed in ('initial_snapshot', 'fresh_snapshot', 'fresh_dom'):
+            with self.subTest(changed=changed), patch('hermes_google_browser.time.sleep'):
+                browser = ConsentBrowser({})
+                if changed == 'fresh_dom':
+                    browser.dom_reads[2]['url'] = PLACE_URL
+                else:
+                    browser.snapshots[0 if changed == 'initial_snapshot' else 2]['url'] = PLACE_URL
+                result = _resolve_page(browser, 'task', 'Example Inn', {'BS11AA'}, set())
+                self.assertEqual(result['category'], 'unavailable')
+                self.assertEqual(browser.scrolls, [] if changed == 'initial_snapshot' else ['down'])
+                self.assertEqual(browser.clicked, [])
+
+    def test_consent_accepts_omitted_snapshot_url_and_default_https_port(self):
+        dom = {'url': PLACE_URL, 'h1': ['Example Inn'],
+               'addressButtons': [{'label': 'Address: BS1 1AA'}], 'body': ''}
+        browser = ConsentBrowser(dom)
+        browser.dom_reads[0]['url'] = 'https://consent.google.com:443/'
+        browser.dom_reads[2]['url'] = 'https://consent.google.com:443/'
+        with patch('hermes_google_browser.time.sleep'):
+            result = _resolve_page(browser, 'task', 'Example Inn', {'BS11AA'}, set(),
+                                   'https://www.google.com/maps/search/?api=1&query=Example')
+        self.assertEqual(result['category'], 'identity_and_pin_consistent')
+        self.assertEqual(browser.scrolls, ['down'])
+        self.assertEqual(browser.clicked, ['e12'])
 
 
 class HermesGoogleBrowserTests(unittest.TestCase):
@@ -223,16 +287,6 @@ class HermesGoogleBrowserTests(unittest.TestCase):
         page = {'category': 'identity_and_pin_consistent', 'result_url': PLACE_URL,
                 'point': {'lat': 51.45, 'lng': -2.59}, 'body': ''}
         self.assertEqual(classify(item, self.entry, page), [('ambiguous', PLACE_URL)])
-
-    def test_consent_scrolls_confirms_viewport_refreshes_ref_then_clicks_once(self):
-        dom = {'url': PLACE_URL, 'h1': ['Example Inn'],
-               'addressButtons': [{'label': 'Address: BS1 1AA'}], 'body': ''}
-        browser = ConsentBrowser(dom)
-        result = _resolve_page(browser, 'task', 'Example Inn', {'BS11AA'}, set(),
-                               'https://www.google.com/maps/search/?api=1&query=Example')
-        self.assertEqual(result['category'], 'identity_and_pin_consistent')
-        self.assertEqual(browser.scrolls, ['down'])
-        self.assertEqual(browser.clicked, ['e12'])
 
     def test_consent_remains_blocked_after_one_native_click_and_stops(self):
         dom = {'url': 'https://consent.google.com/', 'consentButtons': [{'inViewport': True}]}

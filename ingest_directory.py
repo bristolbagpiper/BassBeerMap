@@ -17,6 +17,12 @@ from build_coordinate_review_queue import build_queue
 import csv
 
 
+class _MissingPublishedPostcodeCoordinates(ValueError):
+    def __init__(self, postcodes):
+        self.report_message = 'Published postcodes have no saved coordinates: ' + ', '.join(sorted(postcodes))
+        super().__init__(self.report_message)
+
+
 def postcode_coordinates(rows, existing, overrides=None, *, registry=None, cached_only=False, direct_postcodes=None):
     """Resolve centres, adding directly fetched redirect keys to the supplied provenance set."""
     overrides = overrides or {}
@@ -49,7 +55,7 @@ def postcode_coordinates(rows, existing, overrides=None, *, registry=None, cache
     if cached_only:
         missing = lookups.keys() - coordinates.keys()
         if missing:
-            raise ValueError('Published postcodes have no saved coordinates: ' + ', '.join(sorted(missing)))
+            raise _MissingPublishedPostcodeCoordinates(missing)
         return {postcode: coordinates[postcode] for postcode in lookups}
     for code, item in overrides.items():
         if code not in redirects and item.get('lat') is not None and item.get('lng') is not None:
@@ -163,8 +169,14 @@ def stage_import(candidate, root, staging, check_sources=True, source_pdf=None, 
             from google_listings import check_google
             report['google_checks'] = check_google([row for row in rows if row['venue_id'] not in held],
                                                   registry, previous, previous_registry=previous_registry)
-        ledger = write_release(staging, rows, registry, metadata, coordinates, source_root=root,
-                               direct_postcodes=direct_postcodes)
+        try:
+            ledger = write_release(staging, rows, registry, metadata, coordinates, source_root=root,
+                                   direct_postcodes=direct_postcodes)
+        except ValueError as error:
+            if not any(error.args == (f'{venue_key(row)}: no usable postcode location',) for row in rows):
+                raise
+            report['errors'].append('A published venue has no usable postcode location')
+            return report
         if pdf.exists():
             shutil.copyfile(pdf, staging / 'latest-bass-directory.pdf')
         change_report = build_report(previous, rows)
@@ -183,14 +195,17 @@ def stage_import(candidate, root, staging, check_sources=True, source_pdf=None, 
         report['summary']['pdf_equivalences'] = len(reconciliation['pdf_equivalences'])
         report['valid'] = not report['errors']
         return report
-    except Exception as error:
-        report['errors'].append(f'{type(error).__name__}: {error}')
+    except _MissingPublishedPostcodeCoordinates as error:
+        report['errors'].append(error.report_message)
+        return report
+    except Exception:
+        report['errors'].append('Directory import failed while staging the candidate')
         return report
     finally:
         write_json(staging / 'validation-report.json', report)
 
 
-if __name__ == '__main__':
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('candidate')
     parser.add_argument('--root', type=Path, default=Path('.'))
@@ -198,7 +213,18 @@ if __name__ == '__main__':
     parser.add_argument('--source-pdf', type=Path, help='Exact selected PDF to validate and include in the candidate release.')
     parser.add_argument('--offline', action='store_true')
     parser.add_argument('--google', action='store_true', help='Check a bounded set of changed or unresolved business listings')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     report = stage_import(args.candidate, args.root, args.staging, not args.offline, args.source_pdf, args.google)
-    print(json.dumps(report, indent=2))
-    raise SystemExit(not report['valid'])
+    summary = report.get('summary', {})
+    print(json.dumps({
+        'valid': report['valid'] is True,
+        'error_count': len(report['errors']),
+        'source_warning_count': len(report['source_warnings']),
+        **{key: summary[key] for key in ('candidate_listing_count', 'added_count', 'removed_count', 'updated_count')
+           if type(summary.get(key)) is int},
+    }, indent=2))
+    return int(not report['valid'])
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

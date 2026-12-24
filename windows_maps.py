@@ -50,6 +50,32 @@ ORIGIN_MAIN = 'refs/remotes/origin/main'
 BROWSER_TIMEOUT = 25 * 60
 BROWSER_BATCH = 45
 BROWSER_INPUTS = ('directory-release.json', 'venue-registry.json')
+BROWSER_STOP_REASON = 'browser_stopped_before_complete_result'
+BROWSER_STOP_CODES = {
+    'Google consent screen stayed open': 'google_consent_stayed_open',
+    'Google consent controls were not visible': 'google_consent_controls_missing',
+    'Browser could not scroll the Google consent screen': 'google_consent_scroll_failed',
+    'Browser could not refresh the Google consent snapshot': 'google_consent_snapshot_failed',
+    'Browser could not select the Google consent option': 'google_consent_selection_failed',
+    'Google presented an automated-traffic challenge': 'google_traffic_challenge',
+    'Browser navigation failed': 'browser_navigation_failed',
+    'Temporary browser navigation error persisted or the batch deadline prevented a retry':
+        'browser_transient_navigation_or_deadline',
+    'Browser could not read the page': 'browser_page_read_failed',
+    'Browser could not take a page snapshot': 'browser_page_snapshot_failed',
+    'Browser could not open the matching Google result': 'google_result_open_failed',
+    'Browser returned an invalid page response': 'browser_invalid_page_response',
+    'Browser batch deadline reached before all selected venues were attempted': 'browser_batch_deadline',
+    'TimeoutError': 'browser_timeout',
+    'ConnectionError': 'browser_connection_error',
+    'OSError': 'browser_os_error',
+    'RuntimeError': 'browser_runtime_error',
+    'ValueError': 'browser_value_error',
+    'TypeError': 'browser_type_error',
+    'AttributeError': 'browser_attribute_error',
+    'KeyError': 'browser_key_error',
+}
+BROWSER_STOP_UNKNOWN = 'browser_stop_unknown'
 BROWSER_JOB_PREFIX = 'Local\\BassBeerMap.Browser.'
 BROWSER_BOOTSTRAP = ('import runpy, sys; '
                      'raise SystemExit(runpy.run_path(sys.argv[1])["browser_child"]())')
@@ -703,11 +729,20 @@ def safe_code(value):
 def browser_run(config, native, seal):
     import hermes_google_audit as audit
 
+    stop = None
+
     def run_browser(work, **options):
+        nonlocal stop
+        stop = None
         try:
-            return isolated_browser_execute(work, config=config, seal=seal, phase='production', **options)
+            execution = isolated_browser_execute(work, config=config, seal=seal, phase='production', **options)
         except ValueError as error:
             raise audit.AuditBlocked(safe_code(str(error))) from None
+        if execution['state'] == 'blocked':
+            detail = execution.get('detail')
+            code = BROWSER_STOP_CODES.get(detail, BROWSER_STOP_UNKNOWN) if type(detail) is str else BROWSER_STOP_UNKNOWN
+            stop = execution['execution_id'], code
+        return execution
 
     result = audit.audit(directory(Path(config['state'])), ROLE['browser'][0],
                          scheduler=(ROLE['browser'][1], native.hex), runner=run_browser)
@@ -720,6 +755,9 @@ def browser_run(config, native, seal):
         ok = False
     if 'reason' in result:
         details['reason'] = safe_code(result['reason'])
+    if (stop is not None and state in ('partial', 'blocked') and result.get('browser_state') == 'blocked'
+            and details.get('reason') == BROWSER_STOP_REASON and details.get('browser_execution_id') == stop[0]):
+        details['browser_stop_code'] = stop[1]
     return ok, dict(details, state=safe_code(state))
 
 
@@ -914,6 +952,14 @@ def main():
         if args.command == 'notify-once':
             notices = {}
             for role, fault in faults.items():
+                if role == 'browser' and fault == BROWSER_STOP_REASON:
+                    latest = next(item for item in reversed(items)
+                                  if item['role'] == role and item['phase'] == 'production'
+                                  and item['state'] not in ('outside_today_schedule', 'slot_already_attempted'))
+                    code = latest.get('browser_stop_code')
+                    if (latest['state'] in ('partial', 'blocked')
+                            and (code == BROWSER_STOP_UNKNOWN or code in BROWSER_STOP_CODES.values())):
+                        fault = f'{fault} ({code})'
                 previous = next((item['instance'] for item in reversed(items)
                                  if item['role'] == role and item['phase'] == 'production' and item['ok']
                                  and item['state'] not in ('outside_today_schedule', 'slot_already_attempted')),

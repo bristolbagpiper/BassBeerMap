@@ -10047,7 +10047,7 @@
       "venue_id": "v-77c88bf5-cdfa-5f69-9a85-6d9500e5b776"
     },
     "bread and bitter|nottingham: mapperley|ng3 5jl": {
-      "coordinate_source": "openstreetmap-gb-extract",
+      "coordinate_source": "owner-reviewed-google-maps",
       "display_precision": "venue",
       "evidence": [
         {
@@ -10123,10 +10123,26 @@
           "reference_postcode": "NG3 5JL",
           "source": "camra",
           "url": "https://camra.org.uk/pubs/162689"
+        },
+        {
+          "checked_at": "2026-12-25",
+          "match": "owner_approved_current_named_panel_and_exact_google_marker",
+          "provider_premises_id": "12094196200186333647",
+          "reference_coordinate": {
+            "lat": 52.9837547,
+            "lng": -1.1230056
+          },
+          "reference_name": "Bread & Bitter",
+          "reference_postcode": "NG3 5JL",
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/154#issuecomment-8033158142",
+          "reviewed_by": "bristolbagpiper",
+          "source": "google-maps-named-place",
+          "source_url": "https://www.google.com/maps?cid=12094196200186333647",
+          "url": "https://www.google.com/maps?cid=12094196200186333647"
         }
       ],
-      "lat": 52.98390058,
-      "lng": -1.1229563066666666,
+      "lat": 52.9837547,
+      "lng": -1.1230056,
       "place_name": "Nottingham: Mapperley",
       "postcode": "NG3 5JL",
       "premises_precision": "site",

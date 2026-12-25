@@ -1965,7 +1965,7 @@
             "status": "resolved"
           }
         ],
-        "last_checked": "2026-11-26",
+        "last_checked": "2026-12-25",
         "manual_action_required": false,
         "next_action": "No pin check requested",
         "place_name": "Nottingham: Mapperley",
@@ -1979,10 +1979,6 @@
           "camra": {
             "status": "confirmed",
             "url": "https://camra.org.uk/pubs/162689"
-          },
-          "fsa_independent": {
-            "status": "coordinate_disagreement",
-            "url": "https://ratings.food.gov.uk/business/421835"
           }
         },
         "source_error": null,
@@ -47448,6 +47444,157 @@
         "postcode": "NG3 5JL",
         "pub_name": "Bread and Bitter"
       },
+      "maps_point_approvals": [
+        {
+          "checked_at": "2026-12-25",
+          "comment_id": 8033158142,
+          "google_address": "153-155 Woodthorpe Dr, Mapperley, Nottingham NG3 5JL, United Kingdom",
+          "google_link": {
+            "maps_url": "https://www.google.com/maps?cid=12094196200186333647"
+          },
+          "google_place_id": "",
+          "google_point": {
+            "lat": 52.9837547,
+            "lng": -1.1230056
+          },
+          "google_postcode": "NG3 5JL",
+          "google_title": "Bread & Bitter",
+          "owner_pin": {
+            "introduction": "a2dbc07043561c8b838a333c5b7e36ce006b8f8f2f2eba4e9858e05b57cb2022",
+            "owner": "e8bb053a218487c3c789770425dfdcff9261515c674d58d4b057cd67a69f29ba",
+            "pending": "4e5c0c06598848d6b91251957f4109a7e257384f58ca034e13f8bd8607b71b6f",
+            "previous": {
+              "checked_at": "2026-11-26",
+              "directions_address": {
+                "checked_at": "2026-11-26",
+                "postcode": "NG3 5JL",
+                "street": "153-155 Woodthorpe Drive"
+              },
+              "google_listing": {
+                "maps_url": "https://www.google.com/maps?cid=12094196200186333647"
+              },
+              "lat": 52.98390058,
+              "lng": -1.1229563066666666,
+              "postcode_location": {
+                "lat": 52.984229,
+                "lng": -1.124287
+              },
+              "precision": "venue",
+              "premises_precision": "site"
+            },
+            "thread": "646fec1c8063b3642d6f1bbfb431666d8d1c8892b0329c05e89643f64fb7eec1"
+          },
+          "previous_directions": {
+            "checked_at": "2026-11-26",
+            "postcode": "NG3 5JL",
+            "street": "153-155 Woodthorpe Drive"
+          },
+          "previous_override": null,
+          "previous_pin": {
+            "evidence": [
+              {
+                "checked_at": "2026-11-02",
+                "difference_metres": 13.8,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "153-155 Woodthorpe Drive",
+                "reference_coordinate": {
+                  "lat": 52.983993,
+                  "lng": -1.123094
+                },
+                "reference_name": "Bread & Bitter, Nottingham - Foreign & Craft Beers",
+                "reference_postcode": "NG3 5JL",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/162689"
+              },
+              {
+                "checked_at": "2026-11-03",
+                "difference_metres": 13.8,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "153-155 Woodthorpe Drive",
+                "reference_coordinate": {
+                  "lat": 52.983993,
+                  "lng": -1.123094
+                },
+                "reference_name": "Bread & Bitter, Nottingham - Foreign & Craft Beers",
+                "reference_postcode": "NG3 5JL",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/162689"
+              },
+              {
+                "checked_at": "2026-11-06",
+                "difference_metres": 13.8,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "153-155 Woodthorpe Drive",
+                "reference_coordinate": {
+                  "lat": 52.983993,
+                  "lng": -1.123094
+                },
+                "reference_name": "Bread & Bitter, Nottingham - Foreign & Craft Beers",
+                "reference_postcode": "NG3 5JL",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/162689"
+              },
+              {
+                "checked_at": "2026-11-13",
+                "difference_metres": 13.8,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "153-155 Woodthorpe Drive",
+                "reference_coordinate": {
+                  "lat": 52.983993,
+                  "lng": -1.123094
+                },
+                "reference_name": "Bread & Bitter, Nottingham - Foreign & Craft Beers",
+                "reference_postcode": "NG3 5JL",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/162689"
+              },
+              {
+                "checked_at": "2026-11-26",
+                "difference_metres": 13.8,
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "153-155 Woodthorpe Drive",
+                "reference_coordinate": {
+                  "lat": 52.983993,
+                  "lng": -1.123094
+                },
+                "reference_name": "Bread & Bitter, Nottingham - Foreign & Craft Beers",
+                "reference_postcode": "NG3 5JL",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/162689"
+              }
+            ],
+            "lat": 52.98390058,
+            "lng": -1.1229563066666666,
+            "premises_review": {
+              "basis": "The sources support the vicinity of the venue. The mapped building’s occupier could not be independently distinguished.",
+              "checked_at": "2026-11-27",
+              "os_openmap_buildings": [
+                "SK_BUILDING.SHP#538354"
+              ],
+              "point": {
+                "lat": 52.98390058,
+                "lng": -1.1229563066666666
+              },
+              "precision": "site",
+              "sources": [
+                "https://www.openstreetmap.org/way/350473503",
+                "https://camra.org.uk/pubs/162689",
+                "https://osdatahub.os.uk/downloads/open/OpenMapLocal"
+              ],
+              "venue_key": "bread and bitter|nottingham: mapperley|ng3 5jl"
+            },
+            "source": "openstreetmap-gb-extract"
+          },
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/154#issuecomment-8033158142",
+          "reviewed_by": "bristolbagpiper",
+          "source_url": "https://www.google.com/maps?cid=12094196200186333647",
+          "venue_key": "bread and bitter|nottingham: mapperley|ng3 5jl"
+        }
+      ],
       "verification_attempt": {
         "checked_at": "2026-11-26",
         "evidence": {
@@ -47547,29 +47694,40 @@
             "reference_postcode": "NG3 5JL",
             "source": "camra",
             "url": "https://camra.org.uk/pubs/162689"
+          },
+          {
+            "checked_at": "2026-12-25",
+            "match": "owner_approved_current_named_panel_and_exact_google_marker",
+            "provider_premises_id": "12094196200186333647",
+            "reference_coordinate": {
+              "lat": 52.9837547,
+              "lng": -1.1230056
+            },
+            "reference_name": "Bread & Bitter",
+            "reference_postcode": "NG3 5JL",
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/154#issuecomment-8033158142",
+            "reviewed_by": "bristolbagpiper",
+            "source": "google-maps-named-place",
+            "source_url": "https://www.google.com/maps?cid=12094196200186333647",
+            "url": "https://www.google.com/maps?cid=12094196200186333647"
           }
         ],
-        "lat": 52.98390058,
-        "lng": -1.1229563066666666,
+        "lat": 52.9837547,
+        "lng": -1.1230056,
         "premises_review": {
-          "basis": "The sources support the vicinity of the venue. The mapped building’s occupier could not be independently distinguished.",
-          "checked_at": "2026-11-27",
-          "os_openmap_buildings": [
-            "SK_BUILDING.SHP#538354"
-          ],
+          "basis": "The owner approved the checked Maps business marker for the previously reviewed site.",
+          "checked_at": "2026-12-25",
           "point": {
-            "lat": 52.98390058,
-            "lng": -1.1229563066666666
+            "lat": 52.9837547,
+            "lng": -1.1230056
           },
           "precision": "site",
           "sources": [
-            "https://www.openstreetmap.org/way/350473503",
-            "https://camra.org.uk/pubs/162689",
-            "https://osdatahub.os.uk/downloads/open/OpenMapLocal"
+            "https://www.google.com/maps?cid=12094196200186333647"
           ],
           "venue_key": "bread and bitter|nottingham: mapperley|ng3 5jl"
         },
-        "source": "openstreetmap-gb-extract"
+        "source": "owner-reviewed-google-maps"
       }
     },
     "v-16dd6192-fae6-5dcd-9074-aa5efab4a75e": {

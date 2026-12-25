@@ -2,7 +2,7 @@
   "counts": {
     "verified_venue": 1117
   },
-  "generated_at": "2026-12-23",
+  "generated_at": "2026-12-25",
   "policy": {
     "max_evidence_age_days": 400,
     "venue_pin": "Building, site and reference positions have separate precision labels. Missing positions use the listed postcode."
@@ -53150,7 +53150,7 @@
       "venue_id": "v-9544f8e7-832b-50cf-aeab-28934ae4f0bf"
     },
     "plough|bedworth heath|cv12 0lg": {
-      "coordinate_source": "camra-pubs-location-audit",
+      "coordinate_source": "owner-reviewed-google-maps",
       "display_precision": "venue",
       "evidence": [
         {
@@ -53226,10 +53226,26 @@
           "reference_postcode": "CV12 0LG",
           "source": "camra",
           "url": "https://camra.org.uk/pubs/158195"
+        },
+        {
+          "checked_at": "2026-12-25",
+          "match": "owner_approved_current_named_panel_and_exact_google_marker",
+          "provider_premises_id": "16445197640940245290",
+          "reference_coordinate": {
+            "lat": 52.4760236,
+            "lng": -1.5098764
+          },
+          "reference_name": "The Plough Inn Bedworth",
+          "reference_postcode": "CV12 0LG",
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/149#issuecomment-8033226060",
+          "reviewed_by": "bristolbagpiper",
+          "source": "google-maps-named-place",
+          "source_url": "https://www.google.com/maps?cid=16445197640940245290",
+          "url": "https://www.google.com/maps?cid=16445197640940245290"
         }
       ],
-      "lat": 52.476124,
-      "lng": -1.509912,
+      "lat": 52.4760236,
+      "lng": -1.5098764,
       "place_name": "Bedworth Heath",
       "postcode": "CV12 0LG",
       "premises_precision": "site",

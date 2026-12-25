@@ -1830,7 +1830,7 @@
             "status": "resolved"
           }
         ],
-        "last_checked": "2026-11-26",
+        "last_checked": "2026-12-25",
         "manual_action_required": false,
         "next_action": "No pin check requested",
         "place_name": "Bedworth Heath",
@@ -1844,10 +1844,6 @@
           "camra": {
             "status": "confirmed",
             "url": "https://camra.org.uk/pubs/158195"
-          },
-          "fsa_independent": {
-            "status": "coordinate_disagreement",
-            "url": "https://ratings.food.gov.uk/business/565637"
           }
         },
         "source_error": null,
@@ -45485,6 +45481,164 @@
         "postcode": "CV12 0LG",
         "pub_name": "Plough"
       },
+      "maps_point_approvals": [
+        {
+          "checked_at": "2026-12-25",
+          "comment_id": 8033226060,
+          "google_address": "343 Smorrall Ln, Bedworth CV12 0LG, United Kingdom",
+          "google_link": {
+            "maps_url": "https://www.google.com/maps?cid=16445197640940245290"
+          },
+          "google_place_id": "",
+          "google_point": {
+            "lat": 52.4760236,
+            "lng": -1.5098764
+          },
+          "google_postcode": "CV12 0LG",
+          "google_title": "The Plough Inn Bedworth",
+          "owner_pin": {
+            "introduction": "599d2681cea9e96faf0bbf614c5932bff774bd983deafea708c2b0c7f9765df5",
+            "owner": "1d777dd1542d18dbc34472fe0a7b46b2e6d76e73df8895949ac38b9319b04e2a",
+            "pending": "fe170e83b481510e3424ffaa531255cf1abcbe1726d764e2a440e1874fc8c699",
+            "previous": {
+              "checked_at": "2026-11-26",
+              "directions_address": {
+                "checked_at": "2026-11-26",
+                "postcode": "CV12 0LG",
+                "street": "343 Smorrall Lane"
+              },
+              "google_listing": {
+                "maps_url": "https://www.google.com/maps?cid=16445197640940245290"
+              },
+              "lat": 52.476124,
+              "lng": -1.509912,
+              "postcode_location": {
+                "lat": 52.475958,
+                "lng": -1.511093
+              },
+              "precision": "venue",
+              "premises_precision": "site"
+            },
+            "thread": "fb419d2f63981623fbf4409d9a1704544011d6c1f85f748f5cc4f1eab7e6b1a7"
+          },
+          "previous_directions": {
+            "checked_at": "2026-11-26",
+            "postcode": "CV12 0LG",
+            "street": "343 Smorrall Lane"
+          },
+          "previous_override": {
+            "audit_reason": "existing_pin_over_50m_from_matching_venue",
+            "checked_at": "2026-09-11",
+            "lat": 52.476124,
+            "lng": -1.509912,
+            "previous_difference_metres": 83.7,
+            "previous_lat": 52.475951,
+            "previous_lng": -1.511114,
+            "previous_source": "food-standards-agency-fhrs",
+            "source": "camra-pubs-location-audit",
+            "source_url": "https://camra.org.uk/pubs/158195"
+          },
+          "previous_pin": {
+            "evidence": [
+              {
+                "checked_at": "2026-11-02",
+                "difference_metres": 0.0,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "343 Smorrall Lane",
+                "reference_coordinate": {
+                  "lat": 52.476124,
+                  "lng": -1.509912
+                },
+                "reference_name": "Plough Inn, Bedworth",
+                "reference_postcode": "CV12 0LG",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/158195"
+              },
+              {
+                "checked_at": "2026-11-03",
+                "difference_metres": 0.0,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "343 Smorrall Lane",
+                "reference_coordinate": {
+                  "lat": 52.476124,
+                  "lng": -1.509912
+                },
+                "reference_name": "Plough Inn, Bedworth",
+                "reference_postcode": "CV12 0LG",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/158195"
+              },
+              {
+                "checked_at": "2026-11-06",
+                "difference_metres": 0.0,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "343 Smorrall Lane",
+                "reference_coordinate": {
+                  "lat": 52.476124,
+                  "lng": -1.509912
+                },
+                "reference_name": "Plough Inn, Bedworth",
+                "reference_postcode": "CV12 0LG",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/158195"
+              },
+              {
+                "checked_at": "2026-11-13",
+                "difference_metres": 0.0,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "343 Smorrall Lane",
+                "reference_coordinate": {
+                  "lat": 52.476124,
+                  "lng": -1.509912
+                },
+                "reference_name": "Plough Inn, Bedworth",
+                "reference_postcode": "CV12 0LG",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/158195"
+              },
+              {
+                "checked_at": "2026-11-26",
+                "difference_metres": 0.0,
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "343 Smorrall Lane",
+                "reference_coordinate": {
+                  "lat": 52.476124,
+                  "lng": -1.509912
+                },
+                "reference_name": "Plough Inn, Bedworth",
+                "reference_postcode": "CV12 0LG",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/158195"
+              }
+            ],
+            "lat": 52.476124,
+            "lng": -1.509912,
+            "premises_review": {
+              "basis": "The reference is immediately adjacent to the identified premises. The entrance is unconfirmed.",
+              "checked_at": "2026-11-27",
+              "point": {
+                "lat": 52.476124,
+                "lng": -1.509912
+              },
+              "precision": "site",
+              "sources": [
+                "https://www.openstreetmap.org/way/256208208",
+                "https://camra.org.uk/pubs/158195"
+              ],
+              "venue_key": "plough|bedworth heath|cv12 0lg"
+            },
+            "source": "camra-pubs-location-audit"
+          },
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/149#issuecomment-8033226060",
+          "reviewed_by": "bristolbagpiper",
+          "source_url": "https://www.google.com/maps?cid=16445197640940245290",
+          "venue_key": "plough|bedworth heath|cv12 0lg"
+        }
+      ],
       "verification_attempt": {
         "checked_at": "2026-11-26",
         "evidence": {
@@ -45584,25 +45738,40 @@
             "reference_postcode": "CV12 0LG",
             "source": "camra",
             "url": "https://camra.org.uk/pubs/158195"
+          },
+          {
+            "checked_at": "2026-12-25",
+            "match": "owner_approved_current_named_panel_and_exact_google_marker",
+            "provider_premises_id": "16445197640940245290",
+            "reference_coordinate": {
+              "lat": 52.4760236,
+              "lng": -1.5098764
+            },
+            "reference_name": "The Plough Inn Bedworth",
+            "reference_postcode": "CV12 0LG",
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/149#issuecomment-8033226060",
+            "reviewed_by": "bristolbagpiper",
+            "source": "google-maps-named-place",
+            "source_url": "https://www.google.com/maps?cid=16445197640940245290",
+            "url": "https://www.google.com/maps?cid=16445197640940245290"
           }
         ],
-        "lat": 52.476124,
-        "lng": -1.509912,
+        "lat": 52.4760236,
+        "lng": -1.5098764,
         "premises_review": {
-          "basis": "The reference is immediately adjacent to the identified premises. The entrance is unconfirmed.",
-          "checked_at": "2026-11-27",
+          "basis": "The owner approved the checked Maps business marker for the previously reviewed site.",
+          "checked_at": "2026-12-25",
           "point": {
-            "lat": 52.476124,
-            "lng": -1.509912
+            "lat": 52.4760236,
+            "lng": -1.5098764
           },
           "precision": "site",
           "sources": [
-            "https://www.openstreetmap.org/way/256208208",
-            "https://camra.org.uk/pubs/158195"
+            "https://www.google.com/maps?cid=16445197640940245290"
           ],
           "venue_key": "plough|bedworth heath|cv12 0lg"
         },
-        "source": "camra-pubs-location-audit"
+        "source": "owner-reviewed-google-maps"
       }
     },
     "v-15ca7fc6-6d97-5ffd-aa39-eec40b4d5a0e": {

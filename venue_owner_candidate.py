@@ -6,7 +6,8 @@ from pathlib import Path
 from bass_maps_assessment import PIN_REVIEW_METRES, checked_panel, visitor_approval
 from convert_pdf_to_csv import PdfReader, parse_pdf_rows
 from directory_release import (FIELDS, RELEASE_FILES, distance_metres, premises_review_valid, read_json, read_rows, reconcile,
-                               validate_pdf_listings, validate_release, venue_key, write_json, write_release)
+                               named_marker_approval, owner_site_review, validate_pdf_listings, validate_release,
+                               venue_key, write_json, write_release)
 from google_listings import IDENTITY
 from trading_notice_candidate import stage as stage_trading
 from venue_owner_evidence import EvidenceHold, NeedsOwner, pc_in
@@ -14,10 +15,11 @@ from venue_owner_intent import REPOSITORY, digest, google_cid, original, words
 from venue_owner_maps import MapsHold, publishable_maps_point
 
 
-EXTRAS = ('venue-coordinate-overrides.json', 'audit/manual-place-checks.csv', 'ingestion-decisions.json',
+OVERRIDES = 'venue-coordinate-overrides.json'
+EXTRAS = (OVERRIDES, 'audit/manual-place-checks.csv', 'ingestion-decisions.json',
           'trading-notices.json', 'postcode-overrides.json')
 PDF = 'latest-bass-directory.pdf'
-MUTABLE = set(RELEASE_FILES) - {PDF, 'directory-meta.json'} | {'ingestion-decisions.json', 'trading-notices.json'}
+MUTABLE = set(RELEASE_FILES) - {PDF, 'directory-meta.json'} | {'ingestion-decisions.json', 'trading-notices.json', OVERRIDES}
 
 
 def assert_only(mapping, previous, allowed, label):
@@ -306,7 +308,9 @@ def stage_maps(target, root, row, scope, evidence, reply, owner, today, registry
 
 
 def stage_owner_pin(target, root, row, scope, evidence, reply, owner, today, registry, previous):
-    from bass_maps_owner_pin import fresh_panel, same_destination
+    from decimal import Decimal
+
+    from bass_maps_owner_pin import SUGGESTED, coordinates, fresh_panel, same_destination, site_baseline, site_override
 
     entry = registry['venues'][row['venue_id']]
     pin = entry['verified_pin']
@@ -314,9 +318,23 @@ def stage_owner_pin(target, root, row, scope, evidence, reply, owner, today, reg
     point = scope['point']
     has_listing = bool(previous.get('google_listing') or entry.get('google_listing'))
     premises = pin.get('premises_review')
+    site = previous.get('premises_precision') == 'site'
+    overrides = read_json(target / OVERRIDES)
+    key = venue_key(row)
+    if site:
+        camra = site_baseline(row, previous, entry, panel)
+        old_override = overrides['venues'].get(key)
+        if (not camra or not SUGGESTED.fullmatch(reply['body'].strip())
+                or coordinates(reply['body']) != tuple(Decimal(str(point[axis])) for axis in ('lat', 'lng'))
+                or 'previous_override' not in scope or scope['previous_override'] != old_override
+                or (key in overrides['venues'] and not site_override(old_override, pin, camra))):
+            raise EvidenceHold('explicit-site-pin-baseline-or-override-changed')
+        if old_override is not None:
+            del overrides['venues'][key]
+            write_json(target / OVERRIDES, overrides)
     if (not original(reply) or owner != REPOSITORY.split('/')[0]
             or previous != seal['previous'] or (has_listing and not same_destination(row, previous, entry, panel))
-            or ('premises_review' in pin and (not has_listing or not premises_review_valid(row, pin)
+            or (not site and 'premises_review' in pin and (not has_listing or not premises_review_valid(row, pin)
                 or premises['precision'] != 'reference' or previous.get('premises_precision') != 'reference'
                 or premises.get('visitor_hint')))
             or point != panel['marker'] or not publishable_maps_point(target, row, point)):
@@ -332,6 +350,8 @@ def stage_owner_pin(target, root, row, scope, evidence, reply, owner, today, reg
                     google_point=point, google_place_id=panel['place_id'])
     if has_listing:
         approval.update(google_link=previous['google_listing'], previous_directions=previous['directions_address'])
+    if site:
+        approval['previous_override'] = old_override
     entry.setdefault('maps_point_approvals', []).append(approval)
     # The full panel address belongs to the decision receipt. It supplies no new directions evidence.
     observed = dict(review, source='google-maps-named-place', url=panel['link'], provider_premises_id=panel['cid'],
@@ -339,7 +359,9 @@ def stage_owner_pin(target, root, row, scope, evidence, reply, owner, today, reg
                     reference_name=panel['name'], reference_postcode=panel['postcode'])
     entry['verified_pin'] = dict(pin, **point, source='owner-reviewed-google-maps',
                                  evidence=[*pin['evidence'], observed])
-    if premises:
+    if site:
+        entry['verified_pin']['premises_review'] = owner_site_review(approval)
+    elif premises:
         # The reference review describes the old coordinates in previous_pin.
         entry['verified_pin'].pop('premises_review')
     metadata = read_json(target / 'directory-meta.json')
@@ -356,11 +378,11 @@ def stage_owner_pin(target, root, row, scope, evidence, reply, owner, today, reg
 
 def verify_candidate(root, target, tag, action, identifier):
     changes = {path for path in (*RELEASE_FILES, *EXTRAS) if (target / path).read_bytes() != (root / path).read_bytes()}
-    allowed = {'trading-notices.json', 'directory-release.json'} if tag[0] == 'trading' else MUTABLE - {'trading-notices.json'}
+    allowed = {'trading-notices.json', 'directory-release.json'} if tag[0] == 'trading' else MUTABLE - {'trading-notices.json', OVERRIDES}
     if tag[0] == 'maps-audit' and action != 'maps-point':
         allowed = {'venue-registry.json', 'directory-release.json'}
     if tag[0] == 'maps-audit' and action == 'maps-owner-pin':
-        allowed |= {'venue-coordinates.json', 'coordinate-verification.json', 'location-review.json'}
+        allowed |= {'venue-coordinates.json', 'coordinate-verification.json', 'location-review.json', OVERRIDES}
     if (not changes or not changes <= allowed
             or tag[0] == 'trading' and changes != allowed):
         raise ValueError('Candidate paths exceed the named venue decision')
@@ -373,7 +395,27 @@ def verify_candidate(root, target, tag, action, identifier):
             raise ValueError('The explicit pin candidate changes a directory row')
         before, after = (read_json(base / 'coordinate-verification.json')['records'] for base in (root, target))
         row = next(row for row in old['rows'] if row['venue_id'] == identifier)
-        assert_only(after, before, {venue_key(row)}, 'coordinate evidence record')
+        key = venue_key(row)
+        assert_only(after, before, {key}, 'coordinate evidence record')
+        if OVERRIDES in changes:
+            from bass_maps_owner_pin import site_baseline, site_override
+
+            previous, current = (read_json(base / OVERRIDES) for base in (root, target))
+            old_entry, entry = (read_json(base / 'venue-registry.json')['venues'][identifier] for base in (root, target))
+            approval = named_marker_approval(row, entry) or {}
+            prior = old['locations'][identifier]
+            override = previous['venues'].get(key)
+            # The archived directions and panel address supply the same premises checked at staging.
+            panel = dict(cid=(approval.get('source_url') or '').partition('?cid=')[2],
+                         link=approval.get('source_url'), name=approval.get('google_title'),
+                         postcode=approval.get('google_postcode'), address=approval.get('google_address'),
+                         street=prior['directions_address']['street'])
+            if (prior.get('premises_precision') != 'site' or approval.get('previous_pin') != old_entry['verified_pin']
+                    or (approval.get('owner_pin') or {}).get('previous') != prior
+                    or approval.get('previous_override') != override
+                    or not site_override(override, old_entry['verified_pin'], site_baseline(row, prior, old_entry, panel))
+                    or current != dict(previous, venues={k: value for k, value in previous['venues'].items() if k != key})):
+                raise ValueError('The explicit site pin candidate must retire exactly its archived automated override')
     if tag[0] != 'trading':
         old_rows, new_rows = ({r['venue_id']: r for r in read_rows(base / 'pubs.csv')} for base in (root, target))
         if set(old_rows) != set(new_rows):

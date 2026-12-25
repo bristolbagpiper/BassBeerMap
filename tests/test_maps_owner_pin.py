@@ -38,7 +38,7 @@ from tests import test_direct_owner as direct_fixture
 from tests.test_bass_maps_panel import BrowserFixture, panel
 from tests.test_direct_owner import ISSUE, comment_with, issue_with
 from venue_inbox_maps import original_issue, present
-from venue_owner_candidate import EXTRAS, RELEASE_FILES
+from venue_owner_candidate import EXTRAS, MUTABLE, OVERRIDES, RELEASE_FILES, verify_candidate
 from venue_owner_evidence import Evidence
 from venue_owner_intent import OWNER_ID, RECEIPT, REPOSITORY, body_hash, bot, digest, latest_owner, receipt_key, receipts
 from venue_owner_maps import MapsHold, NamedPlace, verify_pin_only
@@ -83,7 +83,7 @@ def make_pdf(path):
     writer.write(path)
 
 
-def make_release(root, *, existing_cid=False, street=STREET):
+def make_release(root, *, existing_cid=False, street=STREET, site=False, automated_override=False):
     (root / 'audit').mkdir(parents=True)
     pdf = root / 'latest-bass-directory.pdf'
     make_pdf(pdf)
@@ -103,8 +103,23 @@ def make_release(root, *, existing_cid=False, street=STREET):
         entry['verified_pin']['premises_review'] = dict(
             venue_key=venue_key(row), checked_at=DAY.isoformat(), point=SAVED, precision='reference',
             basis='The source provides a reference point for this venue.', sources=['https://example.invalid/venue'])
+    overrides = {}
+    if site:
+        camra = 'https://camra.org.uk/pubs/fictional-example-arms-123456'
+        pin = entry['verified_pin']
+        pin['source'] = 'camra-pubs-location-audit' if automated_override else 'openstreetmap-gb-extract'
+        pin['evidence'][0].update(source='camra', url=camra)
+        pin['premises_review'].update(precision='site', basis='The venue occupies the documented site.',
+                                      sources=[camra], external_premises_checks={'numbered_address': [camra]})
+        if automated_override:
+            entry['google_listing']['matched_name'] = 'Example Arms Public House'
+            entry['google_identity_review'] = dict(decision='verified_directory_identity', conclusion='same_venue')
+            overrides[venue_key(row)] = dict(SAVED, source=pin['source'], source_url=camra,
+                checked_at=DAY.isoformat(), audit_reason='existing_pin_over_50m_from_matching_venue',
+                previous_lat=51.1243, previous_lng=SAVED['lng'], previous_source='postcode',
+                previous_difference_metres=106.0)
     for file, value in (
-        ('venue-coordinate-overrides.json', {'venues': {}}), ('postcode-overrides.json', {}),
+        (OVERRIDES, {'venues': overrides}), ('postcode-overrides.json', {}),
         ('ingestion-decisions.json', {}), ('audit/closed-review-decisions.json', {}),
         ('trading-notices.json', {'schema_version': 1, 'notices': [], 'manual_hides': []}),
     ):
@@ -731,6 +746,142 @@ class OwnerPinTests(unittest.TestCase):
                     path.write_bytes(self.assets[path.name])
 
 
+class SitePinTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory(dir=ROOT)
+        self.addCleanup(temporary.cleanup)
+        self.addCleanup(patch.stopall)
+        self.path = Path(temporary.name)
+        patch('tempfile.tempdir', temporary.name).start()
+
+    def seed(self, name, *, automated=False):
+        root = self.path / name
+        street = STREET if automated else '123 - 125 Sample Road'
+        venue = make_release(root, existing_cid=True, street=street, site=True, automated_override=automated)
+        api = PinFixtureApi([], {}, ISSUE)
+        api.clock, api.commit = TIME, HEAD
+        work = fixture_work(api, root)
+        producer = PinCases(work, dict(source_commit=HEAD, release_id=work.bundle['release_id']), write=True,
+                            allow_mail=False)
+        row, location = producer.rows[venue], work.bundle['locations'][venue]
+        place = replace(CID_PLACE, title='Example Arms Public House' if automated else CID_PLACE.title,
+                        address=f'{street}, Fictionville {PRINTED}')
+        details = panel_details(place)
+        binding = owner.signatures(row, location)['binding_signature']
+        fingerprint = digest([binding, location['google_listing'], location['directions_address'], details, None, 'gap', None])
+        result = dict(panel=details, status='gap', at=STAMP, metres=distance_metres(location, place.point))
+        self.assertEqual(producer.create((venue, 'named-listing'), row, location, fingerprint, producer.report(result, None)), ISSUE)
+        issue = api.issues[ISSUE]
+        api.request('POST', f'/{ISSUE}/comments', {'body': (
+            f'<!-- bass-maps-audit-evidence:v1:{venue}:named-listing:{fingerprint} -->\n'
+            f'<!-- bass-maps-audit-record:v1:{issue["id"]}:{venue}:named-listing -->')})
+        found = owner.context(work, ISSUE)
+        generation = digest(['pin-review', binding, fingerprint])
+        question = owner.make_question((found[0], dict(found[1], generation=generation), *found[2:]), 'maps_point',
+                                       observation=dict(panel=details, at=STAMP))
+        report = owner.primary_report(found, [details], [], 'owner_question', ['Fictional site marker comparison.'])
+        report['at'] = STAMP
+        fields = dict(directory_postcode='source_preserved', maps_link='evidence_retained', maps_name='primary_agrees',
+                      maps_point='checked_marker_disagreement', postal_directions='source_preserved')
+        owner.update(work, found, status='owner_question', question=question, google_primary=report, fields=fields,
+                     generation=generation, pin_review=dict(fingerprint=fingerprint, link=place.cid),
+                     google_material_hold=True)
+        reply = event(work, f'approve suggested pin {place.lat}, {place.lng}')['comment']
+        historical = deepcopy(work.bundle)
+        historical['release_id'] = 'b' * 64
+        other = next(identifier for identifier in historical['locations'] if identifier != venue)
+        historical['locations'][other]['lat'] += .001
+        current = work.bundle
+        work.head = api.commit = OLD
+        work.bundle = historical
+        found = owner.context(work, ISSUE)
+        thread = named_thread(work, found, reply)
+        self.assertEqual(capture(work, thread), 'interpretation-pending')
+        found = owner.context(work, ISSUE)
+        _, proof = pending(found[2], reply, thread.key)
+        api.request('POST', f'/{ISSUE}/comments', {'body': audit(
+            thread, proof, 'stale', 'The case changed before interpretation could be applied. No change made. '
+            'Please confirm what you want for the current listing.')})
+        work.head = api.commit = HEAD
+        work.bundle = current
+        historical_files = {'directory-release.json': json.dumps(historical).encode(),
+                            'venue-registry.json': (root / 'venue-registry.json').read_bytes(),
+                            OVERRIDES: (root / OVERRIDES).read_bytes()}
+
+        def blobs(sha, path):
+            self.assertIn(sha, (OLD, HEAD))
+            if sha == OLD and path in historical_files:
+                return historical_files[path]
+            return b'fictional index' if path == 'index.html' else (root / path).read_bytes()
+
+        patch('bass_maps_interpretation._git_bytes', side_effect=blobs).start()
+        patch('bass_maps_interpretation.run', return_value=SimpleNamespace(returncode=0)).start()
+        patch('bass_maps_owner_pin._git_bytes', side_effect=blobs).start()
+        return work, reply, place, historical_files
+
+    def test_site_replay_preserves_precision_and_retires_only_the_matching_override(self):
+        for automated in (False, True):
+            with self.subTest(automated=automated):
+                work, reply, place, _ = self.seed(str(automated), automated=automated)
+                found = owner.context(work, ISSUE)
+                promotion = Promotion(work, self.path / f'candidate-{automated}', public=False)
+                layouts = []
+                fresh = replace(place, address=place.address + ', United Kingdom')
+                reader = provider(fresh, expected_cid=place.cid)
+                with patch('bass_maps_owner_pin.verify_pin_only', side_effect=lambda row, loc, site: verify_pin_only(
+                        row, loc, site, browser=renderer(promotion.reopen().bundle, layouts))):
+                    self.assertEqual(replay_maps(work, ISSUE, reply['id'], reader, promotion, DAY), 'awaiting-readback')
+                    promotion.public = True
+                    live = promotion.reopen()
+                    state = owner.context(live, ISSUE)[1]
+                    run_day = date.fromisoformat(state['readback_failure']['retry_on'])
+                    result = owner.recover(live, ISSUE, today=run_day)
+                check_rehearsal(promotion, work, found, reply, panel_details(place), result, layouts)
+                self.assertIn(OVERRIDES, MUTABLE)
+                if automated:
+                    with self.assertRaises(ValueError):
+                        verify_candidate(work.root, live.root, ('maps-audit', found[3]['venue_id'], None),
+                                         'maps-point', found[3]['venue_id'])
+
+    def test_site_pending_and_identity_guards(self):
+        for scenario in ('edited-stale', 'duplicate-stale', 'competing-result', 'override-changed', 'wrong-title',
+                         'wrong-number', 'no-identity', 'duplicate-cid'):
+            with self.subTest(scenario=scenario):
+                work, reply, place, historical = self.seed(scenario, automated=True)
+                found = owner.context(work, ISSUE)
+                _, _, comments, row, location, entry = found
+                if scenario == 'edited-stale':
+                    work.api.edited.add(comments[-1]['id'])
+                elif scenario == 'duplicate-stale':
+                    work.api.request('POST', f'/{ISSUE}/comments', {'body': comments[-1]['body']})
+                elif scenario == 'competing-result':
+                    thread = named_thread(work, found, reply)
+                    _, binding = pending(comments, reply, thread.key)
+                    work.api.request('POST', f'/{ISSUE}/comments', {'body': audit(thread, binding, 'retained', 'Recorded.')})
+                elif scenario == 'override-changed':
+                    historical[OVERRIDES] = b'{"venues": {}}'
+                elif scenario == 'wrong-title':
+                    entry['google_listing']['matched_name'] = 'Conflicting title'
+                elif scenario == 'wrong-number':
+                    work.bundle['locations'][row['venue_id']]['directions_address'] = dict(location['directions_address'],
+                                                                                           street='71 Sample Road')
+                elif scenario == 'no-identity':
+                    del entry['google_identity_review']
+                elif scenario == 'duplicate-cid':
+                    other = next(key for key in work.registry['venues'] if key != row['venue_id'])
+                    work.registry['venues'][other]['google_listing'] = {'maps_url': place.link}
+                self.assertIn(replay_maps(work, ISSUE, reply['id'], forbidden, forbidden, DAY),
+                              ('explicit-pin-evidence-held', 'explicit-pin-binding-held'))
+
+    def test_suggested_pin_requires_a_complete_coordinate_reply(self):
+        text = 'approve suggested pin 51.1234567, -2.1234567'
+        self.assertEqual(coordinates(text), coordinates(BARE_REPLY))
+        for body in ('approve', f'do not {text}', f'"{text}"', f'{text}.', f'{text} if correct',
+                     f'{text} and change the listing', f'{text}, 51.1234567, -2.1234567'):
+            with self.subTest(body=body):
+                self.assertIsNone(coordinates(body))
+
+
 class ReviewedPinRetentionTests(unittest.TestCase):
     def seed(self, text='approve', *, queue=True, ordinary=False, remaining=False, change_question=None):
         fixture = direct_fixture.DirectOwnerTests()
@@ -940,6 +1091,16 @@ def check_rehearsal(promotion, work, found, reply, panel, result, layouts):
     if len(approvals) != len(history) + 1:
         raise AssertionError('Expected one appended pin approval')
     approval = approvals[-1]
+    site = location.get('premises_precision') == 'site'
+    if site:
+        prior = read_json(work.root / OVERRIDES)
+        key = venue_key(row)
+        override = prior['venues'].get(key)
+        expected = dict(prior, venues={name: record for name, record in prior['venues'].items() if name != key})
+        if ('previous_override' not in approval or approval['previous_override'] != override
+                or json.loads(promotion.assets[OVERRIDES]) != expected
+                or (key not in prior['venues'] and promotion.assets[OVERRIDES] != (work.root / OVERRIDES).read_bytes())):
+            raise AssertionError('The exact previous automated override must be archived and only that key retired')
     expect_pin = dict(location, **panel['marker'], checked_at=approval['checked_at'])
     bundle = dict(work.bundle, release_id=live.bundle['release_id'],
                   locations=dict(work.bundle['locations'], **{venue: expect_pin}))
@@ -952,7 +1113,7 @@ def check_rehearsal(promotion, work, found, reply, panel, result, layouts):
             or approval['source_url'] != panel['link'] or approval['previous_pin'] != entry['verified_pin']
             or live.bundle['release_id'] == work.bundle['release_id']
             or any(promotion.assets[name] != (work.root / name).read_bytes()
-                   for name in (*RELEASE_FILES, *EXTRAS) if name not in {
+                   for name in (*RELEASE_FILES, *EXTRAS) if not (site and name == OVERRIDES) and name not in {
                        'venue-registry.json', 'directory-release.json', 'venue-coordinates.json',
                        'coordinate-verification.json', 'location-review.json'})):
         raise AssertionError('The candidate differs from the approved point or changes another release field')
@@ -960,9 +1121,21 @@ def check_rehearsal(promotion, work, found, reply, panel, result, layouts):
         pin = new_entry['verified_pin']
         if (approval['google_link'] != location['google_listing']
                 or approval['previous_directions'] != location['directions_address']
-                or 'premises_review' in pin or pin['evidence'][:-1] != entry['verified_pin']['evidence']
-                or state['fields']['postal_directions'] != 'owner_retained'):
+                or pin['evidence'][:-1] != entry['verified_pin']['evidence']
+                or (not site and 'premises_review' in pin)
+                or state['fields']['postal_directions'] != ('source_preserved' if site else 'owner_retained')):
             raise AssertionError('The saved CID, retained directions or archived reference evidence changed')
+        if site:
+            expected_review = dict(venue_key=venue_key(row), precision='site', point=panel['marker'],
+                                   sources=[panel['link']], checked_at=approval['checked_at'],
+                                   basis='The owner approved the checked Maps business marker for the previously reviewed site.')
+            expected_pin = dict(entry['verified_pin'], **panel['marker'], source='owner-reviewed-google-maps',
+                                premises_review=expected_review, evidence=pin['evidence'])
+            if (pin != expected_pin or len(pin['evidence']) != len(entry['verified_pin']['evidence']) + 1
+                    or pin['evidence'][-1]['reference_coordinate'] != panel['marker']
+                    or pin['evidence'][-1]['review_url'] != reply['html_url']
+                    or pin['evidence'][-1]['provider_premises_id'] != panel['cid']):
+                raise AssertionError('The approved site precision or archived premises evidence changed')
         with TemporaryDirectory() as temporary:
             rebuilt = Path(temporary) / 'rebuilt'
             candidate = Path(temporary) / 'source.csv'

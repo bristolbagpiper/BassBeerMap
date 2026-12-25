@@ -1,17 +1,19 @@
 """The explicit coordinate reply to a recorded named Maps comparison."""
 
 from datetime import timedelta
+import json
 from decimal import Decimal
 import re
 from subprocess import run
 
 from bass_maps_assessment import (DIRECTIONS, FULL_POSTCODE, PIN_REVIEW_METRES, checked_panel, locality_name,
                                   published_details, same_street, street_parts, street_text)
-from bass_maps_case_evidence import link, literal
+from bass_maps_case_evidence import link, literal, source
 from bass_maps_case_intake import issue_comment
 from bass_maps_cases import parse_utc
 from bass_maps_followthrough import SETTLED, journal_comment, journal_states, known_reference
-from directory_release import RELEASE_FILES, active_evidence, distance_metres, premises_review_valid
+from directory_release import (RELEASE_FILES, active_evidence, distance_metres, named_marker_approval,
+                               premises_review_valid, read_json, venue_key)
 from google_listings import norm, public_link
 from request_pages_release import ASSET_PATHS, LIVE_URL, PagesReleaseError, _git_bytes
 from venue_owner_intent import OWNER_ID, POSTCODE, RECEIPT, body_hash, bot, digest, latest_owner, receipt_key, receipts
@@ -26,10 +28,14 @@ EXPLICIT = re.compile(
     rf'(?:set|move|put|place) {PIN} (?:at|to) {PAIR}|'
     rf'(?:i want {PIN} at|{PIN} should be(?: at)?) {PAIR})'
     r'(?:,? please)?[.!]?', re.I)
+SUGGESTED = re.compile(rf'approve suggested pin {PAIR}', re.I)
+SITE_FIELDS = dict(directory_postcode='source_preserved', maps_link='evidence_retained',
+                   maps_name='primary_agrees', maps_point='checked_marker_disagreement',
+                   postal_directions='source_preserved')
 
 
 def coordinates(body):
-    match = EXPLICIT.fullmatch(re.sub(r'[ \t]+', ' ', body.strip()))
+    match = SUGGESTED.fullmatch(body.strip()) or EXPLICIT.fullmatch(re.sub(r'[ \t]+', ' ', body.strip()))
     return tuple(Decimal(value) for value in match.groups() if value is not None) if match else None
 
 
@@ -73,16 +79,54 @@ def pending_comments(comments, reply):
     return [item for item in comments if marker.search(item['body'])]
 
 
-def pending_proof(workflow, found, reply, *, replay):
-    from bass_maps_interpretation import MARKER, evidence, named_thread, outcome, pending
+def stale_receipt(workflow, issue, comments, reply, queued):
+    from bass_maps_interpretation import Thread, audit, pending
+
+    thread = Thread(issue, comments, reply, '', {})
+    parsed = pending(comments, reply, thread.key)
+    if not parsed:
+        return None
+    head, binding = parsed
+    marker = re.compile(r'^<!-- bass-maps-ai:[a-z0-9.-]+:[a-z0-9.-]+:result:([a-f0-9]{64}):', re.M)
+    results = [item for item in comments if
+               (tokens := marker.findall(item['body'])) and
+               (thread.key in tokens or (item['created_at'], item['id']) > (reply['created_at'], reply['id']))]
+    expected = audit(thread, binding, 'stale', 'The case changed before interpretation could be applied. No change made. '
+                     'Please confirm what you want for the current listing.')
+    if (len(results) != 1 or results[0]['body'] != expected or not exact_bot(workflow, issue, results[0])
+            or (results[0]['created_at'], results[0]['id']) <= (queued['created_at'], queued['id'])):
+        return None
+    return head, binding, digest([comment_proof(queued), comment_proof(results[0])])
+
+
+def pending_proof(workflow, found, reply, *, replay, site=False):
+    from bass_maps_interpretation import MARKER, evidence, named_thread, outcome, pending, reviewed_pin_release
+    from venue_owner_candidate import EXTRAS, OVERRIDES
 
     issue, _, comments, *_ = found
     matches = pending_comments(comments, reply)
-    if not matches:
+    if not matches and not site:
         return False
     if not replay or len(matches) != 1 or not exact_bot(workflow, issue, matches[0]):
         raise ValueError('original pending receipt is held')
     thread = named_thread(workflow, found, reply)
+    if site:
+        proof = stale_receipt(workflow, issue, comments, reply, matches[0])
+        if not proof or not reviewed_pin_release(workflow, thread, *proof[:2]):
+            raise ValueError('original site interpretation evidence changed')
+        head, _, seal = proof
+        try:
+            paths = ('index.html', 'latest-bass-directory.pdf', 'audit/closed-review-decisions.json',
+                     *(path for path in EXTRAS if path != OVERRIDES))
+            key = venue_key(found[3])
+            old, new = (json.loads(_git_bytes(commit, OVERRIDES))['venues'] for commit in (head, workflow.head))
+            if (any(_git_bytes(head, path) != _git_bytes(workflow.head, path) for path in paths)
+                    or (key in old) != (key in new) or old.get(key) != new.get(key)
+                    or (key in new and not isinstance(new[key], dict))):
+                raise ValueError('original site release inputs changed')
+        except PagesReleaseError as error:
+            raise ValueError('original site release inputs are unavailable locally') from error
+        return seal, new.get(key)
     queued = pending(comments, reply, thread.key)
     if not queued or not matches[0]['body'].splitlines()[-1].startswith(MARKER):
         raise ValueError('original pending receipt is malformed')
@@ -91,8 +135,6 @@ def pending_proof(workflow, found, reply, *, replay):
             or (head != workflow.head and run(
                 ['git', 'merge-base', '--is-ancestor', head, workflow.head], capture_output=True).returncode)):
         raise ValueError('original interpretation evidence changed')
-    from venue_owner_candidate import EXTRAS
-
     try:
         paths = dict.fromkeys((*RELEASE_FILES, *EXTRAS, *ASSET_PATHS, 'audit/closed-review-decisions.json'))
         if head != workflow.head and any(_git_bytes(head, path) != _git_bytes(workflow.head, path) for path in paths):
@@ -165,16 +207,20 @@ def retained_directions(workflow, found, introduction, *, panel=None):
             {'action': 'retain', 'field': 'postal_directions'})
 
 
-def thread_proof(found, reply):
+def pin_anchors(comments, reply):
     import bass_maps_owner as owner
+
+    return [item for item in sorted(comments, key=owner.comment_order) if bot(item.get('user')) and (
+            owner.EVIDENCE.search(item['body']) or owner.RECORD.search(item['body'])
+            or '<!-- bass-pin-panel-lead:' in item['body']
+            or (owner.JOURNAL.search(item['body']) and owner.comment_order(item) < owner.comment_order(reply)))]
+
+
+def thread_proof(found, reply):
     from bass_maps_interpretation import issue_evidence
 
     issue, state, comments, *_ = found
-    anchors = [(item['id'], body_hash(item['body'])) for item in sorted(comments, key=owner.comment_order)
-               if bot(item.get('user')) and (
-                   owner.EVIDENCE.search(item['body']) or owner.RECORD.search(item['body'])
-                   or '<!-- bass-pin-panel-lead:' in item['body']
-                   or (owner.JOURNAL.search(item['body']) and owner.comment_order(item) < owner.comment_order(reply)))]
+    anchors = [(item['id'], body_hash(item['body'])) for item in pin_anchors(comments, reply)]
     return digest([issue['id'], issue_evidence(issue), state['question'], state['google_primary'],
                    state['fields'], state['material'], state['generation'], state['binding'],
                    state.get('last_owner_disposition'), state.get('direct_decision'), state.get('pin_review'),
@@ -266,9 +312,68 @@ def existing_cid_comparison(workflow, found, introduction, panel):
             and retained_directions(workflow, found, introduction, panel=panel))
 
 
+def site_baseline(row, location, entry, panel):
+    """Return the independent numbered CAMRA sources for this saved site and CID."""
+    pin = entry.get('verified_pin') or {}
+    review = pin.get('premises_review') or {}
+    saved = location.get('directions_address') or {}
+    listing = entry.get('google_listing') or {}
+    identity = entry.get('google_identity_review') or {}
+    parts = street_parts(panel['street'])
+    if (not same_destination(row, location, entry, panel)
+            or entry.get('current_key') != venue_key(row)
+            or location.get('precision') != 'venue' or location.get('premises_precision') != 'site'
+            or pin.get('source') not in {'openstreetmap-gb-extract', 'camra-pubs-location-audit'}
+            or any(location.get(axis) != pin.get(axis) for axis in ('lat', 'lng'))
+            or not premises_review_valid(row, pin) or review.get('precision') != 'site'
+            or 'visitor_hint' in review or 'visitor_hint' in location
+            or not parts or not re.fullmatch(r'(?:[0-9]+[a-z]?|[0-9]+ - [0-9]+)', parts[0])
+            or street_parts(saved.get('street', '')) != parts or saved.get('policy_verified')
+            or not saved.get('postcode') == panel['postcode'] == row['postcode']
+            or not re.fullmatch(POSTCODE, row['postcode'])
+            or (listing.get('matched_name') is not None and listing['matched_name'] != panel['name'])
+            or (norm(panel['name']) != norm(row['pub_name']) and not (
+                listing.get('matched_name') == panel['name']
+                and identity.get('decision') == 'verified_directory_identity'
+                and identity.get('conclusion') == 'same_venue'))):
+        return set()
+    address = panel['address']
+    codes = list(FULL_POSTCODE.finditer(address))
+    if len(codes) != 1 or codes[0][0] != row['postcode'] or address[codes[0].end():] not in ('', ', UK', ', United Kingdom'):
+        return set()
+    street, *localities = address[:codes[0].start()].strip(' ,').split(',')
+    if street_parts(street) != parts or not all(locality_name(street_text(town)) for town in localities):
+        return set()
+    camra = set()
+    for item in active_evidence(pin):
+        if item.get('source') == 'google-maps-named-place' and item.get('provider_premises_id') != panel['cid']:
+            return set()
+        origin = source(item.get('url'))
+        if not origin or origin[0] != 'CAMRA' or not item.get('reference_address'):
+            continue
+        if item.get('reference_postcode') != row['postcode'] or street_parts(item['reference_address']) != parts:
+            return set()
+        camra.add(item['url'])
+    return camra
+
+
+def site_override(override, pin, camra_urls):
+    """Recognize only the prior automated CAMRA correction for this exact point."""
+    return (isinstance(override, dict)
+            and set(override) == {'lat', 'lng', 'source', 'source_url', 'checked_at', 'audit_reason',
+                                  'previous_lat', 'previous_lng', 'previous_source', 'previous_difference_metres'}
+            and override['source'] == pin['source'] == 'camra-pubs-location-audit'
+            and override['audit_reason'] == 'existing_pin_over_50m_from_matching_venue'
+            and override['source_url'] in camra_urls
+            and type(override['previous_difference_metres']) in (int, float)
+            and override['previous_difference_metres'] > 50
+            and all(override[axis] == pin[axis] for axis in ('lat', 'lng')))
+
+
 def scope(workflow, found, reply, *, replay):
     import bass_maps_owner as owner
-    from bass_pin_review import duplicate_leads, open_duplicate_case
+    from bass_pin_review import TRAILER, duplicate_leads, open_duplicate_case
+    from venue_inbox_maps import unpack
 
     issue, state, comments, row, location, entry = found
     question = state.get('question') or {}
@@ -277,6 +382,7 @@ def scope(workflow, found, reply, *, replay):
     panels = report.get('panels', [])
     saved_directions = location.get('directions_address') or {}
     pin = entry.get('verified_pin') or {}
+    site = bool(SUGGESTED.fullmatch(reply['body'].strip()))
     if (state['status'] != 'owner_question' or question.get('field') != 'maps_point'
             or proposal.get('action') != 'compare' or proposal.get('review_only')
             or question.get('maps_ai') or not owner.question_current(found, question)
@@ -288,7 +394,8 @@ def scope(workflow, found, reply, *, replay):
                 (entry, ('google_marker_review', 'google_conflict')),
                 (pin, ('metadata_issue', 'review_required', 'alternate_name')),
                 (saved_directions, ('policy_verified',))) for key in keys)
-            or location.get('precision') != 'venue' or location.get('premises_precision') != 'reference'
+            or location.get('precision') != 'venue'
+            or location.get('premises_precision') != ('site' if site else 'reference')
             or report.get('current') != published_details(row, location) or len(panels) != 1 or report.get('problems')
             or owner.named_original(workflow, found) != reply):
         return None
@@ -306,17 +413,18 @@ def scope(workflow, found, reply, *, replay):
             or f'Marker `{marker["lat"]}, {marker["lng"]}`' not in question['text']
             or f'{link(literal(panel["name"]), panel["link"])} at {literal(panel["address"])}' not in question['text']
             or chosen != tuple(Decimal(str(marker[axis])) for axis in ('lat', 'lng'))
-            or not PIN_REVIEW_METRES < distance <= 50 or norm(panel['name']) != norm(row['pub_name'])
+            or not PIN_REVIEW_METRES < distance <= 50
+            or (not site and norm(panel['name']) != norm(row['pub_name']))
             or owner.observed_cids(state) - {panel['cid']}
             or any(cid != panel['cid'] or name and name != norm(panel['name'])
                    or [lat, lng] not in ([None, None], [marker['lat'], marker['lng']])
                    for _, cid, name, lat, lng, _ in state['material'])
-            or not publishable_maps_point(workflow.root, row, marker)):
+            or (not site and not publishable_maps_point(workflow.root, row, marker))):
         return None
     street, code = saved_directions.get('street', ''), saved_directions.get('postcode', '')
     parts = street_parts(panel['street'])
     has_listing = bool(location.get('google_listing') or entry.get('google_listing'))
-    if (not parts or not re.fullmatch(r'[0-9]+[a-z]?', parts[0])
+    if (not parts or (not site and not re.fullmatch(r'[0-9]+[a-z]?', parts[0]))
             or not all(re.fullmatch(POSTCODE, value or '') for value in (code, panel['postcode'], row['postcode']))
             or code != row['postcode']):
         return None
@@ -327,7 +435,23 @@ def scope(workflow, found, reply, *, replay):
                 (code.split()[0] != panel['postcode'].split()[0]
                  or not retained_directions(workflow, found, introduction)))):
         return None
-    if has_listing:
+    if site:
+        pin_review = state.get('pin_review') or {}
+        fingerprint = pin_review.get('fingerprint')
+        camra = site_baseline(row, location, entry, panel)
+        if (not camra or state['fields'] != SITE_FIELDS or state['material'] or state.get('maps_ai_result')
+                or report['outcome'] != 'owner_question' or pin_review.get('link') != panel['cid']
+                or not re.search(TRAILER, unpack(issue)[2])
+                or any(kind == 'public' and key == receipt_key(issue, reply) for item in comments
+                       for kind, key, _ in RECEIPT.findall(item['body']))
+                or not isinstance(fingerprint, str) or not re.fullmatch(r'[a-f0-9]{64}', fingerprint)
+                or state['generation'] != digest(['pin-review', state['binding'], fingerprint])
+                or any(item.get('google_point') == report['current']['marker']
+                       for item in entry.get('maps_point_approvals', []))
+                or distance_metres(location['postcode_location'], marker) > 6000
+                or not all(exact_bot(workflow, issue, item) for item in pin_anchors(comments, reply))):
+            return None
+    elif has_listing:
         if not existing_cid_comparison(workflow, found, introduction, panel):
             return None
     elif pin.get('premises_review') or not same_street(street, panel['street'], locality=row['place_name']):
@@ -354,15 +478,23 @@ def scope(workflow, found, reply, *, replay):
                      or has_listing and same_street(address.get('street') or '', panel['street'], locality=row['place_name']))):
             return None
     for other, other_entry in workflow.registry['venues'].items():
-        if other != row['venue_id'] and any(
-                item.get('source') == 'google-maps-named-place' and item.get('provider_premises_id') == panel['cid']
-                for item in active_evidence(other_entry.get('verified_pin'))):
+        if other != row['venue_id'] and (
+                (site and (other_entry.get('google_listing') or {}).get('maps_url') == panel['link'])
+                or any(item.get('source') == 'google-maps-named-place' and item.get('provider_premises_id') == panel['cid']
+                       for item in active_evidence(other_entry.get('verified_pin')))):
             return None
-    pending = pending_proof(workflow, found, reply, replay=replay)
+    pending = pending_proof(workflow, found, reply, replay=replay, site=site)
+    if site:
+        pending, override = pending
+        if override is not None and not site_override(override, pin, camra):
+            return None
     point = dict(zip(('lat', 'lng'), map(float, chosen)))
     seal = dict(previous=location, thread=thread_proof(found, reply), introduction=digest(comment_proof(introduction)),
                 pending=pending, owner=receipt_key(issue, reply))
-    return dict(action=ACTION, panel=panel, point=point, owner_pin=seal)
+    result = dict(action=ACTION, panel=panel, point=point, owner_pin=seal)
+    if site:
+        result['previous_override'] = override
+    return result
 
 
 def fresh_panel(evidence, row, previous, entry, registry, panel):
@@ -408,6 +540,7 @@ def public_receipt(workflow, issue, comments, reply, key):
 
 def recover(workflow, found, reply, day):
     import bass_maps_owner as owner
+    from venue_owner_candidate import OVERRIDES
 
     issue, state, comments, row, location, entry = found
     approval = approval_for(entry, issue, reply)
@@ -424,6 +557,18 @@ def recover(workflow, found, reply, day):
     pending_current = ((not queued and not seal['pending']) or
                        (len(queued) == 1 and digest(comment_proof(queued[0])) == seal['pending']
                         and exact_bot(workflow, issue, queued[0])))
+    site = seal['previous'].get('premises_precision') == 'site'
+    if site:
+        try:
+            pending_current = (len(queued) == 1 and exact_bot(workflow, issue, queued[0])
+                               and (proof := stale_receipt(workflow, issue, comments, reply, queued[0]))
+                               and proof[2] == seal['pending'])
+        except (KeyError, TypeError, ValueError):
+            pending_current = False
+        if (named_marker_approval(row, entry) != approval
+                or venue_key(row) in read_json(workflow.root / OVERRIDES)['venues']
+                or not all(exact_bot(workflow, issue, item) for item in pin_anchors(comments, reply))):
+            return 'explicit-pin-publication-held'
     intro = owner.question_introduction(comments, state.get('question') or {}) if state.get('question') else None
     # A previously staged candidate may have been superseded before promotion, so the
     # single staged receipt can be edited by Workflow.record. Its direct read must agree.
@@ -448,7 +593,9 @@ def recover(workflow, found, reply, day):
     if (not intro or not exact_bot(workflow, issue, intro) or digest(comment_proof(intro)) != seal['introduction']
             or thread_proof(found, reply) != seal['thread']):
         return 'explicit-pin-publication-held'
-    if location.get('google_listing'):
+    if site and state['fields'] != SITE_FIELDS:
+        return 'explicit-pin-publication-held'
+    if location.get('google_listing') and not site:
         panel, = state['google_primary']['panels']
         baseline = (*found[:4], seal['previous'], dict(entry, verified_pin=approval['previous_pin']))
         if not retained_directions(workflow, baseline, intro, panel=panel):

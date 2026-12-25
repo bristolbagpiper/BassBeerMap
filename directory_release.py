@@ -1085,6 +1085,12 @@ def reviewed_directions_address(row, entry):
     return result
 
 
+def owner_site_review(approval):
+    return dict(venue_key=approval['venue_key'], point=approval['google_point'], precision='site',
+                checked_at=approval['checked_at'], sources=[approval['source_url']],
+                basis='The owner approved the checked Maps business marker for the previously reviewed site.')
+
+
 def named_marker_approval(row, entry):
     """Identify the exact current pin receipt from the protected pin-only reviewer."""
     approval = (entry.get('maps_point_approvals') or [{}])[-1]
@@ -1098,13 +1104,19 @@ def named_marker_approval(row, entry):
         previous = seal.get('previous') or {}
         archived = approval.get('previous_pin') or {}
         premises = archived.get('premises_review')
+        precision = previous.get('premises_precision')
         if (previous.get('google_listing') != {'maps_url': source}
                 or public_link(row, entry.get('google_listing')) != previous['google_listing']
                 or previous.get('directions_address') != approval.get('previous_directions')
-                or previous.get('premises_precision') != 'reference'
+                or precision not in ('reference', 'site')
                 or any(previous.get(axis) != archived.get(axis) for axis in ('lat', 'lng'))
                 or (premises is not None and (not premises_review_valid(row, archived)
-                                               or premises['precision'] != 'reference'))):
+                                               or premises['precision'] != precision))):
+            return None
+        if precision == 'site' and (not premises or 'visitor_hint' in premises or 'visitor_hint' in previous
+                                    or previous.get('precision') != 'venue' or 'previous_override' not in approval
+                                    or not premises_review_valid(row, pin)
+                                    or pin['premises_review'] != owner_site_review(approval)):
             return None
     if (approval.get('venue_key') == venue_key(row) and approval.get('reviewed_by') == 'bristolbagpiper'
             and type(comment) is int and comment > 0
@@ -1436,6 +1448,11 @@ def validate_release(root, previous_root=None, allow_review_downgrades=False, al
                     exact_named = (named and previous_location and named.get('previous_pin') == old_pin
                                    and named['google_link'] == previous_location.get('google_listing')
                                    and named['previous_directions'] == previous_location.get('directions_address'))
+                    if exact_named and (named.get('owner_pin') or {}).get('previous', {}).get('premises_precision') == 'site':
+                        key = venue_key(row)
+                        old_overrides = read_json(Path(previous_root) / 'venue-coordinate-overrides.json', {'venues': {}})['venues']
+                        exact_named = (named['owner_pin']['previous'] == previous_location and key not in overrides
+                                       and named['previous_override'] == old_overrides.get(key))
                     if not explicit and not exact_named and not (premises_review_valid(row, new_pin) and review.get('precision') in ('building', 'site')
                             and review.get('previous_point') == previous and len({url.split('/')[2] for url in review['sources']}) >= 2):
                         errors.append(f'{identifier}: previously verified pin moved more than 50 metres or changed a premises-reviewed point; review required')

@@ -40,6 +40,12 @@ GOOGLE_CHALLENGE = re.compile(
 )
 CATEGORIES = {'identity_and_pin_consistent', 'identity_conflict', 'pin_conflict',
               'trading_conflict', 'ambiguous', 'unavailable'}
+VENUE_DIAGNOSTIC_CODES = {
+    'discovery': {'no_named_place', 'stopped'},
+    'saved_cid': {'no_bound_link', 'insufficient_budget', 'destination_unverified',
+                  'identity_unverified', 'marker_missing', 'stopped', 'verified'},
+}
+SAVED_CID = re.compile(r'https://www\.google\.com/maps\?cid=([1-9][0-9]{0,19})')
 _DOM_READ = r"""JSON.stringify((() => {
     const visible = e => !!e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
     const label = e => (e.getAttribute('aria-label') || '').trim();
@@ -109,15 +115,15 @@ class BrowserStepError(RuntimeError):
     """A failed browser step with a safe description for the local receipt."""
 
 
-def _navigate(browser, url, task_id, deadline, sleeper):
-    for attempt in range(2):
+def _navigate(browser, url, task_id, deadline, sleeper, *, retry=True):
+    for attempt in range(2 if retry else 1):
         reply = _response(browser.browser_navigate(url, task_id=task_id))
         error = str(reply.get('error') or '')
         if reply.get('bot_detection_warning') or GOOGLE_CHALLENGE.search(error):
             return 'Google presented an automated-traffic challenge'
         if reply.get('success'):
             return None
-        if not TRANSIENT_NAVIGATION_ERROR.search(error):
+        if not retry or not TRANSIENT_NAVIGATION_ERROR.search(error):
             return 'Browser navigation failed'
         if attempt or time.monotonic() + 2 >= deadline:
             return 'Temporary browser navigation error persisted or the batch deadline prevented a retry'
@@ -176,6 +182,28 @@ def _point_from_url(value):
         return point if point_valid(point) else None
     except ValueError:
         return None
+
+
+def _bound_saved_cid(item, entry, released_url):
+    saved = entry.get('google_listing')
+    match = SAVED_CID.fullmatch(released_url) if isinstance(released_url, str) else None
+    if (match and isinstance(saved, dict) and saved.get('maps_url') == released_url
+            and all(item.get(key) and saved.get(key) == item[key]
+                    for key in ('pub_name', 'place_name', 'postcode'))):
+        cid = int(match[1])
+        if cid < 2**64:
+            return cid
+    return None
+
+
+def _place_cid(url):
+    # Read the listing feature in Maps' place data. The @ coordinates are the camera.
+    data = re.search(r'/data=([^/]+)$', urlparse(url).path)
+    if data:
+        features = re.findall(r'!1s0x[0-9a-fA-F]{1,16}:0x([0-9a-fA-F]{1,16})(?=!|$)', data[1])
+        if len(features) == 1:
+            return int(features[0], 16)
+    return None
 
 
 def _reference_expectations(item, registry_entry):
@@ -266,8 +294,11 @@ def _extract(browser, task_id):
     return data
 
 
-def _resolve_page(browser, task_id, expected_name, expected_postcodes, ref_names, original_url='', place_name=''):
+def _resolve_page(browser, task_id, expected_name, expected_postcodes, ref_names, original_url='', place_name='', *,
+                  saved_cid=None, batch_deadline=None):
     deadline = time.monotonic() + PAGE_DEADLINE
+    if batch_deadline is not None:
+        deadline = min(deadline, batch_deadline)
     last = {}
     page_ready = False
     on_consent = False
@@ -280,7 +311,7 @@ def _resolve_page(browser, task_id, expected_name, expected_postcodes, ref_names
         if not snap.get('success'):
             raise BrowserStepError('Browser could not take a page snapshot')
         snap_text = str(snap.get('snapshot') or snap.get('text') or '')
-        if GOOGLE_CHALLENGE.search(snap_text):
+        if GOOGLE_CHALLENGE.search(snap_text) or snap.get('bot_detection_warning'):
             return {'category': 'unavailable', 'stop': True,
                     'detail': 'Google presented an automated-traffic challenge'}
         dom = _extract(browser, task_id)
@@ -290,6 +321,8 @@ def _resolve_page(browser, task_id, expected_name, expected_postcodes, ref_names
                 not on_consent or ('url' in snap and not snapshot_consent)):
             return {'category': 'unavailable', 'stop': True,
                     'detail': 'Google consent origin could not be verified'}
+        if on_consent and saved_cid is not None:
+            return {'category': 'unavailable', 'stop': True, 'detail': 'Google consent screen stayed open'}
         if on_consent and consent_attempted:
             if consent_wait_deadline is None or time.monotonic() >= consent_wait_deadline:
                 return {'category': 'unavailable', 'stop': True, 'detail': 'Google consent screen stayed open'}
@@ -337,6 +370,24 @@ def _resolve_page(browser, task_id, expected_name, expected_postcodes, ref_names
             path = urlparse(url).path
         except ValueError:
             return {'category': 'unavailable', 'stop': False}
+        if saved_cid is not None:
+            if time.monotonic() >= deadline:
+                break
+            if path.rstrip('/') == '/sorry' or path.startswith('/sorry/'):
+                return {'category': 'unavailable', 'stop': True,
+                        'detail': 'Google presented an automated-traffic challenge'}
+            is_place = _valid_place_url(url)
+            if is_place and _place_cid(url) != saved_cid:
+                break
+            if is_place and last.get('namedBusinessPanel') is True:
+                page_ready = True
+                break
+            # A CID can briefly show its own URL while Maps loads. Never follow
+            # search results or interact with consent on the saved-link path.
+            if url != original_url and not is_place:
+                break
+            time.sleep(min(1, max(0, deadline - time.monotonic())))
+            continue
         if last.get('addressOnly') is True and _valid_place_url(url):
             return {'category': 'ambiguous', 'result_url': url, 'stop': False, 'address_only': True}
         # Results is a normal Maps search heading, not a challenge. Follow a
@@ -374,6 +425,8 @@ def _resolve_page(browser, task_id, expected_name, expected_postcodes, ref_names
     url = str(last.get('url') or '')
     titles = last.get('h1') if isinstance(last.get('h1'), list) else []
     addresses = last.get('addressButtons') if isinstance(last.get('addressButtons'), list) else []
+    if saved_cid is not None and (not page_ready or len(titles) != 1 or len(addresses) != 1):
+        return {'category': 'unavailable', 'stop': False}
     if len(titles) != 1 or len(addresses) != 1 or not _valid_place_url(url):
         if _valid_place_url(url):
             return {'category': 'ambiguous', 'result_url': url, 'stop': False}
@@ -385,18 +438,19 @@ def _resolve_page(browser, task_id, expected_name, expected_postcodes, ref_names
             return {'category': 'ambiguous', 'result_url': original_url or url, 'stop': False}
         return {'category': 'unavailable', 'stop': False}
     title, address = str(titles[0]), str(addresses[0].get('label') or addresses[0].get('text') or '')
-    postcode_ok = any(pc in _postcode(address) for pc in expected_postcodes)
+    postcode_ok = any(_postcode_in_text(pc, address) if saved_cid is not None else pc in _postcode(address)
+                      for pc in expected_postcodes)
     identity_ok = _identity_ok({'pub_name': expected_name, 'place_name': place_name}, title, ref_names)
     if not identity_ok or not postcode_ok:
         return {'category': 'identity_conflict', 'result_url': url, 'stop': False}
-    point = _point_from_url(url)
+    point = _point_from_url(urlparse(url).path.rpartition('/data=')[2] if saved_cid is not None else url)
     if point is None:
         return {'category': 'ambiguous', 'result_url': url, 'stop': False}
     return {'category': 'identity_and_pin_consistent', 'result_url': url,
             'point': point, 'address': address, 'body': str(last.get('body') or ''), 'stop': False}
 
 
-def _observe_venue(browser, task_id, item, entry, deadline, sleeper, *, accepted_link=''):
+def _observe_venue(browser, task_id, item, entry, deadline, sleeper, *, accepted_link='', released_url=''):
     search_url = accepted_link or item['google_named_search_url']
     error = _navigate(browser, search_url, task_id, deadline, sleeper)
     if error:
@@ -413,6 +467,27 @@ def _observe_venue(browser, task_id, item, entry, deadline, sleeper, *, accepted
                 page.get('result_url', ''), require_named_place=False):
             return {'category': 'unavailable', 'stop': False}
         return page
+    if page['category'] == 'unavailable' and not page.get('stop'):
+        cid = _bound_saved_cid(item, entry, released_url)
+        if cid is None:
+            return dict(page, diagnostic=('saved_cid', 'no_bound_link'))
+        if time.monotonic() + PAGE_DEADLINE >= deadline:
+            return dict(page, diagnostic=('saved_cid', 'insufficient_budget'))
+        error = _navigate(browser, released_url, task_id, deadline, sleeper, retry=False)
+        if error:
+            return dict(page, stop=True, detail=error, diagnostic=('saved_cid', 'stopped'))
+        alias = entry['google_listing'].get('matched_name')
+        if isinstance(alias, str) and alias:
+            names.add(primary_title(alias))
+        saved = _resolve_page(browser, task_id, name, postcodes, names, released_url, place_name=town,
+                              saved_cid=cid, batch_deadline=deadline)
+        if saved.get('stop'):
+            return dict(saved, diagnostic=('saved_cid', 'stopped'))
+        if saved['category'] == 'identity_and_pin_consistent':
+            return dict(saved, diagnostic=('saved_cid', 'verified'))
+        code = {'identity_conflict': 'identity_unverified', 'ambiguous': 'marker_missing'}.get(
+            saved['category'], 'destination_unverified')
+        return dict(page, diagnostic=('saved_cid', code))
     if not page.get('address_only') or not town or time.monotonic() + PAGE_DEADLINE >= deadline:
         return page
     # An address-heavy query can resolve to a geographic feature. Try the
@@ -514,6 +589,7 @@ def run(root, receipts_path, limit=45, venue_ids=(), debug=False, browser=None, 
         raise RuntimeError('another browser receipt writer holds the local lock')
     task_id = 'hermes-google-' + uuid.uuid4().hex
     records = []
+    diagnostics = []
     stop_detail = None
     temporary = None
     deadline = time.monotonic() + TOTAL_DEADLINE
@@ -546,6 +622,8 @@ def run(root, receipts_path, limit=45, venue_ids=(), debug=False, browser=None, 
                 accepted = (bundle['locations'][item['venue_id']].get('google_listing') or {}).get('maps_url', '')
                 options = {'accepted_link': accepted} if item['venue_id'] in priority and re.fullmatch(
                     r'https://www\.google\.com/maps\?cid=[1-9]\d{0,19}', accepted) else {}
+                if item['venue_id'] not in priority and not venue_ids:
+                    options['released_url'] = accepted
                 page = _observe_venue(browser, task_id, item, registry['venues'][item['venue_id']],
                                       deadline, sleeper, **options)
                 if page['category'] == 'identity_and_pin_consistent':
@@ -560,6 +638,11 @@ def run(root, receipts_path, limit=45, venue_ids=(), debug=False, browser=None, 
                     records.append(_record(item, page['category'], attempted, checked,
                                            page.get('result_url', ''), search_url))
                     debug_categories = [page['category']]
+                reason = page.get('diagnostic')
+                if reason is None and page['category'] == 'unavailable':
+                    reason = ('discovery', 'stopped' if page.get('stop') else 'no_named_place')
+                if reason is not None:
+                    diagnostics.append(dict(venue_id=item['venue_id'], stage=reason[0], code=reason[1]))
                 if debug:
                     print(json.dumps({'venue_id': item['venue_id'], 'categories': debug_categories}))
                 if page.get('stop'):
@@ -567,6 +650,7 @@ def run(root, receipts_path, limit=45, venue_ids=(), debug=False, browser=None, 
                     break
             except Exception as exc:
                 records.append(_record(item, 'unavailable', attempted, None, '', search_url))
+                diagnostics.append(dict(venue_id=item['venue_id'], stage='discovery', code='stopped'))
                 if debug:
                     print(json.dumps({'venue_id': item['venue_id'], 'category': 'unavailable',
                                       'reason': type(exc).__name__}))
@@ -603,6 +687,8 @@ def run(root, receipts_path, limit=45, venue_ids=(), debug=False, browser=None, 
               'unavailable': sum(record['category'] == 'unavailable' for record in records)}
     if stop_detail is not None:
         result['detail'] = stop_detail
+    if diagnostics:
+        result['venue_diagnostics'] = diagnostics
     return result
 
 

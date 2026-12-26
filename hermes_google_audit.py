@@ -19,7 +19,7 @@ from bass_maps_recheck import (ON_DEMAND, bindings, claimed_tokens, demand_runs,
                                has_outcome, on_demand_queue, on_demand_start, retain_results)
 from hermes_file_lock import acquire_file_lock, release_file_lock
 from hermes_google_review import build_status, parse_utc
-from hermes_google_runner import REPOSITORY, atomic_json, execute, validate_inputs
+from hermes_google_runner import REPOSITORY, atomic_json, execute, validate_inputs, verified_venue_diagnostics
 
 
 PUBLISHER_JOB = '1353548e1bb7'
@@ -201,7 +201,7 @@ def promote(state, slot, work, output):
     })
 
 
-def audit(state, revision, *, scheduler=None, adoption=None, lookup=public_json, runner=execute):
+def audit(state, revision, *, scheduler=None, adoption=None, lookup=public_json, runner=execute, diagnostics=None):
     output = dict(schema_version=1, mode='adoption' if adoption else 'scheduled_audit',
                   implementation_commit=revision, audit_id=uuid.uuid4().hex, started_at=utc_now().isoformat(),
                   state='blocked')
@@ -297,6 +297,8 @@ def audit(state, revision, *, scheduler=None, adoption=None, lookup=public_json,
             if result != 'already_adopted':
                 promote(state, slot, work, dict(output, state=result))
             output['state'] = result
+            if diagnostics is not None and not adoption:
+                diagnostics.extend(verified_venue_diagnostics(execution, additions))
     except AuditBlocked as error:
         output.update(phase=phase, reason=str(error))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:

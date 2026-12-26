@@ -14,9 +14,9 @@ from urllib.request import Request, urlopen
 import uuid
 
 from directory_release import read_json
-from hermes_google_browser import run as browse
+from hermes_google_browser import VENUE_DIAGNOSTIC_CODES, run as browse
 from hermes_file_lock import acquire_file_lock as _acquire_file_lock, release_file_lock as _release_file_lock
-from hermes_google_review import build_status
+from hermes_google_review import build_status, parse_utc
 from install_hermes_google import BASS_JOB_ID, verify_installation
 
 REPOSITORY = 'bristolbagpiper/BassBeerMap'
@@ -98,6 +98,27 @@ def fetch_inputs(destination, lookup=public_json):
     return commit
 
 
+def verified_venue_diagnostics(receipt, additions):
+    """Accept only bounded reason codes for venues in this execution."""
+    reasons = receipt.get('venue_diagnostics')
+    if not isinstance(reasons, list) or len(reasons) > receipt['batch']['attempted']:
+        return []
+    checked = {row['venue_id']: bool(row['checked_at']) for row in additions}
+    valid = {}
+    for reason in reasons:
+        if not isinstance(reason, dict) or set(reason) != {'venue_id', 'stage', 'code'}:
+            continue
+        venue, stage, code = (reason[key] for key in ('venue_id', 'stage', 'code'))
+        if (all(type(value) is str for value in (venue, stage, code)) and venue in checked
+                and re.fullmatch(r'[A-Za-z0-9_-]{1,120}', venue)
+                and code in VENUE_DIAGNOSTIC_CODES.get(stage, ()) and checked[venue] == (code == 'verified')
+                and (code != 'stopped' or receipt['state'] == 'blocked')):
+            if venue in valid:
+                return []
+            valid[venue] = reason
+    return list(valid.values())
+
+
 def execute(state_dir=DEFAULT_STATE, limit=45, venue_ids=(), fetch=True, browser_run=browse, *, priority_ids=()):
     state_dir = Path(state_dir).resolve()
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -135,7 +156,8 @@ def execute(state_dir=DEFAULT_STATE, limit=45, venue_ids=(), fetch=True, browser
         stage = 'build review report'
         batch = {key: result.get(key, 0) for key in ('selected', 'attempted', 'checked', 'ambiguous', 'unavailable')}
         observations = receipt_path.read_bytes()
-        status = build_status(data, json.loads(observations), batch=batch)
+        document = json.loads(observations)
+        status = build_status(data, document, batch=batch)
         execution.update(finished_at=now(), state='blocked' if result['stopped'] else 'complete',
                          source_commit=commit, release_id=read_json(data / 'directory-release.json')['release_id'],
                          observations_written=result['attempted'], batch=batch,
@@ -143,6 +165,12 @@ def execute(state_dir=DEFAULT_STATE, limit=45, venue_ids=(), fetch=True, browser
                          coverage={key: value for key, value in status['counts'].items() if key != 'checked_this_run'})
         if result['stopped'] and result.get('detail'):
             execution['detail'] = result['detail']
+        if result.get('venue_diagnostics'):
+            started, finished = (parse_utc(execution[key]) for key in ('started_at', 'finished_at'))
+            additions = [row for row in document['observations'] if started <= parse_utc(row['attempted_at']) <= finished]
+            reasons = verified_venue_diagnostics(dict(execution, venue_diagnostics=result['venue_diagnostics']), additions)
+            if reasons:
+                execution['venue_diagnostics'] = reasons
         status.update(provider='hermes-browser', run_id=execution['execution_id'], run_attempt=1, batch=batch,
                       run_url='', source_execution_finished_at=execution['finished_at'])
         stage = 'save review report'

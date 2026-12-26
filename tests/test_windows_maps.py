@@ -113,8 +113,9 @@ class WindowsMapsTest(unittest.TestCase):
     def test_browser_uses_existing_api_with_native_id_and_failures_propagate(self):
         fake = SimpleNamespace(audit=unittest.mock.Mock(return_value={'state': 'partial', 'reason': 'bad batch'}))
         native = uuid.uuid4()
+        config = {'state': str(self.root), 'revision': maps.ROLE['browser'][0]}
         with patch.dict(sys.modules, {'hermes_google_audit': fake}):
-            ok, outcome = maps.browser_run({'state': str(self.root)}, native, 'a' * 64)
+            ok, outcome = maps.browser_run(config, native, 'a' * 64)
         self.assertFalse(ok)
         self.assertEqual(outcome, {'state': 'partial', 'reason': 'worker_failed'})
         runner = fake.audit.call_args.kwargs['runner']
@@ -122,7 +123,7 @@ class WindowsMapsTest(unittest.TestCase):
                                            scheduler=(maps.ROLE['browser'][1], native.hex), runner=runner)
         with patch.object(maps, 'isolated_browser_execute', return_value={'state': 'complete'}) as child:
             self.assertEqual(runner(self.root, limit=45, priority_ids=('v-one',), fetch=False), {'state': 'complete'})
-        child.assert_called_once_with(self.root, config={'state': str(self.root)}, seal='a' * 64,
+        child.assert_called_once_with(self.root, config=config, seal='a' * 64,
                                       phase='production', limit=45, priority_ids=('v-one',), fetch=False)
 
     def test_browser_stop_code_requires_a_matching_early_stop(self):
@@ -139,7 +140,8 @@ class WindowsMapsTest(unittest.TestCase):
             with patch.dict(sys.modules, {'hermes_google_audit': SimpleNamespace(audit=audit)}), patch.object(
                 maps, 'isolated_browser_execute', return_value=child
             ):
-                ok, native_result = maps.browser_run({'state': str(self.root)}, uuid.uuid4(), 'a' * 64)
+                ok, native_result = maps.browser_run({'state': str(self.root), 'revision': maps.ROLE['browser'][0]},
+                                                     uuid.uuid4(), 'a' * 64)
             self.assertEqual(ok, result['state'] == 'complete')
             self.assertEqual(native_result.get('browser_stop_code'), expected)
             self.assertEqual(native_result.get('reason'), result.get('reason'))
@@ -179,11 +181,18 @@ class WindowsMapsTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'nt', 'Exercises the Windows scheduler task worker')
     def test_scheduled_production_browser_stop_receipt_and_notify_once(self):
+        self.scheduled_browser_fixture(stops=True)
+
+    @unittest.skipUnless(os.name == 'nt', 'Exercises the Windows scheduler task worker')
+    def test_scheduled_unavailable_and_recovered_venues_reach_receipt_and_notify_once(self):
+        self.scheduled_browser_fixture(stops=False)
+
+    def scheduled_browser_fixture(self, *, stops):
         app = self.root / 'browser'
         state = self.root / 'production'
         app.mkdir()
         state.mkdir()
-        revision = maps.ROLE['browser'][0]
+        revision = maps.ROLE['browser'][0] if stops else 'd' * 40
         for name in maps.BROWSER_FILES | set(maps.CODE):
             target = self.root if name in maps.CODE else app
             (target / name).write_bytes((SOURCE / name).read_bytes())
@@ -203,13 +212,21 @@ class WindowsMapsTest(unittest.TestCase):
         ))
         maps.immutable(self.root / 'armed.json', dict(config=seal, proofs=proofs,
                                                      armed_at=(now - timedelta(minutes=30)).isoformat()))
-        rows = [dict(venue_id=f'fixture-{n:02}', pub_name=f'Fictional Inn {n:02}') for n in range(45)]
+        rows = [dict(venue_id=f'fixture-{n:02}', pub_name='Fictional Inn' if n < 3 else f'Fictional Inn {n:02}',
+                     place_name=f'Fixture Town {n:02}', postcode=f'ZZ1 {n % 10}AA') for n in range(45)]
         locations = {row['venue_id']: dict(lat=51.0, lng=-2.0, precision='venue') for row in rows}
+        saved = 'https://www.google.com/maps?cid=42'
+        if not stops:
+            locations['fixture-00']['google_listing'] = {'maps_url': saved}
         bundle = dict(schema_version=1, rows=rows, locations=locations,
                       metadata={'directory_month_year': 'December 2026'})
         bundle['release_id'] = maps.sha(maps.encode(bundle).rstrip(b'\n'))
         registry = {'venues': {row['venue_id']: dict(listing=row, verified_pin=locations[row['venue_id']])
                                for row in rows}}
+        if not stops:
+            registry['venues']['fixture-00']['google_listing'] = dict(
+                maps_url=saved, checked_at=stamp,
+                **{key: rows[0][key] for key in ('pub_name', 'place_name', 'postcode')})
         commit = 'c' * 40
         lookups = []
         staged = {}
@@ -245,12 +262,53 @@ class WindowsMapsTest(unittest.TestCase):
             return dict(selected=45, attempted=27, checked=26, ambiguous=3, unavailable=1, stopped=True,
                         detail='Google presented an automated-traffic challenge')
 
+        def routine_browser(data, observations, *, limit, venue_ids):
+            self.assertEqual((limit, venue_ids), (45, ()))
+            queue = review.build_queue(bundle, registry, {})
+            by_url = {item['google_named_search_url']: item for item in queue}
+            urls = []
+            marker = '/@52,-3,17z/data=!4m2!1s0x1:0x2a!3d51!4d-2'
+
+            def navigate(url, **options):
+                urls.append(url)
+                return {'success': True}
+
+            def read_page(**options):
+                item = rows[0] if urls[-1] == saved else by_url[urls[-1]]
+                if urls[-1] != saved and item['venue_id'] in ('fixture-00', 'fixture-01', 'fixture-02', 'fixture-03'):
+                    dom = {'url': 'https://www.google.com/maps', 'h1': ['Google Maps']}
+                else:
+                    dom = {'url': 'https://www.google.com/maps/place/Fictional+Inn' + marker,
+                           'h1': [item['pub_name']], 'namedBusinessPanel': True,
+                           'addressButtons': [{'label': 'Address: ' + item['postcode']}]}
+                return {'success': True, 'result': dom}
+
+            fixture = SimpleNamespace(browser_navigate=navigate, browser_console=read_page,
+                                      browser_snapshot=lambda **_: {'success': True})
+            elapsed = 0
+
+            def sleep(seconds):
+                nonlocal elapsed
+                elapsed += seconds
+
+            with patch.object(browser, 'time', SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep)):
+                result = browser.run(data, observations, limit=limit, browser=fixture, clock=lambda: stamp)
+            self.assertEqual(len(urls), 46)
+            self.assertEqual(urls.count(saved), 1)
+            result['venue_diagnostics'].extend([
+                {'venue_id': 'https://example.invalid/private', 'stage': 'saved_cid', 'code': 'no_bound_link'},
+                {'venue_id': 'fixture-04', 'stage': 'saved_cid', 'code': 'raw browser text'},
+                {'venue_id': 'fixture-05', 'stage': 'saved_cid', 'code': 'no_bound_link'},
+            ])
+            return result
+
         def child(command, *, stdin, cwd, **options):
             self.assertEqual(command, [sys.executable, '-I', '-S', '-B', '-c', worker.BROWSER_BOOTSTRAP,
                                        str(self.root / 'windows_maps.py')])
             self.assertEqual(json.load(stdin)['seal'], seal)
             self.assertEqual(json.loads((cwd / 'observations.json').read_bytes()), audit.EMPTY)
-            staged['execution'] = runner.execute(cwd, limit=45, fetch=False, browser_run=stopped_browser)
+            staged['execution'] = runner.execute(cwd, limit=45, fetch=False,
+                                                 browser_run=stopped_browser if stops else routine_browser)
             for name in ('observations.json', 'hermes-google-status.json'):
                 staged[name] = (cwd / name).read_bytes()
             return subprocess.CompletedProcess(command, 0)
@@ -294,19 +352,38 @@ class WindowsMapsTest(unittest.TestCase):
                 self.assertEqual(result['slot'], '2026-12-15-00')
                 self.assertEqual(result['state'], 'partial', (result, staged.get('execution')))
                 self.assertIs(result['ok'], False)
-                generic = 'browser_stopped_before_complete_result'
+                generic = 'browser_stopped_before_complete_result' if stops else 'venues_unavailable'
                 self.assertEqual(result['reason'], generic)
                 self.assertEqual(result['browser_execution_id'], staged['execution']['execution_id'])
-                self.assertEqual(result['batch'], dict(selected=45, attempted=27, checked=26, ambiguous=3, unavailable=1))
-                self.assertEqual(result['browser_stop_code'], 'google_traffic_challenge')
+                self.assertEqual(result['implementation_commit'], revision)
+                if stops:
+                    self.assertEqual(result['batch'], dict(selected=45, attempted=27, checked=26, ambiguous=3, unavailable=1))
+                    self.assertEqual(result['browser_stop_code'], 'google_traffic_challenge')
+                    alert = f'{generic} (google_traffic_challenge)'
+                else:
+                    self.assertEqual(result['batch'], dict(selected=45, attempted=45, checked=42, ambiguous=0, unavailable=3))
+                    self.assertNotIn('browser_stop_code', result)
+                    self.assertEqual({(entry['venue_id'], entry['stage'], entry['code'])
+                                      for entry in result['venue_diagnostics']}, {
+                        ('fixture-00', 'saved_cid', 'verified'),
+                        *((f'fixture-{n:02}', 'saved_cid', 'no_bound_link') for n in range(1, 4)),
+                    })
+                    receipt_rows = json.loads(staged['observations.json'])['observations']
+                    for row in receipt_rows:
+                        self.assertNotIn('venue_diagnostics', row)
+                        if row['category'] == 'unavailable':
+                            self.assertIsNone(row['checked_at'])
+                            self.assertEqual(row['result_url'], '')
+                            self.assertIn('/maps/search/', row['source_url'])
+                    alert = f'{generic} (3 unavailable, no_bound_link=3)'
                 self.assertEqual(worker.monitor(self.root, now)[0], {'browser': generic})
-                alert = f'{generic} (google_traffic_challenge)'
                 self.assertEqual(notify(), 'BassBeerMap Windows scheduler fault ' +
                                  maps.encode({'browser': alert}).decode())
                 self.assertEqual(notify(), '')
                 duplicate = task(repeat)
                 self.assertEqual((duplicate['state'], duplicate['previous_state']), ('duplicate', 'partial'))
                 self.assertNotIn('browser_stop_code', duplicate)
+                self.assertNotIn('venue_diagnostics', duplicate)
                 self.assertEqual(notify(), '')
                 self.assertEqual(attest.call_args_list, [unittest.mock.call('browser', 'production', seal)] * 2)
                 launch.assert_called_once()
@@ -324,11 +401,12 @@ class WindowsMapsTest(unittest.TestCase):
             self.assertEqual(saved['reason'], generic)
             self.assertNotIn('detail', saved)
             self.assertNotIn('browser_stop_code', saved)
+            self.assertNotIn('venue_diagnostics', saved)
         for name in ('observations.json', 'hermes-google-status.json'):
             self.assertEqual((state / 'snapshot-0' / name).read_bytes(), staged[name])
 
     def test_diagnostic_uses_one_child_and_existing_parent_verifier(self):
-        result = dict(state='complete', implementation_commit=maps.ROLE['browser'][0], source_commit=None,
+        result = dict(state='complete', implementation_commit='d' * 40, source_commit=None,
                       release_id='fixture', execution_id='a' * 32, observations_sha256='b' * 64,
                       status_sha256='c' * 64, batch=dict(selected=1, attempted=1, checked=1))
         def write(path, data):
@@ -341,7 +419,7 @@ class WindowsMapsTest(unittest.TestCase):
             INPUT_FILES=maps.BROWSER_INPUTS, EMPTY={'observations': []},
             verified_result=unittest.mock.Mock(return_value=(None, {}, [{'venue_id': 'v-proof'}])),
         )
-        config = {'venue': 'v-proof'}
+        config = {'venue': 'v-proof', 'revision': 'd' * 40}
         with patch.dict(sys.modules, {'hermes_google_audit': fake}), patch.object(
             maps, 'ROOT', self.root
         ), patch.object(maps, 'isolated_browser_execute', return_value=result) as child:
@@ -663,6 +741,33 @@ def execute(work, limit, venue_ids, fetch, *, priority_ids):
         ])
         payload.assert_called_once_with(self.root, git, 'consumer', None, revision=selected)
 
+    def test_revised_browser_requires_exact_origin_main_and_ancestry(self):
+        revision = '2' * 40
+        historical = maps.ROLE['browser'][0]
+        for selected, responses, reason in (
+            ('main', [], 'full_browser_revision_required'),
+            (historical, [], 'browser_revision_must_descend_from_installed_pin'),
+            (revision, [b'1' * 40], 'browser_revision_not_local_origin_main'),
+            (revision, [revision.encode(), subprocess.CalledProcessError(1, 'merge-base')],
+             'browser_revision_must_descend_from_installed_pin'),
+        ):
+            with self.subTest(selected=selected, reason=reason), patch.object(
+                maps, 'git_read', side_effect=responses
+            ), patch.object(maps, 'verified_objects') as payload:
+                with self.assertRaisesRegex(ValueError, reason):
+                    maps.revised_browser_objects(self.root, self.root / 'git.exe', selected)
+                payload.assert_not_called()
+
+    def test_unavailable_notice_handles_legacy_and_unknown_reasons(self):
+        self.assertEqual(maps.unavailable_notice({}), 'venues_unavailable')
+        record = {'batch': {'unavailable': 2}, 'venue_diagnostics': [
+            {'venue_id': 'fictional', 'stage': 'saved_cid', 'code': 'destination_unverified'},
+            {'venue_id': 'fictional', 'stage': 'saved_cid', 'code': 'marker_missing'},
+            {'venue_id': 'other', 'stage': 'discovery', 'code': 'https://private.invalid'},
+        ]}
+        self.assertEqual(maps.unavailable_notice(record),
+                         'venues_unavailable (2 unavailable, destination_unverified=1, unknown=1)')
+
     def test_monitor_shim_fails_visibly_and_passes_through_worker_stdout(self):
         env = dict(os.environ, LOCALAPPDATA=str(self.root))
         command = [sys.executable, '-I', '-S', '-B', str(SOURCE / 'windows_maps_monitor.py')]
@@ -719,7 +824,7 @@ def execute(work, limit, venue_ids, fetch, *, priority_ids):
             path.write_text(source + '\nraise RuntimeError()\n', encoding='utf-8')
         options = SimpleNamespace(hermes_home=home, destination=destination, venue='v-fixture', receipt='a' * 64,
                                   browser_python=None, browser_runtime=None, repo=self.root, git=git,
-                                  consumer_revision=None)
+                                  consumer_revision=None, browser_repo=None, browser_revision=None)
         with patch.object(maps, 'verified_objects', side_effect=[browser_payload, consumer_payload]), patch(
             'builtins.print'
         ):
@@ -754,6 +859,40 @@ def execute(work, limit, venue_ids, fetch, *, priority_ids):
         self.assertEqual(cfg['consumer']['revision'], revision)
         self.assertEqual(cfg['consumer']['hashes'], maps.object_hashes(revised_payload))
         self.assertEqual(cfg['browser']['revision'], browser_rev)
+
+        options.browser_repo = self.root / 'browser-checkout'
+        options.browser_repo.mkdir()
+        options.destination = self.root / 'revised-browser'
+        with self.assertRaisesRegex(ValueError, 'browser_repo_and_revision_required_together'):
+            maps.stage(options)
+        options.browser_revision = '2' * 40
+        new_pin = options.browser_revision.encode()
+        old_consumer_pin = revision.encode()
+        new_browser = fixture_payload(options.browser_revision)
+        with patch.object(maps, 'verified_objects', side_effect=[
+            browser_payload, consumer_payload, revised_payload, new_browser,
+        ]) as verified, patch.object(maps, 'git_read', side_effect=[
+            old_consumer_pin, b'', new_pin, b'', old_consumer_pin, new_pin,
+        ]) as git_read, patch('builtins.print'):
+            self.assertEqual(maps.stage(options), 0)
+        git_read.assert_has_calls([
+            unittest.mock.call(options.browser_repo, git, 'show-ref', '--verify', '--hash', maps.ORIGIN_MAIN),
+            unittest.mock.call(options.browser_repo, git, 'merge-base', '--is-ancestor', browser_rev, options.browser_revision),
+            unittest.mock.call(self.root, git, 'show-ref', '--verify', '--hash', maps.ORIGIN_MAIN),
+            unittest.mock.call(options.browser_repo, git, 'show-ref', '--verify', '--hash', maps.ORIGIN_MAIN),
+        ])
+        verified.assert_has_calls([
+            unittest.mock.call(self.root, git, 'browser', browser['hashes']),
+            unittest.mock.call(self.root, git, 'consumer', consumer['hashes']),
+            unittest.mock.call(self.root, git, 'consumer', None, revision=revision),
+            unittest.mock.call(options.browser_repo, git, 'browser', None, revision=options.browser_revision),
+        ])
+        cfg = maps.sealed_config(root=options.destination)
+        self.assertEqual(cfg['consumer']['revision'], revision)
+        self.assertEqual(cfg['consumer']['hashes'], maps.object_hashes(revised_payload))
+        self.assertEqual(cfg['browser']['revision'], options.browser_revision)
+        self.assertEqual(cfg['browser']['hashes'], maps.object_hashes(new_browser))
+        maps.checked_payload('browser', cfg['browser'], options.destination)
 
     @unittest.skipUnless(os.name == 'nt', 'Uses Windows PowerShell without registering tasks')
     def test_disabled_task_xml(self):

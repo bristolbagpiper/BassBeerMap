@@ -60,7 +60,9 @@ foreach ($role in $roles) { MapsTask Create $role rehearsal }
 foreach ($role in $roles) { MapsTask Inspect $role rehearsal }
 ```
 
-Staging first reads top-level literals from the two canonical installed launchers and verifies every application file against their manifests and historical Git objects `4820abe65766a7dc6186fb49fccfb87f0f211294` and `eadbe2953957df37a4a7a2fc26a989df5aee5d0e`. The browser stays on its historical pin. The explicit consumer SHA must be a descendant of its historical pin and exactly equal the local `refs/remotes/origin/main`. The parent supplies the validated SHA and fetches the protected update separately. Staging reads local Git objects only. The selected commit and file hashes are sealed in the private configuration, and the selected pin appears in each task's receipts. Omit `--consumer-revision` for historical staging in disposable tests.
+Staging first reads top-level literals from the two canonical installed launchers and verifies every application file against their manifests and historical Git objects `4820abe65766a7dc6186fb49fccfb87f0f211294` and `eadbe2953957df37a4a7a2fc26a989df5aee5d0e`. The explicit consumer SHA must be a descendant of its historical pin and exactly equal `refs/remotes/origin/main` in `--repo`. Staging reads local Git objects only. The selected commits and file hashes are sealed in the private configuration and appear in the task receipts. Omit `--consumer-revision` for historical staging in disposable tests.
+
+For the saved-CID browser update, run `windows_maps.py` from the protected browser checkout. Keep `--repo` on the original consumer checkout with `refs/remotes/origin/main` at `9a089fc0d7592553b0105e6a1448f68a5975ac52` and pass that SHA to `--consumer-revision`. Add both `--browser-repo PATH` and `--browser-revision FULL_SHA`. Use a separate clean browser checkout whose `refs/remotes/origin/main` equals the supplied protected SHA. It must descend from the historical browser pin and contain the complete browser payload. Omitting both browser flags selects the historical browser pin.
 
 The standalone directory uses a current-user ACL. The private configuration contains the existing GitHub App key path and the existing app ID. Staging leaves the PEM and its ACL untouched. Keep the installation at the registered path. A second staging attempt requires a fresh destination.
 
@@ -163,6 +165,8 @@ Copy-Item -LiteralPath (Join-Path $repo 'windows_maps_monitor.py') -Destination 
 ```
 
 Empty stdout keeps a healthy or already-reported poll silent. Each role emits at most one notification until it has a new successful outcome. The local alert marker is written before emitting, so a delivery interruption can consume that notice. `health` continues to expose the fault and the receipts remain available. A missing, unreadable or failed monitor installation returns a nonzero result with a diagnostic on stderr. Run the shim directly during monitor setup.
+
+`venues_unavailable` notifications include the unavailable count and a tally of allowlisted reasons when the receipt has batch counts. The native browser receipt also records per-venue stage and reason codes for unavailable observations and verified saved-CID lookups. A saved-CID lookup uses the link shared by the release and registry after ordinary discovery returns unavailable, and verifies the named panel, CID, identity, postcode and marker within the batch budget.
 
 The shim defers a lone consumer receipt fault while the latest production run and its local receipts show that every failed part has a first replacement in flight after a blocked HTTP error with no case results. The grace expires 30 minutes after the earliest replacement started or at the original pending deadline, whichever comes first. During that grace the shim leaves the alert marker available for a later poll.
 

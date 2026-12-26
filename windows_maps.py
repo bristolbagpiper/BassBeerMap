@@ -54,6 +54,7 @@ BROWSER_STOP_REASON = 'browser_stopped_before_complete_result'
 BROWSER_STOP_CODES = {
     'Google consent screen stayed open': 'google_consent_stayed_open',
     'Google consent controls were not visible': 'google_consent_controls_missing',
+    'Google consent origin could not be verified': 'google_consent_origin_unverified',
     'Browser could not scroll the Google consent screen': 'google_consent_scroll_failed',
     'Browser could not refresh the Google consent snapshot': 'google_consent_snapshot_failed',
     'Browser could not select the Google consent option': 'google_consent_selection_failed',
@@ -76,6 +77,11 @@ BROWSER_STOP_CODES = {
     'KeyError': 'browser_key_error',
 }
 BROWSER_STOP_UNKNOWN = 'browser_stop_unknown'
+BROWSER_UNAVAILABLE_CODES = {
+    'discovery': ('no_named_place',),
+    'saved_cid': ('no_bound_link', 'insufficient_budget', 'destination_unverified',
+                  'identity_unverified', 'marker_missing'),
+}
 BROWSER_JOB_PREFIX = 'Local\\BassBeerMap.Browser.'
 BROWSER_BOOTSTRAP = ('import runpy, sys; '
                      'raise SystemExit(runpy.run_path(sys.argv[1])["browser_child"]())')
@@ -270,6 +276,28 @@ def revised_consumer_objects(repo, git, revision):
     return verified_objects(repo, git, 'consumer', None, revision=revision)
 
 
+def check_browser_origin_main(repo, git, revision):
+    try:
+        origin = git_read(repo, git, 'show-ref', '--verify', '--hash', ORIGIN_MAIN).strip()
+    except subprocess.CalledProcessError:
+        raise ValueError('browser_local_origin_main_unavailable') from None
+    require(origin == revision.encode('ascii'), 'browser_revision_not_local_origin_main')
+
+
+def revised_browser_objects(repo, git, revision):
+    require(re.fullmatch(r'[0-9a-f]{40}', revision), 'full_browser_revision_required')
+    installed = ROLE['browser'][0]
+    require(revision != installed, 'browser_revision_must_descend_from_installed_pin')
+    check_browser_origin_main(repo, git, revision)
+    try:
+        git_read(repo, git, 'merge-base', '--is-ancestor', installed, revision)
+    except subprocess.CalledProcessError as error:
+        code = ('browser_revision_must_descend_from_installed_pin' if error.returncode == 1
+                else 'browser_revision_ancestry_unavailable')
+        raise ValueError(code) from None
+    return verified_objects(repo, git, 'browser', None, revision=revision)
+
+
 def system_powershell():
     buffer = ctypes.create_unicode_buffer(260)
     size = ctypes.windll.kernel32.GetSystemDirectoryW(buffer, len(buffer))
@@ -278,6 +306,7 @@ def system_powershell():
 
 
 def stage(args):
+    require((args.browser_repo is None) == (args.browser_revision is None), 'browser_repo_and_revision_required_together')
     home = directory(args.hermes_home.resolve(strict=True))
     destination = args.destination.absolute()
     require(not destination.exists() and not destination.is_relative_to(home), 'use_new_standalone_directory')
@@ -299,6 +328,12 @@ def stage(args):
     consumer_revision = args.consumer_revision or ROLE['consumer'][0]
     if args.consumer_revision is not None:
         payloads['consumer'] = revised_consumer_objects(repo, git, args.consumer_revision)
+    browser_revision = ROLE['browser'][0]
+    if args.browser_repo is not None:
+        browser_repo = directory(args.browser_repo.resolve(strict=True))
+        require(browser_repo != repo, 'separate_browser_repository_required')
+        browser_revision = args.browser_revision
+        payloads['browser'] = revised_browser_objects(browser_repo, git, browser_revision)
     sid = subprocess.check_output([
         str(system_powershell()), '-NoProfile', '-NonInteractive', '-Command',
         '[Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
@@ -312,7 +347,7 @@ def stage(args):
         config = {
             'version': 1, 'sid': sid, 'code': {name: sha(data) for name, data in code.items()},
             'browser': {'python': str(browser_python), 'runtime': str(runtime),
-                        'state': str(Path(browser['state']) / 'state'), 'revision': ROLE['browser'][0],
+                        'state': str(Path(browser['state']) / 'state'), 'revision': browser_revision,
                         'hashes': object_hashes(payloads['browser']),
                         'venue': args.venue},
             'consumer': {key: consumer[key] for key in
@@ -333,6 +368,8 @@ def stage(args):
             (scratch / name).mkdir()
         if args.consumer_revision is not None:
             check_origin_main(repo, git, consumer_revision)
+        if args.browser_repo is not None:
+            check_browser_origin_main(browser_repo, git, browser_revision)
         immutable(scratch / 'private.json', config)
         (scratch / 'private.json').chmod(0o444)
         scratch.rename(destination)  # Windows rename refuses to replace another installation.
@@ -344,7 +381,10 @@ def stage(args):
                 if item.is_file():
                     item.chmod(0o600)
             shutil.rmtree(scratch)
-    print(encode({'state': 'staged', 'seal': sha(encode(config)), 'consumer_revision': consumer_revision}).decode().strip())
+    result = {'state': 'staged', 'seal': sha(encode(config)), 'consumer_revision': consumer_revision}
+    if args.browser_repo is not None:
+        result['browser_revision'] = browser_revision
+    print(encode(result).decode().strip())
     return 0
 
 
@@ -688,7 +728,7 @@ def diagnostic(config, seal):
         audit.atomic_json(work / 'observations.json', audit.EMPTY)
         result = isolated_browser_execute(work, limit=1, venue_ids=(venue,), config=config, seal=seal,
                                           phase='rehearsal', fetch=False)
-        require(result['state'] == 'complete' and result['implementation_commit'] == ROLE['browser'][0]
+        require(result['state'] == 'complete' and result['implementation_commit'] == config['revision']
                 and result['source_commit'] is None and result['release_id'] == identity['release_id'],
                 'diagnostic_browser_execution_failed')
         _, _, additions = audit.verified_result(work, result, bundle, audit.EMPTY, now=utc_now())
@@ -744,8 +784,10 @@ def browser_run(config, native, seal):
             stop = execution['execution_id'], code
         return execution
 
-    result = audit.audit(directory(Path(config['state'])), ROLE['browser'][0],
-                         scheduler=(ROLE['browser'][1], native.hex), runner=run_browser)
+    diagnostics = []
+    options = {'diagnostics': diagnostics} if config['revision'] != ROLE['browser'][0] else {}
+    result = audit.audit(directory(Path(config['state'])), config['revision'],
+                         scheduler=(ROLE['browser'][1], native.hex), runner=run_browser, **options)
     state = result['state']
     ok = state == 'complete' or (state == 'duplicate' and result.get('previous_state') == 'complete')
     details = {key: result[key] for key in ('batch', 'audit_id', 'browser_execution_id', 'previous_state')
@@ -758,6 +800,8 @@ def browser_run(config, native, seal):
     if (stop is not None and state in ('partial', 'blocked') and result.get('browser_state') == 'blocked'
             and details.get('reason') == BROWSER_STOP_REASON and details.get('browser_execution_id') == stop[0]):
         details['browser_stop_code'] = stop[1]
+    if diagnostics:
+        details['venue_diagnostics'] = diagnostics
     return ok, dict(details, state=safe_code(state))
 
 
@@ -907,15 +951,39 @@ def monitor(root, now):
     return faults, items, armed
 
 
+def unavailable_notice(record):
+    batch = record.get('batch')
+    count = batch.get('unavailable') if isinstance(batch, dict) else None
+    if type(count) is not int or not 0 < count <= BROWSER_BATCH:
+        return 'venues_unavailable'
+    diagnostics = record.get('venue_diagnostics')
+    codes = {}
+    seen = set()
+    if isinstance(diagnostics, list) and len(diagnostics) <= BROWSER_BATCH:
+        for reason in diagnostics:
+            if not isinstance(reason, dict):
+                continue
+            venue, stage, code = (reason.get(key) for key in ('venue_id', 'stage', 'code'))
+            if (all(type(value) is str for value in (venue, stage, code)) and venue not in seen
+                    and code in BROWSER_UNAVAILABLE_CODES.get(stage, ()) and len(seen) < count):
+                seen.add(venue)
+                codes[code] = codes.get(code, 0) + 1
+    if len(seen) < count:
+        codes['unknown'] = count - len(seen)
+    summary = ', '.join(f'{code}={number}' for code, number in sorted(codes.items()))
+    return f'venues_unavailable ({count} unavailable, {summary})'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
     install = sub.add_parser('stage')
-    for name in ('repo', 'git', 'hermes-home', 'destination', 'browser-python', 'browser-runtime'):
+    for name in ('repo', 'git', 'hermes-home', 'destination', 'browser-python', 'browser-runtime', 'browser-repo'):
         install.add_argument('--' + name, type=Path, required=not name.startswith('browser-'))
     install.add_argument('--venue', required=True)
     install.add_argument('--receipt', required=True)
     install.add_argument('--consumer-revision', metavar='FULL_SHA')
+    install.add_argument('--browser-revision', metavar='FULL_SHA')
     worker = sub.add_parser('task')
     worker.add_argument('role', choices=ROLE)
     worker.add_argument('phase', choices=('production', 'rehearsal'))
@@ -952,14 +1020,17 @@ def main():
         if args.command == 'notify-once':
             notices = {}
             for role, fault in faults.items():
-                if role == 'browser' and fault == BROWSER_STOP_REASON:
+                if role == 'browser' and fault in (BROWSER_STOP_REASON, 'venues_unavailable'):
                     latest = next(item for item in reversed(items)
                                   if item['role'] == role and item['phase'] == 'production'
                                   and item['state'] not in ('outside_today_schedule', 'slot_already_attempted'))
-                    code = latest.get('browser_stop_code')
-                    if (latest['state'] in ('partial', 'blocked')
-                            and (code == BROWSER_STOP_UNKNOWN or code in BROWSER_STOP_CODES.values())):
-                        fault = f'{fault} ({code})'
+                    if fault == 'venues_unavailable':
+                        fault = unavailable_notice(latest)
+                    else:
+                        code = latest.get('browser_stop_code')
+                        if (latest['state'] in ('partial', 'blocked')
+                                and (code == BROWSER_STOP_UNKNOWN or code in BROWSER_STOP_CODES.values())):
+                            fault = f'{fault} ({code})'
                 previous = next((item['instance'] for item in reversed(items)
                                  if item['role'] == role and item['phase'] == 'production' and item['ok']
                                  and item['state'] not in ('outside_today_schedule', 'slot_already_attempted')),

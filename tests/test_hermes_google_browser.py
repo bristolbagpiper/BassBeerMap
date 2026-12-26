@@ -4,6 +4,7 @@ import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from build_place_review_queue import build_queue
@@ -14,7 +15,6 @@ from hermes_google_review import build_status
 from hermes_file_lock import acquire_file_lock, release_file_lock
 
 
-ROOT = Path(__file__).resolve().parents[1]
 PLACE_URL = 'https://www.google.com/maps/place/Example+Inn/@51.45,-2.59,17z/data=!3d51.45000!4d-2.59000'
 
 
@@ -88,6 +88,112 @@ class SearchResultBrowser(FakeBrowser):
     def browser_click(self, ref, task_id=None):
         self.clicked.append(ref)
         return {'success': True, 'clicked': ref}
+
+
+class SavedCidTests(unittest.TestCase):
+    search = 'https://www.google.com/maps/search/?api=1&query=Example+Inn'
+    saved = 'https://www.google.com/maps?cid=42'
+    place = 'https://www.google.com/maps/place/Example+Inn/@52,-3,17z/data=!4m4!1s0x1:0x2a!3d51!4d-2'
+
+    def setUp(self):
+        identity = {'pub_name': 'Example Inn', 'place_name': 'Fixture Town', 'postcode': 'ZZ1 1AA'}
+        self.item = dict(identity, google_named_search_url=self.search, precision='venue',
+                         current_pin={'lat': 51, 'lng': -2})
+        self.entry = {'google_listing': dict(identity, maps_url=self.saved)}
+        self.panel = {'url': self.place, 'h1': ['Example Inn'], 'namedBusinessPanel': True,
+                      'addressButtons': [{'label': 'Address: 1 Example Street, ZZ1 1AA'}]}
+
+    def observe(self, panel=None, *, discovery=None, released_url=None, budget=90, accepted_link='', error=None):
+        fixture = FakeBrowser({})
+        ordinary = {'url': 'https://www.google.com/maps', 'h1': ['Google Maps']}
+        self.elapsed = 0
+
+        def sleep(seconds):
+            self.elapsed += seconds
+
+        def page(**options):
+            url = fixture.navigations[-1][0]
+            return {'success': True, 'result': (panel or self.panel) if url == self.saved else (discovery or ordinary)}
+
+        navigate = fixture.browser_navigate
+
+        def open_url(url, **options):
+            result = navigate(url, **options)
+            return {'success': False, 'error': error} if error and url == self.saved else result
+
+        with (patch('hermes_google_browser.time', SimpleNamespace(monotonic=lambda: self.elapsed, sleep=sleep)),
+              patch.object(fixture, 'browser_console', side_effect=page),
+              patch.object(fixture, 'browser_navigate', side_effect=open_url),
+              patch.object(fixture, 'browser_click', side_effect=AssertionError('unexpected click'))):
+            result = _observe_venue(fixture, 'fixture', self.item, self.entry, budget, sleep,
+                                    released_url=self.saved if released_url is None else released_url,
+                                    accepted_link=accepted_link)
+        return result, [url for url, _ in fixture.navigations]
+
+    def test_exact_saved_cid_rescues_an_unavailable_search_using_its_marker(self):
+        page, urls = self.observe()
+        self.assertEqual(urls, [self.search, self.saved])
+        self.assertEqual(page['diagnostic'], ('saved_cid', 'verified'))
+        self.assertEqual(classify(self.item, self.entry, page), [('identity_and_pin_consistent', self.place)])
+        closed = dict(self.panel, url=self.place.replace('!3d51', '!3d52'), body='Temporarily closed')
+        page, _ = self.observe(closed)
+        self.assertEqual([category for category, _ in classify(self.item, self.entry, page)],
+                         ['pin_conflict', 'trading_conflict'])
+
+    def test_other_listing_or_unverified_panel_keeps_the_original_unavailable(self):
+        for panel, reason in (
+            (dict(self.panel, url=self.place.replace('0x2a', '0x2b')), 'destination_unverified'),
+            (dict(self.panel, url=self.place + '!1s0x2:0x2b'), 'destination_unverified'),
+            (dict(self.panel, url=self.place.replace('www.google.com', 'example.invalid')), 'destination_unverified'),
+            (dict(self.panel, namedBusinessPanel=False), 'destination_unverified'),
+            (dict(self.panel, h1=['Other Tavern']), 'identity_unverified'),
+            (dict(self.panel, addressButtons=[{'label': 'ZZ1 2AA'}]), 'identity_unverified'),
+            (dict(self.panel, addressButtons=[{'label': 'AZZ1 1AA'}]), 'identity_unverified'),
+            (dict(self.panel, url=self.place.replace('!3d51', '?payload=!3d51')), 'marker_missing'),
+        ):
+            with self.subTest(panel=panel):
+                page, urls = self.observe(panel)
+                self.assertEqual(urls, [self.search, self.saved])
+                self.assertEqual(page['category'], 'unavailable')
+                self.assertFalse(page['stop'])
+                self.assertEqual(page['diagnostic'], ('saved_cid', reason))
+                self.assertNotIn('result_url', page)
+
+    def test_binding_budget_and_targeted_reads_limit_the_fallback(self):
+        for released_url in ('', self.saved + '&extra=1', self.saved.replace('42', '43')):
+            with self.subTest(released_url=released_url):
+                page, urls = self.observe(released_url=released_url)
+                self.assertEqual((page['diagnostic'], urls), (('saved_cid', 'no_bound_link'), [self.search]))
+        page, urls = self.observe(budget=40)
+        self.assertEqual((page['diagnostic'], urls), (('saved_cid', 'insufficient_budget'), [self.search]))
+        self.entry['google_listing']['postcode'] = 'ZZ1 2AA'
+        page, urls = self.observe()
+        self.assertEqual((page['diagnostic'], urls), (('saved_cid', 'no_bound_link'), [self.search]))
+        page, urls = self.observe({'url': 'https://www.google.com/maps'}, accepted_link=self.saved)
+        self.assertEqual((page['category'], urls), ('unavailable', [self.saved]))
+
+    def test_good_ambiguous_and_conflicting_discovery_keep_their_first_outcomes(self):
+        for panel, expected in (
+            (self.panel, 'identity_and_pin_consistent'),
+            (dict(self.panel, h1=['Wrong Inn']), 'identity_conflict'),
+            ({'url': self.search, 'h1': ['Results']}, 'ambiguous'),
+        ):
+            with self.subTest(expected=expected):
+                page, urls = self.observe(discovery=panel)
+                self.assertEqual((page['category'], urls), (expected, [self.search]))
+                self.assertNotIn('diagnostic', page)
+
+    def test_fallback_does_not_interact_with_consent_or_retry_navigation(self):
+        for panel, error in (
+            ({'url': 'https://consent.google.com/', 'consentButtons': [{'inViewport': True}]}, None),
+            ({'url': 'https://www.google.com/sorry/index'}, None),
+            (None, 'Google unusual traffic'),
+            (None, 'net::ERR_CONNECTION_RESET'),
+        ):
+            with self.subTest(panel=panel, error=error):
+                page, urls = self.observe(panel, error=error)
+                self.assertEqual((page['category'], page['stop'], urls), ('unavailable', True, [self.search, self.saved]))
+                self.assertEqual(page['diagnostic'], ('saved_cid', 'stopped'))
 
 
 class ConsentOriginTests(unittest.TestCase):
@@ -174,9 +280,17 @@ class HermesGoogleBrowserTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        bundle = read_json(ROOT / 'directory-release.json')
-        registry = read_json(ROOT / 'venue-registry.json')
-        queue = build_queue(bundle, registry, read_json(ROOT / 'audit/full-location-audit.json', {}))
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.root = Path(temporary.name)
+        rows = [dict(venue_id=f'example-{n}', pub_name=f'Example Inn {n}', place_name='Fixture Town',
+                     postcode='ZZ1 1AA') for n in range(5)]
+        pin = {'lat': 51.0, 'lng': -2.0, 'precision': 'venue'}
+        bundle = {'rows': rows, 'locations': {row['venue_id']: pin for row in rows}}
+        registry = {'venues': {row['venue_id']: {'listing': row, 'verified_pin': pin} for row in rows}}
+        (cls.root / 'directory-release.json').write_text(json.dumps(bundle), encoding='utf-8')
+        (cls.root / 'venue-registry.json').write_text(json.dumps(registry), encoding='utf-8')
+        queue = build_queue(bundle, registry, {})
         cls.queue = queue
         cls.item = queue[0]
         cls.entry = registry['venues'][cls.item['venue_id']]
@@ -360,12 +474,12 @@ class HermesGoogleBrowserTests(unittest.TestCase):
         browser = FakeBrowser(dom)
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp) / 'receipts.json'
-            result = run(ROOT, target, limit=1, venue_ids=[self.item['venue_id']], browser=browser,
+            result = run(self.root, target, limit=1, venue_ids=[self.item['venue_id']], browser=browser,
                          cleanup=lambda task: None,
                          clock=iter(['2026-11-03T12:00:00Z', '2026-11-03T12:00:01Z']).__next__)
             self.assertFalse(result['stopped'])
             document = json.loads(target.read_text(encoding='utf-8'))
-            status = build_status(ROOT, document,
+            status = build_status(self.root, document,
                                   now=datetime.fromisoformat('2026-11-03T12:01:00+00:00'))
             self.assertEqual(status['counts']['current'], 0)
             self.assertIn('ambiguous', status['findings'][0]['reason'])
@@ -374,7 +488,7 @@ class HermesGoogleBrowserTests(unittest.TestCase):
         browser = FakeBrowser({})
         with tempfile.TemporaryDirectory() as temp, patch('hermes_google_browser.TOTAL_DEADLINE', 0):
             target = Path(temp) / 'receipts.json'
-            result = run(ROOT, target, limit=1, venue_ids=[self.item['venue_id']],
+            result = run(self.root, target, limit=1, venue_ids=[self.item['venue_id']],
                          browser=browser, cleanup=lambda task: None)
             self.assertEqual(result, {'attempted': 0, 'stopped': True,
                                       'selected': 1, 'checked': 0, 'ambiguous': 0, 'unavailable': 0,
@@ -387,7 +501,7 @@ class HermesGoogleBrowserTests(unittest.TestCase):
                'body': 'Temporarily closed'}
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp) / 'receipts.json'
-            run(ROOT, target, limit=1, venue_ids=[self.item['venue_id']], browser=FakeBrowser(dom),
+            run(self.root, target, limit=1, venue_ids=[self.item['venue_id']], browser=FakeBrowser(dom),
                 cleanup=lambda task: None,
                 clock=iter(['2026-11-03T12:00:00Z', '2026-11-03T12:00:01Z']).__next__)
             document = json.loads(target.read_text(encoding='utf-8'))
@@ -395,7 +509,6 @@ class HermesGoogleBrowserTests(unittest.TestCase):
             self.assertEqual({o['checked_at'] for o in document['observations']}, {'2026-11-03T12:00:01Z'})
 
     def test_run_uses_native_mock_and_appends_minimal_receipt(self):
-        bundle = read_json(ROOT / 'directory-release.json')
         postcode = self.item['postcode']
         # Identity conflict receipts still require a named place URL; no Google text is stored.
         dom = {'url': PLACE_URL, 'h1': ['A Different Business'],
@@ -404,7 +517,7 @@ class HermesGoogleBrowserTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp) / 'receipts.json'
             target.write_text(json.dumps({'schema_version': 1, 'observations': []}), encoding='utf-8')
-            result = run(ROOT, target, limit=1, venue_ids=[self.item['venue_id']], browser=browser,
+            result = run(self.root, target, limit=1, venue_ids=[self.item['venue_id']], browser=browser,
                          cleanup=lambda task: setattr(browser, 'closed_task', task),
                          clock=iter(['2026-11-03T12:00:00Z', '2026-11-03T12:00:01Z']).__next__)
             document = json.loads(target.read_text(encoding='utf-8'))
@@ -417,7 +530,7 @@ class HermesGoogleBrowserTests(unittest.TestCase):
                 'binding_signature', 'category', 'attempted_at', 'checked_at', 'result_url', 'source_url'})
             self.assertTrue(browser.closed_task.startswith('hermes-google-'))
             self.assertEqual(len(browser.navigations), 1)
-            status = build_status(ROOT, document,
+            status = build_status(self.root, document,
                                   now=datetime.fromisoformat('2026-11-03T12:01:00+00:00'))
             self.assertEqual(status['counts']['attempted_venue_count'], 1)
 
@@ -430,7 +543,7 @@ class HermesGoogleBrowserTests(unittest.TestCase):
             with patch.object(browser, 'browser_navigate', side_effect=[
                 {'success': False, 'error': 'net::ERR_CONNECTION_RESET'}, {'success': True},
             ]) as calls:
-                result = run(ROOT, target, limit=1, venue_ids=[self.item['venue_id']], browser=browser,
+                result = run(self.root, target, limit=1, venue_ids=[self.item['venue_id']], browser=browser,
                              sleeper=pauses.append)
             observations = read_json(target)['observations']
         self.assertEqual(result, {'attempted': 1, 'stopped': False, 'selected': 1,
@@ -449,12 +562,14 @@ class HermesGoogleBrowserTests(unittest.TestCase):
                 'success': False, 'error': 'Command timed out after 30 seconds',
                 'bot_detection_warning': 'Page text to keep out of the receipt',
             }) as calls:
-                result = run(ROOT, target, limit=1, venue_ids=[self.item['venue_id']], browser=browser)
+                result = run(self.root, target, limit=1, venue_ids=[self.item['venue_id']], browser=browser)
             observation = read_json(target)['observations'][0]
         self.assertEqual(calls.call_count, 1)
         self.assertEqual(result, {'attempted': 1, 'stopped': True,
                                   'selected': 1, 'checked': 0, 'ambiguous': 0, 'unavailable': 1,
-                                  'detail': 'Google presented an automated-traffic challenge'})
+                                  'detail': 'Google presented an automated-traffic challenge',
+                                  'venue_diagnostics': [{'venue_id': self.item['venue_id'],
+                                                         'stage': 'discovery', 'code': 'stopped'}]})
         self.assertEqual(observation['category'], 'unavailable')
         self.assertIsNone(observation['checked_at'])
 
@@ -465,7 +580,7 @@ class HermesGoogleBrowserTests(unittest.TestCase):
             target = Path(temp) / 'receipts.json'
             target.write_text('{"schema_version":1,"observations":[],"extra":true}', encoding='utf-8')
             with self.assertRaises(ValueError):
-                run(ROOT, target, limit=1, venue_ids=[self.item['venue_id']], browser=browser,
+                run(self.root, target, limit=1, venue_ids=[self.item['venue_id']], browser=browser,
                     cleanup=lambda _: None)
             self.assertFalse(browser.navigations)
             lock = acquire_file_lock(target.with_name(target.name + '.lock'))

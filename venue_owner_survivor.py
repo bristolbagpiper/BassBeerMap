@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -627,6 +628,8 @@ class Production:
         options = webdriver.ChromeOptions()
         for flag in ('--headless=new', '--window-size=1440,1000', '--disable-dev-shm-usage'):
             options.add_argument(flag)
+        if sys.platform == "win32":
+            options.add_argument('--disable-features=AutofillAiWalletPrivatePasses,AutofillAmbientAutofill')
         if os.environ.get('CHROME_BIN'):
             options.binary_location = os.environ['CHROME_BIN']
         location = bundle['locations'][survivor]

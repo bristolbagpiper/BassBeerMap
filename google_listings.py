@@ -3,6 +3,7 @@ import json
 import hashlib
 import os
 import re
+import sys
 import time
 from datetime import date, timedelta
 from urllib.parse import urlencode, unquote, urlsplit
@@ -256,6 +257,8 @@ def check_google(rows, registry, previous_rows, today=None, only=None, previous_
     options.add_argument('--headless=new')
     options.add_argument('--lang=en-GB')
     options.add_argument('--window-size=1360,920')
+    if sys.platform == "win32":
+        options.add_argument('--disable-features=AutofillAiWalletPrivatePasses,AutofillAmbientAutofill')
     if os.environ.get('CHROME_BIN'):
         options.binary_location = os.environ['CHROME_BIN']
     try:

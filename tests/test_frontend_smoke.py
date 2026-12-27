@@ -2,6 +2,7 @@ import csv
 import copy
 import json
 import os
+import sys
 import threading
 import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -67,6 +68,8 @@ class FrontendSmokeTests(unittest.TestCase):
             options.binary_location = os.environ["CHROME_BIN"]
         options.add_argument("--headless=new")
         options.add_argument("--window-size=1440,1000")
+        if sys.platform == "win32":
+            options.add_argument("--disable-features=AutofillAiWalletPrivatePasses,AutofillAmbientAutofill")
         cls.driver = webdriver.Chrome(options=options)
         cls.base_url = f"http://127.0.0.1:{cls.server.server_port}/"
 

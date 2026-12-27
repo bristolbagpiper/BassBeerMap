@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -137,6 +138,8 @@ def anonymous_browser():
                                                   'profile.password_manager_enabled': False})
         options.set_capability('goog:loggingPrefs', {'performance': 'ALL'})
         options.page_load_strategy = 'eager'
+        if sys.platform == "win32":
+            options.add_argument('--disable-features=AutofillAiWalletPrivatePasses,AutofillAmbientAutofill')
         if os.environ.get('CHROME_BIN'):
             options.binary_location = os.environ['CHROME_BIN']
         # Keep GitHub, SMTP and any provider credentials out of Chrome's environment.

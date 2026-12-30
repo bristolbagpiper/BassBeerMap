@@ -1,6 +1,6 @@
 """The explicit coordinate reply to a recorded named Maps comparison."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 import json
 from decimal import Decimal
 import re
@@ -13,7 +13,7 @@ from bass_maps_case_intake import issue_comment
 from bass_maps_cases import parse_utc
 from bass_maps_followthrough import SETTLED, journal_comment, journal_states, known_reference
 from directory_release import (RELEASE_FILES, active_evidence, distance_metres, named_marker_approval,
-                               premises_review_valid, read_json, venue_key)
+                               point_valid, premises_review_valid, read_json, venue_key)
 from google_listings import norm, public_link
 from request_pages_release import ASSET_PATHS, LIVE_URL, PagesReleaseError, _git_bytes
 from venue_owner_intent import OWNER_ID, POSTCODE, RECEIPT, body_hash, bot, digest, latest_owner, receipt_key, receipts
@@ -101,12 +101,12 @@ def stale_receipt(workflow, issue, comments, reply, queued):
 
 def pending_proof(workflow, found, reply, *, replay, site=False):
     from bass_maps_interpretation import MARKER, evidence, named_thread, outcome, pending, reviewed_pin_release
-    from venue_owner_candidate import EXTRAS, OVERRIDES
 
     issue, _, comments, *_ = found
     matches = pending_comments(comments, reply)
     if not matches and not site:
         return False
+    from venue_owner_candidate import EXTRAS, OVERRIDES
     if not replay or len(matches) != 1 or not exact_bot(workflow, issue, matches[0]):
         raise ValueError('original pending receipt is held')
     thread = named_thread(workflow, found, reply)
@@ -271,16 +271,22 @@ def existing_cid_comparison(workflow, found, introduction, panel):
     issue, state, _, row, location, entry = found
     report = state['google_primary']
     directions = location['directions_address']
-    saved, numbered = (street_parts(street) for street in (directions['street'], panel['street']))
-    if (not same_destination(row, location, entry, panel) or not saved or not numbered or saved[0]
-            or not re.fullmatch(r'[0-9]+[a-z]?', numbered[0]) or saved[1:] != numbered[1:]
+    saved, checked = (street_parts(street) for street in (directions['street'], panel['street']))
+    # A registered alias may omit the house number from its rendered address.
+    # Bind it to the already approved destination and the retained numbered street.
+    alias = (entry.get('google_listing') or {}).get('matched_name') == panel['name']
+    omitted_number = bool(saved and checked and alias and saved[0] and not checked[0])
+    if (not same_destination(row, location, entry, panel) or not saved or not checked
+            or not (omitted_number and re.fullmatch(r'[0-9]+[a-z]?(?: - [0-9]+[a-z]?)?', saved[0])
+                    or not saved[0] and re.fullmatch(r'[0-9]+[a-z]?', checked[0]))
+            or saved[1:] != checked[1:]
             or not directions['postcode'] == panel['postcode'] == row['postcode']
             or report['outcome'] != 'owner_question' or state['material'] or report['problems']
             or state['fields'] != dict(directory_postcode='source_preserved', maps_link='evidence_retained',
                                       maps_name='primary_agrees', maps_point='checked_marker_disagreement',
                                       postal_directions='owner_retained')):
         return False
-    # Require a single numbered street and the directory town in the full address.
+    # Require the checked street and the directory town in the full address.
     # Additional postal towns may follow the directory town.
     address = panel['address']
     codes = list(FULL_POSTCODE.finditer(address))
@@ -288,7 +294,7 @@ def existing_cid_comparison(workflow, found, introduction, panel):
         return False
     street, *localities = address[:codes[0].start()].strip(' ,').split(',')
     towns = [street_text(town) for town in localities]
-    if (street_parts(street) != numbered or not towns or towns[0] != street_text(row['place_name'].split(':')[0])
+    if (street_parts(street) != checked or not towns or towns[0] != street_text(row['place_name'].split(':')[0])
             or not all(locality_name(town) and town.split()[0] not in DIRECTIONS for town in towns)):
         return False
     pin = entry.get('verified_pin') or {}
@@ -299,11 +305,15 @@ def existing_cid_comparison(workflow, found, introduction, panel):
             or pin['premises_review']['precision'] != 'reference' or pin['premises_review'].get('visitor_hint'))):
         return False
     code = row['postcode'].replace(' ', '')
-    if any((item.get('reference_address') and street_parts(item['reference_address']) not in (saved, numbered))
+    if any((item.get('reference_address') and street_parts(item['reference_address']) not in (saved, checked))
            or (item.get('reference_postcode') and item['reference_postcode'].upper().replace(' ', '') != code)
            or (item.get('source') == 'google-maps-named-place' and item.get('provider_premises_id') != panel['cid'])
            for item in active_evidence(pin)):
         return False
+    if omitted_number:
+        unpack(issue)
+        return (state['visits'] == 0 and retained_directions(workflow, found, introduction)
+                and all(exact_bot(workflow, issue, item) for item in pin_anchors(found[2], introduction)))
     _, _, suffix = unpack(issue)
     binding = state['binding']
     fingerprint = digest([binding, location.get('google_listing'), directions, panel, None, 'gap', None])
@@ -370,6 +380,49 @@ def site_override(override, pin, camra_urls):
             and all(override[axis] == pin[axis] for axis in ('lat', 'lng')))
 
 
+def reference_override(row, location, entry, panel, override):
+    """Prove the automated postcode fallback and its current numbered CAMRA evidence."""
+    pin = entry.get('verified_pin') or {}
+    review = pin.get('premises_review') or {}
+    street = street_parts((location.get('directions_address') or {}).get('street', ''))
+    checked = street_parts(panel['street'])
+    if (not isinstance(override, dict)
+            or set(override) != {'lat', 'lng', 'source', 'source_url', 'checked_at', 'audit_reason',
+                                  'previous_lat', 'previous_lng', 'previous_source', 'previous_difference_metres'}
+            or override['source'] != pin.get('source') or override['source'] != 'camra-pubs-location-audit'
+            or override['audit_reason'] != 'postcode_fallback_replaced' or override['previous_source'] != 'postcode'
+            or location.get('precision') != 'venue' or location.get('premises_precision') != 'reference'
+            or not premises_review_valid(row, pin) or review['precision'] != 'reference'
+            or 'visitor_hint' in review or 'visitor_hint' in location
+            or not same_destination(row, location, entry, panel)
+            or (entry.get('google_listing') or {}).get('matched_name') != panel['name']
+            or not street or not re.fullmatch(r'[0-9]+[a-z]? - [0-9]+[a-z]?', street[0])
+            or not checked or checked[0] or checked[1:] != street[1:]
+            or not row['postcode'] == panel['postcode'] == location['directions_address']['postcode']
+            or any(override[axis] != pin.get(axis) or override[axis] != location[axis] for axis in ('lat', 'lng'))):
+        return False
+    fallback = {axis: override['previous_' + axis] for axis in ('lat', 'lng')}
+    if (not point_valid(fallback) or fallback != location.get('postcode_location')
+            or not 0 < (gap := distance_metres(fallback, override)) <= PIN_REVIEW_METRES
+            or type(override['previous_difference_metres']) not in (float, int)
+            or override['previous_difference_metres'] != round(gap, 1)
+            or source(override['source_url']) != ('CAMRA', override['source_url'])
+            or override['source_url'] not in review['sources']):
+        return False
+    stamp = override['checked_at']
+    try:
+        if date.fromisoformat(stamp).isoformat() != stamp:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return any(item.get('source') == 'camra' and item.get('url') == override['source_url']
+               and stamp <= (item.get('checked_at') or '') <= review['checked_at']
+               and item.get('reference_postcode') == row['postcode']
+               and street_parts(item.get('reference_address') or '') == street
+               and item.get('reference_coordinate') == review['point']
+               for item in active_evidence(pin))
+
+
 def scope(workflow, found, reply, *, replay):
     import bass_maps_owner as owner
     from bass_pin_review import TRAILER, duplicate_leads, open_duplicate_case
@@ -384,7 +437,7 @@ def scope(workflow, found, reply, *, replay):
     pin = entry.get('verified_pin') or {}
     site = bool(SUGGESTED.fullmatch(reply['body'].strip()))
     if (state['status'] != 'owner_question' or question.get('field') != 'maps_point'
-            or proposal.get('action') != 'compare' or proposal.get('review_only')
+            or proposal.get('action') != 'compare' or proposal.get('review_only') or proposal.get('premises_retention')
             or question.get('maps_ai') or not owner.question_current(found, question)
             or state['fields']['maps_point'] not in {'check_marker_disagreement', 'checked_marker_disagreement'}
             or any(state.get(key) for key in ('direct_directions', 'readback_failure', 'retained_readback',
@@ -414,17 +467,18 @@ def scope(workflow, found, reply, *, replay):
             or f'{link(literal(panel["name"]), panel["link"])} at {literal(panel["address"])}' not in question['text']
             or chosen != tuple(Decimal(str(marker[axis])) for axis in ('lat', 'lng'))
             or not PIN_REVIEW_METRES < distance <= 50
-            or (not site and norm(panel['name']) != norm(row['pub_name']))
             or owner.observed_cids(state) - {panel['cid']}
             or any(cid != panel['cid'] or name and name != norm(panel['name'])
                    or [lat, lng] not in ([None, None], [marker['lat'], marker['lng']])
-                   for _, cid, name, lat, lng, _ in state['material'])
-            or (not site and not publishable_maps_point(workflow.root, row, marker))):
+                   for _, cid, name, lat, lng, _ in state['material'])):
         return None
     street, code = saved_directions.get('street', ''), saved_directions.get('postcode', '')
     parts = street_parts(panel['street'])
     has_listing = bool(location.get('google_listing') or entry.get('google_listing'))
-    if (not parts or (not site and not re.fullmatch(r'[0-9]+[a-z]?', parts[0]))
+    if (not parts or (not site and parts[0] and not re.fullmatch(r'[0-9]+[a-z]?', parts[0]))
+            or (not site and norm(panel['name']) != norm(row['pub_name'])
+                and (parts[0] or not same_destination(row, location, entry, panel)
+                     or (entry.get('google_listing') or {}).get('matched_name') != panel['name']))
             or not all(re.fullmatch(POSTCODE, value or '') for value in (code, panel['postcode'], row['postcode']))
             or code != row['postcode']):
         return None
@@ -454,7 +508,7 @@ def scope(workflow, found, reply, *, replay):
     elif has_listing:
         if not existing_cid_comparison(workflow, found, introduction, panel):
             return None
-    elif pin.get('premises_review') or not same_street(street, panel['street'], locality=row['place_name']):
+    elif not parts[0] or pin.get('premises_review') or not same_street(street, panel['street'], locality=row['place_name']):
         return None
     elif state.get('pin_review') or report.get('outcome') == 'google_primary_conflict':
         if code == panel['postcode'] or not retained_pin_review_hold(found, panel):
@@ -479,9 +533,17 @@ def scope(workflow, found, reply, *, replay):
             return None
     for other, other_entry in workflow.registry['venues'].items():
         if other != row['venue_id'] and (
-                (site and (other_entry.get('google_listing') or {}).get('maps_url') == panel['link'])
+                ((site or has_listing) and (other_entry.get('google_listing') or {}).get('maps_url') == panel['link'])
                 or any(item.get('source') == 'google-maps-named-place' and item.get('provider_premises_id') == panel['cid']
                        for item in active_evidence(other_entry.get('verified_pin')))):
+            return None
+    override = None
+    if not site and not publishable_maps_point(workflow.root, row, marker):
+        from venue_owner_candidate import OVERRIDES
+
+        override = read_json(workflow.root / OVERRIDES)['venues'].get(venue_key(row))
+        if (not reference_override(row, location, entry, panel, override)
+                or distance_metres(location['postcode_location'], marker) > 6000):
             return None
     pending = pending_proof(workflow, found, reply, replay=replay, site=site)
     if site:
@@ -492,7 +554,7 @@ def scope(workflow, found, reply, *, replay):
     seal = dict(previous=location, thread=thread_proof(found, reply), introduction=digest(comment_proof(introduction)),
                 pending=pending, owner=receipt_key(issue, reply))
     result = dict(action=ACTION, panel=panel, point=point, owner_pin=seal)
-    if site:
+    if site or override is not None:
         result['previous_override'] = override
     return result
 
@@ -540,7 +602,6 @@ def public_receipt(workflow, issue, comments, reply, key):
 
 def recover(workflow, found, reply, day):
     import bass_maps_owner as owner
-    from venue_owner_candidate import OVERRIDES
 
     issue, state, comments, row, location, entry = found
     approval = approval_for(entry, issue, reply)
@@ -559,6 +620,8 @@ def recover(workflow, found, reply, day):
                         and exact_bot(workflow, issue, queued[0])))
     site = seal['previous'].get('premises_precision') == 'site'
     if site:
+        from venue_owner_candidate import OVERRIDES
+
         try:
             pending_current = (len(queued) == 1 and exact_bot(workflow, issue, queued[0])
                                and (proof := stale_receipt(workflow, issue, comments, reply, queued[0]))
@@ -568,6 +631,12 @@ def recover(workflow, found, reply, day):
         if (named_marker_approval(row, entry) != approval
                 or venue_key(row) in read_json(workflow.root / OVERRIDES)['venues']
                 or not all(exact_bot(workflow, issue, item) for item in pin_anchors(comments, reply))):
+            return 'explicit-pin-publication-held'
+    if not site and 'previous_override' in approval:
+        from venue_owner_candidate import OVERRIDES
+
+        if (named_marker_approval(row, entry) != approval
+                or venue_key(row) in read_json(workflow.root / OVERRIDES)['venues']):
             return 'explicit-pin-publication-held'
     intro = owner.question_introduction(comments, state.get('question') or {}) if state.get('question') else None
     # A previously staged candidate may have been superseded before promotion, so the
@@ -598,7 +667,8 @@ def recover(workflow, found, reply, day):
     if location.get('google_listing') and not site:
         panel, = state['google_primary']['panels']
         baseline = (*found[:4], seal['previous'], dict(entry, verified_pin=approval['previous_pin']))
-        if not retained_directions(workflow, baseline, intro, panel=panel):
+        parts = street_parts(panel['street'])
+        if not retained_directions(workflow, baseline, intro, panel=None if parts and not parts[0] else panel):
             return 'explicit-pin-publication-held'
     failure = state.get('readback_failure') or {}
     if failure.get('owner') == key and day.isoformat() < failure['retry_on']:

@@ -138,6 +138,17 @@ def question_current(found, question):
     current = (state['binding'] == signatures(row, location)['binding_signature']
                and question_scope(state, location, question['field']) == question['scope'])
     proposal = question.get('proposal') or {}
+    if current and proposal.get('premises_retention'):
+        from bass_pin_review import retained_premises_gap
+
+        report = state.get('google_primary') or {}
+        panels = report.get('panels', [])
+        return (not state.get('google_revalidation') and not state['material'] and state['visits'] == 0
+                and report.get('current') == published_details(row, location)
+                and report.get('outcome') == 'owner_question' and report.get('problems') == []
+                and len(panels) == 1 and proposal['evidence'] == digest(panels[0])
+                and (review := retained_premises_gap(row, location, entry, panels[0]))
+                and proposal['premises_retention'] == digest(review))
     if current and proposal.get('review_only'):
         report = state.get('google_primary') or {}
         panels = report.get('panels', [])
@@ -349,7 +360,7 @@ def reply_scope(body, question, *, location=None):
 def scoped_reply(body, question):
     reply = body.strip().rstrip('.!').strip()
     proposal = question['proposal']
-    if proposal.get('review_only') and re.fullmatch(
+    if (proposal.get('review_only') or proposal.get('premises_retention')) and re.fullmatch(
             r'(?:please )?request (?:a )?pin review', reply, re.I):
         return {'action': 'review-pin', 'field': 'maps_point'}
     if '\n' in reply or '\r' in reply:
@@ -465,7 +476,7 @@ def pin_move_reply(proposal):
 
 
 def make_question(found, field, *, address=None, checked=None, point=None, pin_review=False, observation=None,
-                  explicit_pin_cid=False, reviewed_pin=None):
+                  explicit_pin_cid=False, reviewed_pin=None, premises_retention=None):
     issue, state, _, row, location, entry = found
     current_cid = accepted_cid(location)
     listing = location.get('google_listing') or {}
@@ -489,6 +500,14 @@ def make_question(found, field, *, address=None, checked=None, point=None, pin_r
         if reviewed_pin:
             proposal['review_only'] = True
             text = REVIEWED_PIN_RECOMMENDATION
+        if premises_retention:
+            proposal['premises_retention'] = digest(premises_retention)
+            uncertainty = ('Google does not show a street address for this business. The full postcode matches the directory.'
+                           if not observation['panel']['street'] else
+                           'Google shows the same address, but the marker does not establish the visitor arrival point.')
+            text = (f'{uncertainty} I recommend keeping the reviewed {premises_retention["precision"]} pin. '
+                    'Reply **keep existing**, or **request pin review** and add entrance or arrival-point evidence. '
+                    'The published pin stays in place pending any further review.')
         alternative = ''
     elif field == 'postal_directions':
         keep = 'Keep the published directions' if published else 'Leave the directions address blank'
@@ -582,6 +601,11 @@ def make_question(found, field, *, address=None, checked=None, point=None, pin_r
                 saved_point = link('Saved point', f'https://www.google.com/maps?q={location["lat"]},{location["lng"]}')
                 evidence = link('building reviewed for the saved pin', reviewed_pin['building_url'])
                 observed += f'\n\n**Premises evidence:** The {saved_point} was checked against the {evidence}.'
+            elif premises_retention:
+                if premises_retention.get('building_url'):
+                    evidence = link('building recorded in the premises review', premises_retention['building_url'])
+                    observed += f'\n\n**Premises evidence:** The saved pin has a review for the {evidence}.'
+                observed += '\n\nVisitor directions and the Maps link stay as published.'
             else:
                 observed += '\n\nThe PDF listing, visitor directions and Maps link stay as published.'
         facts = f'{facts}\n\n{observed}'
@@ -1436,7 +1460,8 @@ def authorize(workflow, payload, evidence=None):
         if not proposal_current(workflow, found, reply):
             return None
     scope = reply_scope(reply['body'], question, location=location)
-    if (not scope or (question.get('proposal') or {}).get('review_only') or scope['action'] == 'retain'
+    if (not scope or any((question.get('proposal') or {}).get(key) for key in ('review_only', 'premises_retention'))
+            or scope['action'] == 'retain'
             or payload['intent'] != {'action': scope['action']}):
         return None
     if relies_on_split_direction_error(state, scope):
@@ -1896,10 +1921,12 @@ def handle_reply(workflow, found, reply, evidence, publish, today, *, scheduled=
         if context(workflow, number) != found:
             return 'superseded'
         workflow.assert_main()
-        recorded = workflow.record(number, 'ack', key, 'The request is held for a premises review. The saved point '
-                                   'is tied to a reviewed building. Please add evidence of the visitor entrance or '
-                                   'arrival point on this issue so the publisher can compare it with the building review.',
-                                   question['id'])
+        message = ('The pin review request is recorded. Please add evidence of the visitor entrance or arrival '
+                   'point for the publisher to compare with the premises review.' if proposal.get('premises_retention')
+                   else 'The request is held for a premises review. The saved point is tied to a reviewed building. '
+                   'Please add evidence of the visitor entrance or arrival point on this issue so the publisher '
+                   'can compare it with the building review.')
+        recorded = workflow.record(number, 'ack', key, message, question['id'])
         return 'clarification-recorded' if recorded else 'already-recorded'
     if not scope:
         label = {'postal_directions': 'directions street and postcode', 'maps_link': 'Maps visitor link',
@@ -2247,7 +2274,7 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
             return 'direct-reply-held'
         return (recover(workflow, number, today=today) if state.get('direct_directions') else None) or handle_direct(
             workflow, found, reply, scope, evidence, publish, today)
-    from bass_maps_interpretation import blocks, capture_named, confirm_retention, created, reviewed_pin_retention
+    from bass_maps_interpretation import blocks, capture_named, confirm_retention, created, original_event, reviewed_pin_retention
 
     if event and not scheduled and (result := reviewed_pin_retention(workflow, found, event)):
         return result
@@ -2255,7 +2282,16 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
         return result
     if event:
         proposal = (state.get('question') or {}).get('proposal') or {}
-        if proposal.get('explicit_pin_cid') and APPROVAL.fullmatch(event['comment']['body'].strip().rstrip('.!').strip()):
+        if proposal.get('premises_retention'):
+            reply = authenticated_reply(workflow, found)
+            introduction = question_introduction(found[2], state['question'])
+            if not (reply and introduction and owner_pin.exact_bot(workflow, issue, introduction)
+                    and question_current(found, state['question'])
+                    and (original_event(event, issue, reply) if set(event) == {'issue', 'comment'}
+                         else created(workflow, event, issue, reply))
+                    and reply_scope(reply['body'], state['question'], location=location)):
+                return 'premises-pin-reply-held'
+        elif proposal.get('explicit_pin_cid') and APPROVAL.fullmatch(event['comment']['body'].strip().rstrip('.!').strip()):
             reply = authenticated_reply(workflow, found)
             if not reply or not created(workflow, event, issue, reply):
                 return 'interpretation-event-held'
@@ -2368,14 +2404,17 @@ def review(workflow, number, evidence, publish, today, *, event=None, allow_mail
 
 
 def handle_owner_pin(workflow, found, event, evidence, publish, today, *, replay):
-    from bass_maps_interpretation import created
-    from venue_owner_candidate import stage
+    from bass_maps_interpretation import created, original_event
 
     issue, _, _, row, _, _ = found
     workflow.assert_main()
     reply = owner_pin.original_reply(workflow, found)
-    if (not reply or event['issue'].get('body') != issue['body']
-            or not (same_event(event, issue, reply) if replay else created(workflow, event, issue, reply))):
+    try:
+        authenticated = reply and (original_event(event, issue, reply) if replay
+                                   else created(workflow, event, issue, reply))
+    except (KeyError, TypeError, ValueError):
+        authenticated = False
+    if not authenticated:
         return 'explicit-pin-original-held'
     number = issue['number']
     if result := owner_pin.recover(workflow, found, reply, today):
@@ -2395,6 +2434,8 @@ def handle_owner_pin(workflow, found, event, evidence, publish, today, *, replay
     if not authority or authority[2] != scope:
         return 'superseded'
     tag = ('maps-audit', row['venue_id'], None)
+    from venue_owner_candidate import stage
+
     try:
         with tempfile.TemporaryDirectory(prefix='bass-owner-pin-') as temporary:
             target = Path(temporary)

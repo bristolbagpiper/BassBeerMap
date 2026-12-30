@@ -200,6 +200,8 @@ def action_view(found, question, *, retry=False):
                     title = 'which postcode should visitors use?'
                 elif words(current) != words(street):
                     title, _ = postal_change(proposal, row, location, entry)
+        if proposal.get('premises_retention'):
+            title = 'keep the reviewed pin?'
         return 'Action required', title, question['text'].split('\n\n')[1:]
     current = current_setting(field, location, row)
     choices = [pin_move_reply(proposal) if proposal.get('explicit_pin_cid') else 'approve', 'keep existing']
@@ -368,6 +370,8 @@ def question_view(found, states, question, reply, revalidation):
                                    'The saved pin was checked against the building. This comparison cannot authorise a move.')
             if fresh and scope and scope['action'] == 'review-pin' and seen.get('ack') == question['id']:
                 return blocked(title, 'Entrance or arrival-point evidence on the original issue can restart the review.',
+                               'The review request is recorded. The published pin has a premises review.'
+                               if proposal.get('premises_retention') else
                                'The review request is recorded. The existing pin is tied to a reviewed building.')
             if failure := approval_failure(found, key):
                 if failure['owner'] == key and fresh:

@@ -256,13 +256,15 @@ def run(workflow, identity, selected, *, mode, evidence, allow_mail=False, deliv
             for venue in set(pair).intersection(selected):
                 results[venue]['retry'] = True
         duplicate_reports.append(dict(venues=pair, issue=number, disposition=disposition))
+    targeted = len(selected) == 1 and (mode == 'pilot' or mode in DRY_MODES)
     for venue, result in results.items():
         if result['status'] == 'unreached':
             continue
         try:
             number, disposition = cases.named(venue, result, venue in duplicate_ids,
                                                delivery=(deliveries or {}).get(venue), day=day,
-                                               scheduled=mode in ('import', 'daily') and day is not None)
+                                               scheduled=mode in ('import', 'daily') and day is not None,
+                                               targeted=targeted)
         except (OSError, ValueError, RuntimeError) as error:
             number, disposition = None, 'case-write-held'
             result['retry'] = True

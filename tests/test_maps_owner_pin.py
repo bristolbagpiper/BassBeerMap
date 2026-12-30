@@ -83,7 +83,8 @@ def make_pdf(path):
     writer.write(path)
 
 
-def make_release(root, *, existing_cid=False, street=STREET, site=False, automated_override=False):
+def make_release(root, *, existing_cid=False, street=STREET, site=False, automated_override=False,
+                 matched_name=None, fallback_override=False):
     (root / 'audit').mkdir(parents=True)
     pdf = root / 'latest-bass-directory.pdf'
     make_pdf(pdf)
@@ -98,12 +99,26 @@ def make_release(root, *, existing_cid=False, street=STREET, site=False, automat
     if existing_cid:
         entry['google_listing'] = dict(maps_url=CID_PLACE.link, checked_at=DAY.isoformat(),
                                        **{field: row[field] for field in ('pub_name', 'place_name', 'postcode')})
+        if matched_name:
+            entry['google_listing']['matched_name'] = matched_name
         entry['google_check'] = dict(binding=[row['pub_name'], row['place_name'], row['postcode'], SAVED['lat'], SAVED['lng']],
                                      date=DAY.isoformat(), outcome='named_listing')
         entry['verified_pin']['premises_review'] = dict(
             venue_key=venue_key(row), checked_at=DAY.isoformat(), point=SAVED, precision='reference',
             basis='The source provides a reference point for this venue.', sources=['https://example.invalid/venue'])
     overrides = {}
+    fallback = SAVED
+    if fallback_override:
+        fallback = dict(SAVED, lat=SAVED['lat'] - 0.000016)
+        url = 'https://camra.org.uk/pubs/fictional-example-arms-123456'
+        pin = entry['verified_pin']
+        pin['source'] = 'camra-pubs-location-audit'
+        pin['evidence'][0].update(source='camra', url=url)
+        pin['premises_review']['sources'] = [url]
+        overrides[venue_key(row)] = dict(SAVED, source=pin['source'], source_url=url,
+            checked_at=DAY.isoformat(), audit_reason='postcode_fallback_replaced',
+            previous_lat=fallback['lat'], previous_lng=fallback['lng'], previous_source='postcode',
+            previous_difference_metres=round(distance_metres(fallback, SAVED), 1))
     if site:
         camra = 'https://camra.org.uk/pubs/fictional-example-arms-123456'
         pin = entry['verified_pin']
@@ -126,7 +141,7 @@ def make_release(root, *, existing_cid=False, street=STREET, site=False, automat
         write_json(root / file, value)
     (root / 'audit/manual-place-checks.csv').write_text('venue_key,lat,lng\n', encoding='utf-8')
     write_release(root, rows, registry, {'new_or_returning': [], 'directory_month_year': 'December 2026'},
-                  {PRINTED: SAVED})
+                  {PRINTED: fallback})
     return venue
 
 
@@ -227,14 +242,14 @@ def event(work, body):
     return dict(incoming, action='created', sender=incoming['comment']['user'], repository={'full_name': REPOSITORY})
 
 
-def seed_existing_cid(root, venue, *, retained=True):
+def seed_existing_cid(root, venue, *, retained=True, place=CID_PLACE):
     api = PinFixtureApi([], {}, ISSUE)
     api.clock, api.commit = TIME, HEAD
     work = fixture_work(api, root)
     producer = PinCases(work, dict(source_commit=HEAD, release_id=work.bundle['release_id']), write=True, allow_mail=False)
     row = producer.rows[venue]
     location, entry = work.bundle['locations'][venue], work.registry['venues'][venue]
-    evidence = provider(CID_PLACE)
+    evidence = provider(place)
     result = compare(evidence, row, location, entry, work.registry)
     result['at'] = STAMP
     result['proposal'] = proposal_for(work, row, location, result['panel'])
@@ -595,6 +610,37 @@ class OwnerPinTests(unittest.TestCase):
                 if not replay:
                     self.assertIsNone(pending(live.api.comments[ISSUE], reply, receipt_key(found[0], reply)))
                 self.assertFalse(any(job[2] for job in jobs(live, True)))
+
+    def test_registered_alias_and_unnumbered_panel_after_inbox_refresh(self):
+        place = replace(CID_PLACE, title='The Example Arms (by Example!)',
+                        address=f'Sample Rd, {TOWN} {PRINTED}', lat=51.1236)
+        root = self.path / 'registered-alias'
+        venue = make_release(root, existing_cid=True, street='7-5 Sample Rd.', matched_name=place.title,
+                             fallback_override=True)
+        work = seed_existing_cid(root, venue, place=place)
+        case = work.api.issues[ISSUE]
+        rendered = dict(title=case['title'], body=case['body'])
+        case.update(original_issue(case))
+        incoming = event(work, f'Use {place.lat}, {place.lng} as the pin')
+        case.update(rendered)
+        found = owner.context(work, ISSUE)
+        panel, = found[1]['google_primary']['panels']
+        overrides = read_json(root / OVERRIDES)
+        key = venue_key(found[3])
+        for change in ({'previous_source': 'manual'}, {'previous_lat': SAVED['lat']},
+                       {'lat': SAVED['lat'] + .00001}, {'previous_difference_metres': 2.5},
+                       {'checked_at': '2026-02-31'},
+                       {'audit_reason': 'existing_pin_over_50m_from_matching_venue'}, {'operator': 'manual'}):
+            modified = dict(overrides['venues'][key], **change)
+            write_json(root / OVERRIDES, dict(overrides, venues={key: modified}))
+            self.assertEqual(self.run_event(work, incoming, place=place), 'explicit-pin-evidence-held')
+        write_json(root / OVERRIDES, overrides)
+        promotion = Promotion(work, self.path / 'alias-release')
+        layouts = []
+        with patch('bass_maps_owner_pin.verify_pin_only', side_effect=lambda row, loc, site: verify_pin_only(
+                row, loc, site, browser=renderer(promotion.reopen().bundle, layouts))):
+            self.run_intake(work, incoming, promotion, place=place)
+        check_rehearsal(promotion, work, found, incoming['comment'], panel, 'closed', layouts)
 
     def test_existing_cid_directions_and_point_guards(self):
         for index, (street, retained, reply, change) in enumerate((
@@ -1092,7 +1138,7 @@ def check_rehearsal(promotion, work, found, reply, panel, result, layouts):
         raise AssertionError('Expected one appended pin approval')
     approval = approvals[-1]
     site = location.get('premises_precision') == 'site'
-    if site:
+    if site or 'previous_override' in approval:
         prior = read_json(work.root / OVERRIDES)
         key = venue_key(row)
         override = prior['venues'].get(key)
@@ -1113,7 +1159,7 @@ def check_rehearsal(promotion, work, found, reply, panel, result, layouts):
             or approval['source_url'] != panel['link'] or approval['previous_pin'] != entry['verified_pin']
             or live.bundle['release_id'] == work.bundle['release_id']
             or any(promotion.assets[name] != (work.root / name).read_bytes()
-                   for name in (*RELEASE_FILES, *EXTRAS) if not (site and name == OVERRIDES) and name not in {
+                   for name in (*RELEASE_FILES, *EXTRAS) if not ('previous_override' in approval and name == OVERRIDES) and name not in {
                        'venue-registry.json', 'directory-release.json', 'venue-coordinates.json',
                        'coordinate-verification.json', 'location-review.json'})):
         raise AssertionError('The candidate differs from the approved point or changes another release field')

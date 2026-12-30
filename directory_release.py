@@ -1118,6 +1118,21 @@ def named_marker_approval(row, entry):
                                     or not premises_review_valid(row, pin)
                                     or pin['premises_review'] != owner_site_review(approval)):
             return None
+        if precision == 'reference' and 'previous_override' in approval:
+            from bass_maps_assessment import panel_details
+            from bass_maps_owner_pin import reference_override
+            from venue_owner_maps import MapsHold, NamedPlace
+
+            try:
+                point = approval['google_point']
+                place = NamedPlace(source.partition('?cid=')[2], approval['google_title'], approval['google_address'],
+                                   point['lat'], point['lng'], approval['google_place_id'])
+                panel = panel_details(place, allow_country_suffix=True, allow_uk_suffix=True)
+                if not reference_override(row, previous, dict(entry, verified_pin=archived), panel,
+                                          approval['previous_override']):
+                    return None
+            except (MapsHold, KeyError, TypeError, ValueError):
+                return None
     if (approval.get('venue_key') == venue_key(row) and approval.get('reviewed_by') == 'bristolbagpiper'
             and type(comment) is int and comment > 0
             and re.fullmatch(r'https://github\.com/bristolbagpiper/BassBeerMap/issues/[1-9]\d*#issuecomment-' + str(comment), url)
@@ -1448,11 +1463,13 @@ def validate_release(root, previous_root=None, allow_review_downgrades=False, al
                     exact_named = (named and previous_location and named.get('previous_pin') == old_pin
                                    and named['google_link'] == previous_location.get('google_listing')
                                    and named['previous_directions'] == previous_location.get('directions_address'))
-                    if exact_named and (named.get('owner_pin') or {}).get('previous', {}).get('premises_precision') == 'site':
+                    if exact_named and named.get('owner_pin'):
                         key = venue_key(row)
                         old_overrides = read_json(Path(previous_root) / 'venue-coordinate-overrides.json', {'venues': {}})['venues']
-                        exact_named = (named['owner_pin']['previous'] == previous_location and key not in overrides
-                                       and named['previous_override'] == old_overrides.get(key))
+                        if previous_location.get('premises_precision') == 'site' or key in old_overrides or 'previous_override' in named:
+                            exact_named = (named['owner_pin']['previous'] == previous_location and key not in overrides
+                                           and 'previous_override' in named
+                                           and named['previous_override'] == old_overrides.get(key))
                     if not explicit and not exact_named and not (premises_review_valid(row, new_pin) and review.get('precision') in ('building', 'site')
                             and review.get('previous_point') == previous and len({url.split('/')[2] for url in review['sources']}) >= 2):
                         errors.append(f'{identifier}: previously verified pin moved more than 50 metres or changed a premises-reviewed point; review required')

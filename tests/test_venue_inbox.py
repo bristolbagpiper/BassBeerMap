@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import unquote
 
 import venue_inbox as inbox
+from tests.rehearse_direct_owner import ReplyApi, forbidden
 from venue_review_cases import BOT
 
 
@@ -23,6 +24,263 @@ MARKER = f'<!-- bass-maps-audit-case:{VENUE}:named-listing -->'
 EVIDENCE = f'<!-- bass-maps-audit-evidence:v1:{VENUE}:named-listing:{"1" * 64} -->'
 HEAD = 'a' * 40
 OWNER = {'login': inbox.REPOSITORY.split('/')[0], 'id': inbox.OWNER_ID, 'type': 'User'}
+
+
+class ExhaustedPremisesPinTests(unittest.TestCase):
+    def fixture(self, precision='building', *, missing_street=False, attempts=3, active_building=False,
+                street='23 Main Street', country_suffix=False):
+        from datetime import date
+
+        import bass_maps_owner as owner
+        from bass_maps_assessment import panel_details, published_details
+        from bass_maps_followthrough import initial_state, journal_comment
+        from bass_maps_lifecycle import evidence_scope
+        from bass_pin_review import AUDIT_END, proposal_for
+        from directory_release import venue_key, write_json
+        from venue_owner_maps import NamedPlace
+        from venue_owner_workflow import Workflow
+
+        row = dict(venue_id=VENUE, pub_name='Lantern Inn', place_name='Testwick', postcode='AB1 2CD')
+        address = f'Testwick {row["postcode"]}'
+        address = address if missing_street else f'{street}, {address}'
+        place = NamedPlace('322', 'The Lantern Inn', address + (', United Kingdom' if country_suffix else ''),
+                           51.50011, -.1, '')
+        location = dict(lat=51.5, lng=-.1, precision='venue', premises_precision=precision,
+                        directions_address={'street': street, 'postcode': row['postcode']},
+                        google_listing={'maps_url': place.link})
+        building = 'https://www.openstreetmap.org/way/987654321'
+        identity_source = 'https://camra.org.uk/pubs/example'
+        point = {axis: location[axis] for axis in ('lat', 'lng')}
+        review = dict(venue_key=venue_key(row), point=point, precision=precision, checked_at='2026-01-01',
+                      sources=[building, identity_source], basis='Reviewed premises and business identity.')
+        if precision == 'building':
+            review.update(building_url=building, geometry_feature='way/987654321', identity_sources=[identity_source])
+        evidence = [dict(source='camra', url=identity_source, checked_at='2026-01-01',
+                         reference_postcode=row['postcode'], reference_coordinate=point, reference_address=street)]
+        if active_building:
+            evidence.append(dict(source='reviewed-premises-location', url=building, reference_coordinate=point))
+        entry = dict(listing={k: v for k, v in row.items() if k != 'venue_id'}, current_key=venue_key(row),
+                     google_listing={**{k: row[k] for k in ('pub_name', 'place_name', 'postcode')}, 'maps_url': place.link},
+                     verified_pin=dict(point, premises_review=review, evidence=evidence))
+        case = issue()
+        anchor_text = f'{EVIDENCE}\n<!-- bass-maps-audit-record:v1:{case["id"]}:{VENUE}:named-listing -->'
+        case['body'] = f'Named panel audit.\n\n{AUDIT_END}\n\n<!-- bass-pin-panel-review:v1:{"2" * 64} -->\n\n{EVIDENCE}\n{MARKER}'
+        api = ReplyApi([case], {case['number']: []}, case['number'])
+        work = Workflow.__new__(Workflow)
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        work.api, work.root, work.head = api, Path(temporary.name), HEAD
+        write_json(work.root / 'pub-coordinates.json', {'coordinates': {row['postcode']: point}})
+        write_json(work.root / 'venue-coordinate-overrides.json', {'venues': {}})
+        api.commit = work.head
+        work.bundle = dict(rows=[row], locations={VENUE: location}, release_id='2' * 64)
+        work.registry = {'venues': {VENUE: entry}}
+        work.public, work.visitor, work.send = Mock(return_value=True), Mock(), Mock(return_value='accepted')
+        work.effect_on_main = forbidden
+        panel = panel_details(place, allow_country_suffix=country_suffix)
+        binding = owner.signatures(row, location)['binding_signature']
+        hold = proposal_for(work, row, location, panel)[2]
+        fingerprint = owner.digest([binding, location['google_listing'], location['directions_address'],
+                                    panel, None, 'gap', hold])
+        state = initial_state(case, [VENUE, binding, None, 0, []], row, location, entry, None)
+        state.update(status='publisher_review', question=None, google_material_hold=True,
+                     generation=owner.digest(['pin-review', binding, fingerprint]),
+                     pin_review={'fingerprint': fingerprint, 'link': place.cid},
+                     investigation=dict(scope=evidence_scope(row, location, entry), attempts=attempts,
+                                        outcome='conflict', day=date.today().isoformat()),
+                     google_primary=dict(outcome='google_primary_conflict', current=published_details(row, location),
+                                         panels=[panel], problems=[], reasons=[hold or 'Pin gap'], supplementary=[],
+                                         supplementary_urls=[], at='2026-01-01T12:00:00Z'))
+        state['fields']['maps_point'] = 'checked_marker_disagreement'
+        api.comments[case['number']] = [
+            comment(case['number'], anchor_text),
+            comment(case['number'], journal_comment(state), comment_id=1002),
+        ]
+        api.issues[case['number']]['comments'] = 2
+        return work, case['number'], place, panel
+
+    def pilot(self, work, place):
+        from datetime import date
+
+        from bass_pin_review_run import run
+        from venue_owner_evidence import Evidence
+
+        identity = dict(source_commit=work.head, release_id=work.bundle['release_id'])
+        results, _ = run(work, identity, [VENUE], mode='pilot', day=date.today(), allow_mail=True,
+                         evidence=Evidence(opener=forbidden, primary=lambda *_: place))
+        return results[VENUE]['disposition']
+
+    def test_exhausted_pilot_posts_and_mails_one_question_and_keeps_the_pin(self):
+        from datetime import date
+
+        import bass_maps_owner as owner
+        from venue_inbox_maps import present
+
+        for precision, missing_street in (('building', False), ('building', True), ('site', True)):
+            with self.subTest(precision=precision, missing_street=missing_street):
+                work, number, place, _ = self.fixture(precision, missing_street=missing_street)
+                before = deepcopy((work.bundle, work.registry))
+                self.assertEqual(self.pilot(work, place), 'accepted')
+                found = owner.context(work, number)
+                shown = present(found[0], found[2], work.bundle, work.registry)
+                self.assertEqual(shown['label'], 'Action required')
+                self.assertIn('51.50011', shown['body'])
+                self.assertIn('51.5, -0.1', shown['body'])
+                if missing_street:
+                    self.assertIn('does not show a street address', shown['body'])
+                self.assertEqual(self.pilot(work, place), 'already-accepted')
+                work.send.assert_called_once()
+                for text in ('approve', 'Use 51.50011, -0.1 as the pin'):
+                    incoming = work.api.inject(text)
+                    incoming.update(action='created', sender=incoming['comment']['user'])
+                    self.assertIn(owner.review(work, number, forbidden, forbidden, date.today(), event=incoming),
+                                  ('premises-pin-reply-held', 'explicit-pin-evidence-held'))
+                incoming = work.api.inject('Keep existing')
+                incoming.update(action='created', sender=incoming['comment']['user'])
+                self.assertEqual(owner.review(work, number, forbidden, forbidden, date.today(), event=incoming), 'closed')
+                closed = owner.bound_context(work, number, VENUE, allow_closed=True)
+                self.assertEqual(closed[1]['last_owner_disposition']['action'], 'retained')
+                self.assertEqual(closed[1]['fields']['maps_point'], 'owner_retained')
+                self.assertEqual(self.pilot(work, place), 'closed-preserved')
+                self.assertEqual((work.bundle, work.registry), before)
+                work.send.assert_called_once()
+
+    def test_country_suffix_variations_and_normal_due_daily_selection(self):
+        from dataclasses import replace
+        from datetime import date, timedelta
+
+        from bass_pin_review import PinCases
+        from bass_pin_review_run import empty_progress, run, select
+        from venue_owner_evidence import Evidence
+
+        work, number, original, _ = self.fixture('site', missing_street=True, attempts=2, country_suffix=True)
+        fresh = replace(original, address=original.address.removesuffix(', United Kingdom'))
+        day = date.today() + timedelta(days=1)
+        identity = dict(source_commit=work.head, release_id=work.bundle['release_id'])
+        cases = PinCases(work, identity, write=True, allow_mail=True)
+        investigations = cases.investigations(day)
+        self.assertEqual(investigations[1][number][1], 'due')
+        selected, _ = select(work.bundle, empty_progress('1' * 64), 'daily', '', day, investigations=investigations)
+        self.assertEqual(selected, [VENUE])
+        results, _ = run(work, identity, selected, mode='daily', day=day, allow_mail=True, cases=cases,
+                         investigations=investigations, evidence=Evidence(opener=forbidden, primary=lambda *_: fresh))
+        self.assertEqual(results[VENUE]['disposition'], 'accepted')
+        self.assertEqual(self.pilot(work, original), 'already-accepted')
+        work.send.assert_called_once()
+        for change in ('Testwick AB1 2DE', fresh.address + ', UK', fresh.address.replace('Testwick', 'Elsewhere')):
+            work, _, _, _ = self.fixture('site', missing_street=True, country_suffix=True)
+            self.assertNotEqual(self.pilot(work, replace(fresh, address=change)), 'accepted')
+            work.send.assert_not_called()
+
+    def test_followup_requires_original_reply_and_unchanged_evidence(self):
+        from dataclasses import replace
+        from datetime import date
+
+        import bass_maps_owner as owner
+
+        work, number, place, _ = self.fixture('site', missing_street=True)
+        self.assertEqual(self.pilot(work, place), 'accepted')
+        incoming = work.api.inject('Keep existing')
+        incoming.update(action='created', sender=incoming['comment']['user'])
+        work.api.edited.add(incoming['comment']['id'])
+        self.assertEqual(owner.review(work, number, forbidden, forbidden, date.today(), event=incoming),
+                         'premises-pin-reply-held')
+        self.assertIsNone(owner.context(work, number)[1].get('last_owner_disposition'))
+        self.assertEqual(self.pilot(work, replace(place, lat=51.50013)), 'held-question')
+        incoming = work.api.inject('Keep existing')
+        incoming.update(action='created', sender=incoming['comment']['user'])
+        self.assertEqual(owner.review(work, number, forbidden, forbidden, date.today(), event=incoming),
+                         'premises-pin-reply-held')
+        work.send.assert_called_once()
+
+    def test_pilot_holds_non_exhausted_or_changed_panel(self):
+        from dataclasses import replace
+
+        for attempts, change in ((2, {}), (3, {'lat': 51.50013}),
+                                 (3, {'address': 'Testwick AB1 2DE'}), (3, {'cid': '323'})):
+            with self.subTest(attempts=attempts, change=change):
+                work, _, place, _ = self.fixture('site', missing_street=True, attempts=attempts)
+                self.assertNotEqual(self.pilot(work, replace(place, **change)), 'accepted')
+                work.send.assert_not_called()
+
+    def test_original_coordinate_reply_survives_only_sealed_presentation_refresh(self):
+        from dataclasses import replace
+        from datetime import date
+
+        import bass_maps_owner as owner
+        from bass_maps_assessment import panel_details
+        from bass_maps_owner_pin import fresh_panel, scope
+        from venue_inbox_maps import present
+        from venue_owner_evidence import Evidence
+        from venue_owner_maps import MapsHold
+
+        work, number, place, _ = self.fixture('reference', street='7-5 Main Rd.')
+        place = replace(place, title='The Lantern Inn (by Example!)', address='Main Rd, Testwick AB1 2CD',
+                        lat=51.50025)
+        entry = work.registry['venues'][VENUE]
+        entry['google_listing']['matched_name'] = place.title
+        found = owner.context(work, number)
+        address = dict(street='Main Rd', postcode='AB1 2CD', link=place.link)
+        question = owner.make_question(found, 'postal_directions', address=address)
+        owner.update(work, found, status='owner_question', question=question)
+        keep = work.api.inject('Keep existing')
+        found = owner.context(work, number)
+        owner.retain_field(work, found, keep['comment'], 'postal_directions', close_case=False)
+        found = owner.context(work, number)
+        panel = panel_details(place)
+        report = owner.primary_report(found, [panel], [], 'owner_question', ['Marker comparison.'])
+        report['at'] = '2026-01-01T12:00:00Z'
+        question = owner.make_question(found, 'maps_point', observation=dict(panel=panel, at=report['at']))
+        fields = dict(found[1]['fields'], maps_name='primary_agrees', maps_link='evidence_retained')
+        owner.update(work, found, status='owner_question', fields=fields, question=question, google_primary=report)
+        incoming = work.api.inject('Use 51.50025, -0.1 as the pin')
+        incoming.update(action='created', sender=incoming['comment']['user'])
+        found = owner.context(work, number)
+        rendered = present(found[0], found[2], work.bundle, work.registry)
+        work.api.issues[number].update(title=rendered['title'], body=rendered['body'])
+        found = owner.context(work, number)
+        reply = incoming['comment']
+        for replay in (False, True):
+            self.assertEqual(scope(work, found, reply, replay=replay)['point'], place.point)
+        self.assertEqual(owner.review(work, number, forbidden, None, date.today(), event=incoming),
+                         'explicit-pin-evidence-held')
+        for changed_issue in (dict(incoming['issue'], title='Another original title'),
+                              dict(incoming['issue'], body=incoming['issue']['body'].replace('Named panel', 'Changed panel'))):
+            changed_event = dict(incoming, issue=changed_issue)
+            self.assertEqual(owner.review(work, number, forbidden, None, date.today(), event=changed_event),
+                             'explicit-pin-original-held')
+        for changed in (replace(place, lat=51.50026), replace(place, cid='323'),
+                        replace(place, address=place.address.replace('AB1 2CD', 'AB1 2DE'))):
+            with self.assertRaises(MapsHold):
+                fresh_panel(Evidence(opener=forbidden, primary=lambda *_: changed),
+                            found[3], found[4], found[5], work.registry, panel)
+        fresh_panel(Evidence(opener=forbidden, primary=lambda *_: place), *found[3:], work.registry, panel)
+        work.api.edited.add(reply['id'])
+        self.assertEqual(owner.review(work, number, forbidden, None, date.today(), event=incoming),
+                         'explicit-pin-original-held')
+
+    def test_existing_reviewed_building_still_uses_its_original_proposal(self):
+        from datetime import date
+
+        import bass_maps_owner as owner
+        from bass_pin_review import proposal_for
+
+        work, number, _, panel = self.fixture(active_building=True)
+        field, options, hold = proposal_for(work, work.bundle['rows'][0], work.bundle['locations'][VENUE], panel)
+        self.assertEqual(field, 'maps_point')
+        self.assertIn('reviewed_pin', options)
+        self.assertIsNone(hold)
+        found = owner.context(work, number)
+        report = dict(found[1]['google_primary'], outcome='owner_question')
+        question = owner.make_question(found, field, **options, observation=dict(panel=panel, at=report['at']))
+        owner.update(work, found, google_primary=report, question=question, status='owner_question')
+        self.assertTrue(question['proposal']['review_only'])
+        incoming = work.api.inject('Keep existing')
+        incoming.update(action='created', sender=incoming['comment']['user'])
+        self.assertIn(owner.review(work, number, forbidden, forbidden, date.today(), event=incoming),
+                      ('closed', 'publisher_review'))
+        self.assertEqual(owner.bound_context(work, number, VENUE, allow_closed=True)[1]['fields']['maps_point'],
+                         'owner_retained')
 
 
 def packed(state):

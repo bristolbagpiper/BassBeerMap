@@ -3265,18 +3265,6 @@
       "source": "camra-pubs-location-audit",
       "source_url": "https://camra.org.uk/pubs/123125"
     },
-    "village cat|liverpool: woolton|l25 7ra": {
-      "audit_reason": "postcode_fallback_replaced",
-      "checked_at": "2026-09-11",
-      "lat": 53.3747,
-      "lng": -2.86722,
-      "previous_difference_metres": 1.8,
-      "previous_lat": 53.374684,
-      "previous_lng": -2.867219,
-      "previous_source": "postcode",
-      "source": "camra-pubs-location-audit",
-      "source_url": "https://camra.org.uk/pubs/200241"
-    },
     "village tavern|newcastle-u-l: wolstanton|st5 0ep": {
       "audit_reason": "existing_pin_over_250m_from_matching_venue",
       "checked_at": "2026-09-11",

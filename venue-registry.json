@@ -59851,6 +59851,152 @@
         "postcode": "L25 7RA",
         "pub_name": "Village Cat"
       },
+      "maps_point_approvals": [
+        {
+          "checked_at": "2026-12-30",
+          "comment_id": 8187078442,
+          "google_address": "Allerton Rd, Liverpool L25 7RA, United Kingdom",
+          "google_link": {
+            "maps_url": "https://www.google.com/maps?cid=16258428369187078520"
+          },
+          "google_place_id": "",
+          "google_point": {
+            "lat": 53.3748096,
+            "lng": -2.8668402
+          },
+          "google_postcode": "L25 7RA",
+          "google_title": "The Village Cat (by Black Cat!)",
+          "owner_pin": {
+            "introduction": "637f40ff29401010733dad2031d0a327637d1f8bf75af213b7eb39808d9edc0b",
+            "owner": "a1e15df43b11445de7d816c27755717173e552dc3e9726e43722ec66761ba6d1",
+            "pending": false,
+            "previous": {
+              "checked_at": "2026-11-13",
+              "directions_address": {
+                "checked_at": "2026-11-13",
+                "postcode": "L25 7RA",
+                "street": "7-5 Allerton Rd."
+              },
+              "google_listing": {
+                "maps_url": "https://www.google.com/maps?cid=16258428369187078520"
+              },
+              "lat": 53.3747,
+              "lng": -2.86722,
+              "postcode_location": {
+                "lat": 53.374684,
+                "lng": -2.867219
+              },
+              "precision": "venue",
+              "premises_precision": "reference"
+            },
+            "thread": "a0197bce48d0a4b783016a85c5f70e5890cefeb92fbe53f24b93a15104a376d4"
+          },
+          "previous_directions": {
+            "checked_at": "2026-11-13",
+            "postcode": "L25 7RA",
+            "street": "7-5 Allerton Rd."
+          },
+          "previous_override": {
+            "audit_reason": "postcode_fallback_replaced",
+            "checked_at": "2026-09-11",
+            "lat": 53.3747,
+            "lng": -2.86722,
+            "previous_difference_metres": 1.8,
+            "previous_lat": 53.374684,
+            "previous_lng": -2.867219,
+            "previous_source": "postcode",
+            "source": "camra-pubs-location-audit",
+            "source_url": "https://camra.org.uk/pubs/200241"
+          },
+          "previous_pin": {
+            "evidence": [
+              {
+                "checked_at": "2026-10-12",
+                "difference_metres": 0.0,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "7-5 Allerton Rd.",
+                "reference_coordinate": {
+                  "lat": 53.3747,
+                  "lng": -2.86722
+                },
+                "reference_name": "Village Cat, Liverpool",
+                "reference_postcode": "L25 7RA",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/200241"
+              },
+              {
+                "checked_at": "2026-11-03",
+                "difference_metres": 0.0,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "7-5 Allerton Rd.",
+                "reference_coordinate": {
+                  "lat": 53.3747,
+                  "lng": -2.86722
+                },
+                "reference_name": "Village Cat, Woolton - Black Cat Pub",
+                "reference_postcode": "L25 7RA",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/200241"
+              },
+              {
+                "checked_at": "2026-11-06",
+                "difference_metres": 0.0,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "7-5 Allerton Rd.",
+                "reference_coordinate": {
+                  "lat": 53.3747,
+                  "lng": -2.86722
+                },
+                "reference_name": "Village Cat, Woolton - Black Cat Pub",
+                "reference_postcode": "L25 7RA",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/200241"
+              },
+              {
+                "checked_at": "2026-11-13",
+                "difference_metres": 0.0,
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "7-5 Allerton Rd.",
+                "reference_coordinate": {
+                  "lat": 53.3747,
+                  "lng": -2.86722
+                },
+                "reference_name": "Village Cat, Woolton - Black Cat Pub",
+                "reference_postcode": "L25 7RA",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/200241"
+              }
+            ],
+            "lat": 53.3747,
+            "lng": -2.86722,
+            "premises_review": {
+              "basis": "The available evidence does not identify an individual building at this point.",
+              "checked_at": "2026-11-27",
+              "os_openmap_buildings": [
+                "SJ_BUILDING.SHP#391310"
+              ],
+              "point": {
+                "lat": 53.3747,
+                "lng": -2.86722
+              },
+              "precision": "reference",
+              "sources": [
+                "https://camra.org.uk/pubs/200241",
+                "https://osdatahub.os.uk/downloads/open/OpenMapLocal"
+              ],
+              "venue_key": "village cat|liverpool: woolton|l25 7ra"
+            },
+            "source": "camra-pubs-location-audit"
+          },
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/168#issuecomment-8187078442",
+          "reviewed_by": "bristolbagpiper",
+          "source_url": "https://www.google.com/maps?cid=16258428369187078520",
+          "venue_key": "village cat|liverpool: woolton|l25 7ra"
+        }
+      ],
       "verification_attempt": {
         "checked_at": "2026-11-13",
         "evidence": {
@@ -59935,28 +60081,27 @@
             "reference_postcode": "L25 7RA",
             "source": "camra",
             "url": "https://camra.org.uk/pubs/200241"
+          },
+          {
+            "checked_at": "2026-12-30",
+            "match": "owner_approved_current_named_panel_and_exact_google_marker",
+            "provider_premises_id": "16258428369187078520",
+            "reference_coordinate": {
+              "lat": 53.3748096,
+              "lng": -2.8668402
+            },
+            "reference_name": "The Village Cat (by Black Cat!)",
+            "reference_postcode": "L25 7RA",
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/168#issuecomment-8187078442",
+            "reviewed_by": "bristolbagpiper",
+            "source": "google-maps-named-place",
+            "source_url": "https://www.google.com/maps?cid=16258428369187078520",
+            "url": "https://www.google.com/maps?cid=16258428369187078520"
           }
         ],
-        "lat": 53.3747,
-        "lng": -2.86722,
-        "premises_review": {
-          "basis": "The available evidence does not identify an individual building at this point.",
-          "checked_at": "2026-11-27",
-          "os_openmap_buildings": [
-            "SJ_BUILDING.SHP#391310"
-          ],
-          "point": {
-            "lat": 53.3747,
-            "lng": -2.86722
-          },
-          "precision": "reference",
-          "sources": [
-            "https://camra.org.uk/pubs/200241",
-            "https://osdatahub.os.uk/downloads/open/OpenMapLocal"
-          ],
-          "venue_key": "village cat|liverpool: woolton|l25 7ra"
-        },
-        "source": "camra-pubs-location-audit"
+        "lat": 53.3748096,
+        "lng": -2.8668402,
+        "source": "owner-reviewed-google-maps"
       }
     },
     "v-2868ced6-37ba-5482-994b-22809153e283": {

@@ -2,7 +2,7 @@
   "counts": {
     "verified_venue": 1117
   },
-  "generated_at": "2026-12-25",
+  "generated_at": "2026-12-30",
   "policy": {
     "max_evidence_age_days": 400,
     "venue_pin": "Building, site and reference positions have separate precision labels. Missing positions use the listed postcode."
@@ -74762,7 +74762,7 @@
       "venue_id": "v-af8d9a7a-0227-5820-8daa-b512b67ea3b6"
     },
     "village cat|liverpool: woolton|l25 7ra": {
-      "coordinate_source": "camra-pubs-location-audit",
+      "coordinate_source": "owner-reviewed-google-maps",
       "display_precision": "venue",
       "evidence": [
         {
@@ -74823,10 +74823,26 @@
           "reference_postcode": "L25 7RA",
           "source": "camra",
           "url": "https://camra.org.uk/pubs/200241"
+        },
+        {
+          "checked_at": "2026-12-30",
+          "match": "owner_approved_current_named_panel_and_exact_google_marker",
+          "provider_premises_id": "16258428369187078520",
+          "reference_coordinate": {
+            "lat": 53.3748096,
+            "lng": -2.8668402
+          },
+          "reference_name": "The Village Cat (by Black Cat!)",
+          "reference_postcode": "L25 7RA",
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/168#issuecomment-8187078442",
+          "reviewed_by": "bristolbagpiper",
+          "source": "google-maps-named-place",
+          "source_url": "https://www.google.com/maps?cid=16258428369187078520",
+          "url": "https://www.google.com/maps?cid=16258428369187078520"
         }
       ],
-      "lat": 53.3747,
-      "lng": -2.86722,
+      "lat": 53.3748096,
+      "lng": -2.8668402,
       "place_name": "Liverpool: Woolton",
       "postcode": "L25 7RA",
       "premises_precision": "reference",

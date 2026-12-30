@@ -538,13 +538,24 @@ def scope(workflow, found, reply, *, replay):
                        for item in active_evidence(other_entry.get('verified_pin')))):
             return None
     override = None
-    if not site and not publishable_maps_point(workflow.root, row, marker):
+    if not site and not parts[0] and pin.get('source') == 'camra-pubs-location-audit':
         from venue_owner_candidate import OVERRIDES
 
-        override = read_json(workflow.root / OVERRIDES)['venues'].get(venue_key(row))
-        if (not reference_override(row, location, entry, panel, override)
-                or distance_metres(location['postcode_location'], marker) > 6000):
-            return None
+        # Protected recheck runs with the candidate checked out and main still at workflow.head.
+        try:
+            parent = json.loads(_git_bytes(workflow.head, OVERRIDES))
+        except PagesReleaseError as error:
+            raise ValueError('Original reference override is unavailable locally') from error
+        key = venue_key(row)
+        if key in parent['venues']:
+            override = parent['venues'][key]
+            retired = dict(parent, venues={name: record for name, record in parent['venues'].items() if name != key})
+            if (not reference_override(row, location, entry, panel, override)
+                    or distance_metres(location['postcode_location'], marker) > 6000
+                    or read_json(workflow.root / OVERRIDES) not in (parent, retired)):
+                return None
+    if not site and override is None and not publishable_maps_point(workflow.root, row, marker):
+        return None
     pending = pending_proof(workflow, found, reply, replay=replay, site=site)
     if site:
         pending, override = pending

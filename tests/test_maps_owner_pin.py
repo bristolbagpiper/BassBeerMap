@@ -31,7 +31,7 @@ from directory_release import (distance_metres, listing_fields, read_json, recon
                                write_json, write_release, write_rows)
 from google_listings import targets
 from ingest_directory import stage_import
-from request_pages_release import ASSET_PATHS
+from request_pages_release import ASSET_PATHS, PagesReleaseError, _git_bytes
 from tests.rehearse_direct_owner import ReplyApi, forbidden
 from tests.rehearse_maps_inventory import ROOT, load_fixture, public_snapshot
 from tests import test_direct_owner as direct_fixture
@@ -42,7 +42,8 @@ from venue_owner_candidate import EXTRAS, MUTABLE, OVERRIDES, RELEASE_FILES, ver
 from venue_owner_evidence import Evidence
 from venue_owner_intent import OWNER_ID, RECEIPT, REPOSITORY, body_hash, bot, digest, latest_owner, receipt_key, receipts
 from venue_owner_maps import MapsHold, NamedPlace, verify_pin_only
-from venue_owner_workflow import Workflow, main as intake_main, recheck_owner_candidate, replay_maps, workflow_at
+from venue_owner_workflow import (Workflow, git, main as intake_main, production_publish, recheck_owner_candidate,
+                                  replay_maps, workflow_at)
 
 
 HEAD, OLD, CANDIDATE = '1' * 40, '2' * 40, '3' * 40
@@ -162,6 +163,15 @@ class PinFixtureApi(ReplyApi):
         self.direct_without_client_id = set()
 
     def request(self, method, endpoint, payload=None):
+        if method == 'PATCH' and endpoint.startswith('/comments/'):
+            identifier = int(endpoint.rsplit('/', 1)[1])
+            comment, = [item for item in self.comments[self.target] if item['id'] == identifier]
+            previous, = RECEIPT.findall(comment['body'])
+            newest, = RECEIPT.findall(payload['body'])
+            assert bot(comment['user']) and previous[:2] == newest[:2] and newest[0] == 'staged'
+            comment.update(body=payload['body'], updated_at=self.tick())
+            self.mutations.append((method, self.target, deepcopy(payload)))
+            return deepcopy(comment)
         if method == 'POST' and endpoint == '':
             assert not self.issues
             issue = dict(issue_with(payload['body']), title=payload['title'])
@@ -288,6 +298,8 @@ def provider(place, *, expected_cid=PLACE.cid):
 
 class Promotion:
     """Keep the real candidate and receipt across attempts, without committing or publishing."""
+
+    candidate = CANDIDATE
 
     def __init__(self, baseline, path, *, public=True):
         self.baseline, self.path, self.public = baseline, path, public
@@ -625,7 +637,15 @@ class OwnerPinTests(unittest.TestCase):
         case.update(rendered)
         found = owner.context(work, ISSUE)
         panel, = found[1]['google_primary']['panels']
-        overrides = read_json(root / OVERRIDES)
+        override_path = root / OVERRIDES
+        overrides = read_json(override_path)
+        parent_blob = override_path.read_bytes()
+
+        def original_override(head, path):
+            self.assertEqual((head, path), (work.head, OVERRIDES))
+            return parent_blob
+
+        self.enterContext(patch('bass_maps_owner_pin._git_bytes', side_effect=original_override))
         key = venue_key(found[3])
         for change in ({'previous_source': 'manual'}, {'previous_lat': SAVED['lat']},
                        {'lat': SAVED['lat'] + .00001}, {'previous_difference_metres': 2.5},
@@ -634,7 +654,15 @@ class OwnerPinTests(unittest.TestCase):
             modified = dict(overrides['venues'][key], **change)
             write_json(root / OVERRIDES, dict(overrides, venues={key: modified}))
             self.assertEqual(self.run_event(work, incoming, place=place), 'explicit-pin-evidence-held')
-        write_json(root / OVERRIDES, overrides)
+        unrelated = dict(overrides, venues={**overrides['venues'], 'another venue': overrides['venues'][key]})
+        write_json(override_path, unrelated)
+        self.assertEqual(self.run_event(work, incoming, place=place), 'explicit-pin-evidence-held')
+        # A retired working tree supplies no substitute for an invalid committed override.
+        manual = dict(overrides, venues={key: dict(overrides['venues'][key], previous_source='manual')})
+        write_json(override_path, dict(overrides, venues={}))
+        with patch('bass_maps_owner_pin._git_bytes', return_value=json.dumps(manual).encode()):
+            self.assertEqual(self.run_event(work, incoming, place=place), 'explicit-pin-evidence-held')
+        write_json(override_path, overrides)
         promotion = Promotion(work, self.path / 'alias-release')
         layouts = []
         with patch('bass_maps_owner_pin.verify_pin_only', side_effect=lambda row, loc, site: verify_pin_only(
@@ -1112,10 +1140,10 @@ def assert_reviewed_retention(work, number, reply, fields, before, result):
         assert issue['state_reason'] == 'completed' and 'GitHub readback verified closure' in comments[-1]['body']
 
 
-def check_rehearsal(promotion, work, found, reply, panel, result, layouts):
+def check_rehearsal(promotion, work, found, reply, panel, result, layouts, *, attempts=1):
     issue, _, _, row, location, entry = found
     number, venue = issue['number'], row['venue_id']
-    if (result != 'closed' or promotion.calls != 1 or promotion.rechecked != 1 or layouts != [False, True]):
+    if (result != 'closed' or promotion.calls != attempts or promotion.rechecked != attempts or layouts != [False, True]):
         raise AssertionError('Expected one revalidated pin candidate and completed desktop and mobile readback')
     live = promotion.reopen()
     checked_issue = live.api.issues[number]
@@ -1129,7 +1157,7 @@ def check_rehearsal(promotion, work, found, reply, panel, result, layouts):
             or not bot(checked_issue.get('closed_by')) or state.get('status') != 'complete'
             or state.get('last_owner_disposition') != dict(owner=key, field='maps_point', action='published',
                                                            url=reply['html_url'])
-            or stages != [('staged', CANDIDATE), ('public', CANDIDATE)]):
+            or stages != [('staged', promotion.candidate), ('public', promotion.candidate)]):
         raise AssertionError('The original pin receipt or completed closure is missing')
     new_entry = live.registry['venues'][venue]
     history = entry.get('maps_point_approvals', [])
@@ -1202,7 +1230,7 @@ def check_rehearsal(promotion, work, found, reply, panel, result, layouts):
             raise AssertionError(f'Candidate release validation failed: {errors}')
     before = deepcopy(live.api.mutations)
     if (replay_maps(live, number, reply['id'], forbidden, forbidden, DAY) != 'already-recorded'
-            or live.api.mutations != before or promotion.calls != 1):
+            or live.api.mutations != before or promotion.calls != attempts):
         raise AssertionError('Repeating the original caused a second publication or ticket write')
 
 
@@ -1256,15 +1284,115 @@ def rehearse_reviewed_retention(args, issues, comments):
         guard.active = False
 
 
+def committed_rehearsal(work, found, reply, saved, fresh, temporary, guard):
+    """Exercise real protected staging and recheck inside a disposable local clone."""
+    if git('status', '--porcelain', '--untracked-files=no'):
+        raise ValueError('Committed rehearsal requires a clean source checkout')
+    api = work.api
+    parent = work.head
+    number = found[0]['number']
+    key = receipt_key(found[0], reply)
+    venue = venue_key(found[3])
+    clone = Path(temporary) / 'recheck'
+    subprocess.run(['git', '-c', 'core.autocrlf=false', 'clone', '--local', '--no-hardlinks',
+                    '--no-checkout', str(ROOT), str(clone)], check=True, capture_output=True)
+    os.chdir(clone)
+    try:
+        git('checkout', '--detach', parent)
+        api.token = None
+        attempts, checks, layouts = [], [], []
+        pages_ready = True
+
+        def public_assets(expected):
+            return {path: pages_ready and value == _git_bytes(api.head(), path) for path, value in expected.items()}
+
+        def promote(repository, token, execution, *, before_publish, owner_venue):
+            nonlocal pages_ready
+            candidate = git('rev-parse', 'HEAD')
+            attempts.append(candidate)
+            assert repository == REPOSITORY and owner_venue and token is None
+            assert api.head() == parent == git('rev-parse', 'HEAD^')
+            assert not git('status', '--porcelain', '--untracked-files=no')
+            assert venue not in read_json(clone / OVERRIDES)['venues']
+            assert receipts(api.comments[number])['staged', key] == candidate
+            before_publish()
+            checks.append(candidate)
+            if len(attempts) == 1:
+                raise InterruptedError('Offline interruption before promotion')
+            assert candidate != attempts[0]
+            api.commit = candidate
+            pages_ready = False
+
+        def publish_pending(**kwargs):
+            assert kwargs['expected_commit'] == api.head()
+            raise PagesReleaseError('Offline Pages readback pending')
+
+        def primary(_row, _location, _entry, _registry, cid=None):
+            assert cid == saved['cid']
+            return fresh
+
+        def publish(target, receipt, issue, payload, tag, case, row, scope, original, evidence, effect):
+            assert issue == number and original == reply and receipt == key
+            assert scope['previous_override'] == json.loads(_git_bytes(parent, OVERRIDES))['venues'][venue]
+            assert baseline.authorize(payload, evidence=evidence)[2] == scope
+            assert not baseline.authorize(dict(payload, head=OLD), evidence=evidence)
+            return production_publish(baseline, {'GITHUB_RUN_ID': '1', 'GITHUB_RUN_ATTEMPT': str(len(attempts) + 1)},
+                                      target, receipt, issue, payload, tag, case, row, scope, original, evidence, effect)
+
+        with patch('venue_owner_workflow.public_assets_match', side_effect=public_assets), \
+                patch('venue_owner_workflow.promote', side_effect=promote), \
+                patch('venue_owner_workflow.publish_and_verify', side_effect=publish_pending):
+            evidence = Evidence(opener=forbidden, primary=primary)
+            baseline = workflow_at(api, parent)
+            try:
+                with patch.dict(os.environ, GIT_COMMITTER_DATE='2026-12-30T00:00:01Z'):
+                    replay_maps(baseline, number, reply['id'], evidence, publish, DAY)
+            except InterruptedError:
+                pass
+            except ValueError as error:
+                print(json.dumps(dict(result='protected-recheck-rejected', error=str(error),
+                                      staged=len(attempts), revalidated=len(checks))))
+                return 1
+            assert len(checks) == len(attempts) == 1 and api.head() == parent
+            old_stage, = [deepcopy(item) for item in api.comments[number]
+                          if ('staged', key, attempts[0]) in RECEIPT.findall(item['body'])]
+            git('checkout', '--detach', parent)
+            with patch.dict(os.environ, GIT_COMMITTER_DATE='2026-12-30T00:00:02Z'):
+                result = replay_maps(baseline, number, reply['id'], evidence, publish, DAY)
+            assert result == 'awaiting-readback' and checks == attempts and len(attempts) == 2
+            new_stage, = [item for item in api.comments[number]
+                          if ('staged', key, attempts[1]) in RECEIPT.findall(item['body'])]
+            assert old_stage['id'] == new_stage['id'] and old_stage['updated_at'] != new_stage['updated_at']
+            assert ('public', key) not in receipts(api.comments[number])
+            pages_ready = True
+            live = workflow_at(api, attempts[1])
+            with patch('bass_maps_owner_pin.verify_pin_only', side_effect=lambda row, loc, site: verify_pin_only(
+                    row, loc, site, browser=renderer(live.bundle, layouts))):
+                result = owner.recover(live, number, today=DAY + timedelta(days=1))
+            promotion = SimpleNamespace(candidate=attempts[1], calls=len(attempts), rechecked=len(checks),
+                                        assets={name: _git_bytes(attempts[1], name) for name in (*RELEASE_FILES, *EXTRAS)},
+                                        reopen=lambda: live)
+            check_rehearsal(promotion, work, found, reply, saved, result, layouts, attempts=2)
+        assert not guard.blocked
+        print(json.dumps(dict(result=result, staged=len(attempts), revalidated=len(checks), staged_receipt_replaced=True,
+                              recovered=True, repeat='already-recorded', public_verification='simulated')))
+        return 0
+    finally:
+        guard.active = False
+        os.chdir(ROOT)
+
+
 def rehearse(args):
     from tests.bass_acceptance import OfflineGuard
 
     issues, comments = load_fixture(args.issues, args.comments)
     if any(issue['comments'] != len(comments[str(issue['number'])]) for issue in issues):
         raise ValueError('Supply complete issue and comment captures')
+    if args.committed_recheck and (not args.head or not args.panel or not args.fresh_panel):
+        raise ValueError('Committed recheck requires the exact head and both panel captures')
     if not args.panel:
         return rehearse_reviewed_retention(args, issues, comments)
-    api = ReplyApi(issues, comments, args.issue)
+    api = PinFixtureApi(issues, comments, args.issue)
     api.clock = datetime.now(timezone.utc)
     api.edited.update(args.edited_comment)
     place, saved = saved_place(args.panel)
@@ -1293,6 +1421,11 @@ def rehearse(args):
             guard = OfflineGuard(Path(temporary))
             guard.process = set()  # Only the fixed Git reads and the local Node renderer can spawn.
             sys.addaudithook(guard)
+            if args.committed_recheck:
+                result = committed_rehearsal(work, found, reply, saved, fresh, temporary, guard)
+                if original != {name: (ROOT / name).read_bytes() for name in original}:
+                    raise AssertionError('Committed rehearsal modified the source checkout')
+                return result
             promotion = Promotion(work, Path(temporary) / 'candidate')
             layouts = []
 
@@ -1343,5 +1476,6 @@ if __name__ == '__main__':
     parser.add_argument('--issue', type=int, required=True)
     parser.add_argument('--comment', type=int, required=True)
     parser.add_argument('--head')
+    parser.add_argument('--committed-recheck', action='store_true', help='Rehearse protected staging in a disposable local clone')
     parser.add_argument('--edited-comment', type=int, action='append', default=[])
     raise SystemExit(rehearse(parser.parse_args()))

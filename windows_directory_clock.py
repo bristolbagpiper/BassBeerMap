@@ -450,7 +450,8 @@ class Actions:
              and positive(run['run_attempt']) and run['run_attempt'] == 1
              and run['event'] == 'workflow_dispatch' and run['head_branch'] == 'main'
              and run['path'] in (self.path, self.path + '@refs/heads/main')
-             and run['name'] == self.name
+             and (run['name'] == self.name
+                  or self.key == 'trading' and run['name'] == TRADING_TITLE + record['slot'])
              and all(run[key]['full_name'] == REPOSITORY for key in ('repository', 'head_repository'))
              and all(actor(run[key]) for key in ('actor', 'triggering_actor'))
              and re.fullmatch(HEX40, run['head_sha'])

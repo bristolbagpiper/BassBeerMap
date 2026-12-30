@@ -444,6 +444,7 @@ class DirectoryTaskTests(unittest.TestCase):
         self.invoke('trading', operation='preflight')
         self.invoke('pdf', expected=1, operation='preflight')
         self.other_jobs = [dict(name='reply-replay', conclusion='skipped')]
+        self.run_update = dict(name=trading.TITLE + self.now.date().isoformat())
         self.now -= timedelta(minutes=1)
         self.assertEqual(self.invoke('trading')['state'], 'outside_daily_window')
         self.now += timedelta(minutes=1)
@@ -498,6 +499,11 @@ class DirectoryTaskTests(unittest.TestCase):
         self.assertEqual(self.invoke('trading', expected=1)['state'], 'claim_before_post')
         self.assertEqual(self.invoke('trading', expected=1)['error'], 'prior_post_outcome_unknown')
         self.assertEqual(self.posts, ['trading'])
+
+    def test_trading_rejects_another_slots_run_name_with_the_correct_display_title(self):
+        self.select_trading()
+        self.run_update = dict(name=trading.TITLE + (self.now.date() - timedelta(days=1)).isoformat())
+        self.assertEqual(self.invoke('trading', expected=1)['error'], 'unexpected_run_identity')
 
     def test_trading_requires_exact_title_and_only_review_job_to_execute(self):
         self.select_trading()

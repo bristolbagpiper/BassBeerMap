@@ -54,17 +54,18 @@ def admit(env, event):
     need(day is not None and run_id > 0, 'trading_daily_run_required')
     api = Actions('trading', token=env['GH_TOKEN'], zone=ZoneInfo('Europe/London'))
     run = api.get(f'/actions/runs/{run_id}')
+    title = TITLE + day.isoformat()
     need(positive(run.get('id')) and run['id'] == run_id
          and positive(run.get('workflow_id')) and run['workflow_id'] == WORKFLOW_ID
          and positive(run.get('run_attempt')) and run['run_attempt'] == 1
          and run['event'] == 'workflow_dispatch' and run['head_branch'] == 'main'
-         and run['path'] in (PATH, PATH + '@' + MAIN) and run['name'] == NAME
+         and run['path'] in (PATH, PATH + '@' + MAIN) and run['name'] in (NAME, title)
          and run['head_sha'] == env['GITHUB_SHA'] and run['status'] == 'in_progress'
          and positive(event['repository'].get('id'))
          and all(run[key]['full_name'] == REPOSITORY and run[key]['id'] == event['repository']['id']
                  for key in ('repository', 'head_repository'))
          and all(actor(run[key]) for key in ('actor', 'triggering_actor'))
-         and run['display_title'] == TITLE + day.isoformat()
+         and run['display_title'] == title
          and timestamp(run['created_at']).astimezone(timezone.utc).date() == day,
          'unexpected_trading_daily_run')
     need(not api.duplicates(day, exclude=run_id) and not api.legacy(day), 'competing_trading_daily_run')

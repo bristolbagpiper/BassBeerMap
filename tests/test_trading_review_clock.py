@@ -70,6 +70,8 @@ class TradingClockAdmissionTests(unittest.TestCase):
             api.return_value.duplicates.assert_called_once_with(NOW.date(), exclude=123)
             for change in ({'run_attempt': 2}, {'workflow_id': 1}, {'event': 'schedule'},
                            {'triggering_actor': dict(BOT, id=1)}, {'display_title': clock.NAME},
+                           {'name': clock.TITLE + '2026-12-22'},
+                           {'name': RUN['display_title'], 'display_title': clock.TITLE + '2026-12-22'},
                            {'created_at': (NOW - timedelta(days=1)).isoformat()}, {'head_sha': 'b' * 40}):
                 api.return_value.get.return_value = dict(RUN, **change)
                 with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'unexpected_trading_daily_run'):
@@ -94,7 +96,7 @@ class TradingClockAdmissionTests(unittest.TestCase):
             prefix = '/repos/' + clock.REPOSITORY + '/actions'
             if target.path == prefix + '/runs/123':
                 self.assertFalse(target.query)
-                payload = RUN
+                payload = dict(RUN, name=RUN['display_title'])
             else:
                 self.assertEqual(target.path, f'{prefix}/workflows/{clock.WORKFLOW_ID}/runs')
                 query = parse_qs(target.query)

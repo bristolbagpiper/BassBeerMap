@@ -74305,6 +74305,123 @@
         "postcode": "LE65 2JG",
         "pub_name": "Blue Bell"
       },
+      "maps_point_approvals": [
+        {
+          "checked_at": "2027-01-01",
+          "comment_id": 8293211712,
+          "google_address": "23 The Callis, Ashby-de-la-Zouch LE65 2JG, United Kingdom",
+          "google_link": {
+            "maps_url": "https://www.google.com/maps?cid=115439276799970593"
+          },
+          "google_place_id": "",
+          "google_point": {
+            "lat": 52.7505335,
+            "lng": -1.4745478
+          },
+          "google_postcode": "LE65 2JG",
+          "google_title": "The Blue Bell Inn",
+          "previous_directions": {
+            "checked_at": "2026-11-13",
+            "postcode": "LE65 2JG",
+            "street": "23 The Callis"
+          },
+          "previous_google_listing": {
+            "checked_at": "2026-11-27",
+            "maps_url": "https://www.google.com/maps?cid=115439276799970593",
+            "matched_name": "The Blue Bell Inn",
+            "place_name": "Ashby-de-la-Zouch",
+            "postcode": "LE65 2JG",
+            "pub_name": "Blue Bell"
+          },
+          "previous_pin": {
+            "evidence": [
+              {
+                "checked_at": "2026-10-13",
+                "difference_metres": 4.8,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "23 The Callis",
+                "reference_coordinate": {
+                  "lat": 52.7505,
+                  "lng": -1.4747
+                },
+                "reference_name": "Blue Bell, Ashby De La Zouch - Traditional Pub",
+                "reference_postcode": "LE65 2JG",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/171356"
+              },
+              {
+                "checked_at": "2026-11-03",
+                "difference_metres": 4.8,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "23 The Callis",
+                "reference_coordinate": {
+                  "lat": 52.7505,
+                  "lng": -1.4747
+                },
+                "reference_name": "Blue Bell, Ashby De La Zouch - Traditional Town Pub",
+                "reference_postcode": "LE65 2JG",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/171356"
+              },
+              {
+                "checked_at": "2026-11-06",
+                "difference_metres": 4.8,
+                "disposition": "superseded_by_source_refresh",
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "23 The Callis",
+                "reference_coordinate": {
+                  "lat": 52.7505,
+                  "lng": -1.4747
+                },
+                "reference_name": "Blue Bell, Ashby De La Zouch - Traditional Town Pub",
+                "reference_postcode": "LE65 2JG",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/171356"
+              },
+              {
+                "checked_at": "2026-11-13",
+                "difference_metres": 4.8,
+                "match": "venue_name_and_full_postcode",
+                "reference_address": "23 The Callis",
+                "reference_coordinate": {
+                  "lat": 52.7505,
+                  "lng": -1.4747
+                },
+                "reference_name": "Blue Bell, Ashby De La Zouch - Traditional Town Pub",
+                "reference_postcode": "LE65 2JG",
+                "source": "camra",
+                "url": "https://camra.org.uk/pubs/171356"
+              }
+            ],
+            "lat": 52.7505340576172,
+            "lng": -1.4747439622879,
+            "premises_review": {
+              "basis": "The available evidence does not identify an individual building at this point.",
+              "checked_at": "2026-11-27",
+              "os_openmap_buildings": [
+                "SK_BUILDING.SHP#1061395"
+              ],
+              "point": {
+                "lat": 52.7505340576172,
+                "lng": -1.4747439622879
+              },
+              "precision": "reference",
+              "sources": [
+                "https://camra.org.uk/pubs/171356",
+                "https://osdatahub.os.uk/downloads/open/OpenMapLocal"
+              ],
+              "venue_key": "blue bell|ashby-de-la-zouch|le65 2jg"
+            },
+            "source": "food-standards-agency-fhrs"
+          },
+          "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/194#issuecomment-8293211712",
+          "reviewed_by": "bristolbagpiper",
+          "source_url": "https://www.google.com/maps?cid=115439276799970593",
+          "venue_key": "blue bell|ashby-de-la-zouch|le65 2jg"
+        }
+      ],
       "verification_attempt": {
         "checked_at": "2026-11-13",
         "evidence": {
@@ -74332,85 +74449,26 @@
       "verified_pin": {
         "evidence": [
           {
-            "checked_at": "2026-10-13",
-            "difference_metres": 4.8,
-            "disposition": "superseded_by_source_refresh",
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "23 The Callis",
+            "checked_at": "2027-01-01",
+            "match": "owner_approved_current_named_panel_and_exact_google_marker",
+            "provider_premises_id": "115439276799970593",
+            "reference_address": "23 The Callis, Ashby-de-la-Zouch LE65 2JG, United Kingdom",
             "reference_coordinate": {
-              "lat": 52.7505,
-              "lng": -1.4747
+              "lat": 52.7505335,
+              "lng": -1.4745478
             },
-            "reference_name": "Blue Bell, Ashby De La Zouch - Traditional Pub",
+            "reference_name": "The Blue Bell Inn",
             "reference_postcode": "LE65 2JG",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/171356"
-          },
-          {
-            "checked_at": "2026-11-03",
-            "difference_metres": 4.8,
-            "disposition": "superseded_by_source_refresh",
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "23 The Callis",
-            "reference_coordinate": {
-              "lat": 52.7505,
-              "lng": -1.4747
-            },
-            "reference_name": "Blue Bell, Ashby De La Zouch - Traditional Town Pub",
-            "reference_postcode": "LE65 2JG",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/171356"
-          },
-          {
-            "checked_at": "2026-11-06",
-            "difference_metres": 4.8,
-            "disposition": "superseded_by_source_refresh",
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "23 The Callis",
-            "reference_coordinate": {
-              "lat": 52.7505,
-              "lng": -1.4747
-            },
-            "reference_name": "Blue Bell, Ashby De La Zouch - Traditional Town Pub",
-            "reference_postcode": "LE65 2JG",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/171356"
-          },
-          {
-            "checked_at": "2026-11-13",
-            "difference_metres": 4.8,
-            "match": "venue_name_and_full_postcode",
-            "reference_address": "23 The Callis",
-            "reference_coordinate": {
-              "lat": 52.7505,
-              "lng": -1.4747
-            },
-            "reference_name": "Blue Bell, Ashby De La Zouch - Traditional Town Pub",
-            "reference_postcode": "LE65 2JG",
-            "source": "camra",
-            "url": "https://camra.org.uk/pubs/171356"
+            "review_url": "https://github.com/bristolbagpiper/BassBeerMap/issues/194#issuecomment-8293211712",
+            "reviewed_by": "bristolbagpiper",
+            "source": "google-maps-named-place",
+            "source_url": "https://www.google.com/maps?cid=115439276799970593",
+            "url": "https://www.google.com/maps?cid=115439276799970593"
           }
         ],
-        "lat": 52.7505340576172,
-        "lng": -1.4747439622879,
-        "premises_review": {
-          "basis": "The available evidence does not identify an individual building at this point.",
-          "checked_at": "2026-11-27",
-          "os_openmap_buildings": [
-            "SK_BUILDING.SHP#1061395"
-          ],
-          "point": {
-            "lat": 52.7505340576172,
-            "lng": -1.4747439622879
-          },
-          "precision": "reference",
-          "sources": [
-            "https://camra.org.uk/pubs/171356",
-            "https://osdatahub.os.uk/downloads/open/OpenMapLocal"
-          ],
-          "venue_key": "blue bell|ashby-de-la-zouch|le65 2jg"
-        },
-        "source": "food-standards-agency-fhrs"
+        "lat": 52.7505335,
+        "lng": -1.4745478,
+        "source": "owner-reviewed-google-maps"
       }
     },
     "v-3925df2c-0a5b-5692-9cdb-ad609c4da147": {

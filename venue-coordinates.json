@@ -1,5 +1,10 @@
 {
-  "unresolved_venues": [],
+  "unresolved_venues": [
+    "plough|eaton|cw12 2np",
+    "royal british legion (pmc)|belper: central|de56 1un",
+    "firs club (pmc)|leicester: aylestone|le2 8tg",
+    "windlesham club and theatre|windlesham|gu20 6aa"
+  ],
   "venues": {
     "1852 brewery co|leicester: south wigston|le18 2dh": {
       "lat": 52.5818044,
@@ -11,11 +16,6 @@
       "lng": -2.2165397,
       "source": "google-maps-named-place"
     },
-    "adelphi|leeds: central|ls10 1jq": {
-      "lat": 53.7933039,
-      "lng": -1.5409774,
-      "source": "openstreetmap-gb-extract"
-    },
     "admiral nelson|market harborough|le16 9ax": {
       "lat": 52.47770805,
       "lng": -0.92743144,
@@ -25,6 +25,11 @@
       "lat": 52.78633,
       "lng": -1.5199173,
       "source": "food-standards-agency-fhrs"
+    },
+    "ale wagon|leicester: central|le1 1re": {
+      "lat": 52.634170532227,
+      "lng": -1.1288859844208,
+      "source": "camra-primary"
     },
     "alestones|tardebigge|b97 6qw": {
       "lat": 52.317959896445,
@@ -101,11 +106,6 @@
       "lng": -1.6273647,
       "source": "openstreetmap-gb-extract"
     },
-    "anglesey|salford|m3 5df": {
-      "lat": 53.48445315,
-      "lng": -2.25046527,
-      "source": "reviewed-premises-location"
-    },
     "apiary|castle donington|de74 2la": {
       "lat": 52.84228837,
       "lng": -1.33773634,
@@ -141,11 +141,6 @@
       "lng": -4.1607297249999995,
       "source": "openstreetmap-gb-extract"
     },
-    "ash inn|mow cop|st7 4ne": {
-      "lat": 53.1092113,
-      "lng": -2.2154228,
-      "source": "openstreetmap-gb-extract"
-    },
     "ashby tavern|hinckley|le10 1sl": {
       "lat": 52.550705,
       "lng": -1.3668769333333335,
@@ -170,6 +165,11 @@
       "lat": 51.44578204,
       "lng": -2.611241,
       "source": "openstreetmap-gb-extract"
+    },
+    "bacchus|birmingham: central|b2 4jh": {
+      "lat": 52.47878,
+      "lng": -1.89881,
+      "source": "camra-primary"
     },
     "bakers arms|cheadle|st10 1aa": {
       "lat": 52.98771,
@@ -281,11 +281,6 @@
       "lng": -4.0044685,
       "source": "openstreetmap-gb-extract"
     },
-    "beech tree|kirk ella|hu10 7ls": {
-      "lat": 53.74876998285714,
-      "lng": -0.4413647514285714,
-      "source": "openstreetmap-gb-extract"
-    },
     "beer box|bamber bridge|pr5 6la": {
       "lat": 53.73165052,
       "lng": -2.66180348,
@@ -311,6 +306,11 @@
       "lng": -1.2074296,
       "source": "reviewed-premises-location"
     },
+    "bell inn|anslow|de13 9qd": {
+      "lat": 52.8244,
+      "lng": -1.6871,
+      "source": "camra-primary"
+    },
     "bell inn|whittington|ws14 9jr": {
       "lat": 52.673573777777776,
       "lng": -1.762090477777778,
@@ -320,16 +320,6 @@
       "lat": 52.8598092,
       "lng": -2.2527497,
       "source": "food-standards-agency-fhrs"
-    },
-    "bell|halton holegate|pe23 5ny": {
-      "lat": 53.1652169,
-      "lng": 0.1178604,
-      "source": "openstreetmap-gb-extract"
-    },
-    "bell|standerwick|ba11 2pr": {
-      "lat": 51.25456,
-      "lng": -2.26024,
-      "source": "owner-reviewed-camra"
     },
     "belmont services club (pmc)|swadlincote: central|de11 8ju": {
       "lat": 52.7741,
@@ -596,11 +586,6 @@
       "lng": -1.56069876,
       "source": "reviewed-premises-location"
     },
-    "boons|horbury|wf4 6lp": {
-      "lat": 53.659654,
-      "lng": -1.555123,
-      "source": "owner-reviewed-camra"
-    },
     "boot inn|repton|de65 6ft": {
       "lat": 52.8400166,
       "lng": -1.5494045,
@@ -650,6 +635,11 @@
       "lat": 53.0417778,
       "lng": -2.2343611,
       "source": "manual_named_place_map"
+    },
+    "branston arms|burton u-t: central|de14 3dd": {
+      "lat": 52.7916,
+      "lng": -1.6436,
+      "source": "camra-primary"
     },
     "branston golf & country club|burton u-t: branston|de14 3dp": {
       "lat": 52.783,
@@ -761,11 +751,6 @@
       "lng": -2.257655442857143,
       "source": "openstreetmap-gb-extract"
     },
-    "brunswick|derby: central|de1 2ru": {
-      "lat": 52.91826700526316,
-      "lng": -1.4641624578947368,
-      "source": "openstreetmap-gb-extract"
-    },
     "brushmakers arms|oulton|st15 8uw": {
       "lat": 52.9189657,
       "lng": -2.1371904,
@@ -821,20 +806,10 @@
       "lng": -2.9926059,
       "source": "openstreetmap-gb-extract"
     },
-    "bull|rugby|cv21 3bx": {
-      "lat": 52.371575,
-      "lng": -1.2634034,
-      "source": "openstreetmap-gb-extract"
-    },
     "bunkers hill|nottingham: central|ng1 1fp": {
       "lat": 52.953467025,
       "lng": -1.1400889625,
       "source": "openstreetmap-gb-extract"
-    },
-    "burton albion fc (fan zone)|burton u-t: central|de13 0ar": {
-      "lat": 52.8232352,
-      "lng": -1.6290547,
-      "source": "reviewed-premises-location"
     },
     "burton bridge inn|burton u-t: central|de14 1sy": {
       "lat": 52.80684673,
@@ -876,6 +851,11 @@
       "lng": -1.5731902,
       "source": "openstreetmap-gb-extract"
     },
+    "california|belmont|sm2 5su": {
+      "lat": 51.344228,
+      "lng": -0.197312,
+      "source": "camra-primary"
+    },
     "cap and stocking|kegworth|de74 2ff": {
       "lat": 52.8375972,
       "lng": -1.278841,
@@ -889,11 +869,6 @@
     "carpenters arms|dale abbey|de7 4pp": {
       "lat": 52.94573468181818,
       "lng": -1.3518108,
-      "source": "openstreetmap-gb-extract"
-    },
-    "carpenters arms|ilsington|tq13 9rg": {
-      "lat": 50.5720786,
-      "lng": -3.7159712,
       "source": "openstreetmap-gb-extract"
     },
     "carpenters arms|westwoodside|dn9 2at": {
@@ -915,11 +890,6 @@
       "lat": 55.95908,
       "lng": -3.1903346,
       "source": "openstreetmap-gb-extract"
-    },
-    "castle court hotel|beaumaris|ll58 8da": {
-      "lat": 53.263836,
-      "lng": -4.090117,
-      "source": "food-standards-agency-fhrs"
     },
     "castle inn|congleton|cw12 3lp": {
       "lat": 53.14912687,
@@ -950,6 +920,11 @@
       "lat": 53.006680100000004,
       "lng": -1.2820710166666667,
       "source": "openstreetmap-gb-extract"
+    },
+    "cavendish arms|doveridge|de6 5jr": {
+      "lat": 52.906846,
+      "lng": -1.827335,
+      "source": "camra-primary"
     },
     "chaddesen park social club (pmc)|derby: chaddesden|de21 6pd": {
       "lat": 52.927228,
@@ -1086,6 +1061,11 @@
       "lng": -3.2018439,
       "source": "reviewed-premises-location"
     },
+    "coach and horses|abbots bromley|ws15 3bn": {
+      "lat": 52.817364742968,
+      "lng": -1.877282565642,
+      "source": "camra-primary"
+    },
     "coach and horses|ashbourne|de6 1gf": {
       "lat": 53.0164546,
       "lng": -1.7326072,
@@ -1176,20 +1156,10 @@
       "lng": -1.6318644823529411,
       "source": "openstreetmap-gb-extract"
     },
-    "commercial|glossop|sk13 7sh": {
-      "lat": 53.4448754,
-      "lng": -1.9392243,
-      "source": "food-standards-agency-fhrs"
-    },
     "compton arms|islington n1|n1 2xd": {
       "lat": 51.5436556,
       "lng": -0.1020128,
       "source": "openstreetmap-gb-extract"
-    },
-    "congleton rugby club (pmc)|congleton|cw12 1eg": {
-      "lat": 53.1639133,
-      "lng": -2.2075528,
-      "source": "manual-openstreetmap-review"
     },
     "congress inn|stoke: longton|st3 1hj": {
       "lat": 52.9878434,
@@ -1205,6 +1175,11 @@
       "lat": 52.77442071513,
       "lng": -1.557683820186,
       "source": "owner-reviewed-camra"
+    },
+    "coopers arms|pewsey|sn9 5bl": {
+      "lat": 51.33816,
+      "lng": -1.759504,
+      "source": "camra-primary"
     },
     "coopers arms|weston on trent|de72 2bj": {
       "lat": 52.85114066875,
@@ -1236,16 +1211,6 @@
       "lng": -1.667993875,
       "source": "openstreetmap-gb-extract"
     },
-    "corner house|windsor|sl4 1bg": {
-      "lat": 51.48010623333333,
-      "lng": -0.6061806777777777,
-      "source": "openstreetmap-gb-extract"
-    },
-    "cornubia inn|hayle|tr27 4dx": {
-      "lat": 50.1906863,
-      "lng": -5.4101412,
-      "source": "reviewed-premises-location"
-    },
     "corvus|st clears|sa33 4bg": {
       "lat": 51.8202903,
       "lng": -4.49358265,
@@ -1276,25 +1241,10 @@
       "lng": -1.974438,
       "source": "camra-primary"
     },
-    "crafty local ale house|skegness|pe25 2ah": {
-      "lat": 53.1436908,
-      "lng": 0.3389351,
-      "source": "food-standards-agency-fhrs"
-    },
     "crew and queens hall|nuneaton: central|cv11 5la": {
       "lat": 52.5224838,
       "lng": -1.4733998,
       "source": "owner-reviewed-google-maps"
-    },
-    "cricket club|blackpool: stanley park|fy3 9eq": {
-      "lat": 53.8151608,
-      "lng": -3.0301495,
-      "source": "owner-reviewed-google-maps"
-    },
-    "cricket club|caverswall|st3 6pj": {
-      "lat": 52.9890596,
-      "lng": -2.0909717,
-      "source": "google-maps-named-place"
     },
     "cricket club|rolleston-on-dove|de13 9au": {
       "lat": 52.8465176,
@@ -1316,11 +1266,6 @@
       "lng": -1.1430139714285714,
       "source": "openstreetmap-gb-extract"
     },
-    "crooked billet|leigh on sea: old leigh|ss9 2ep": {
-      "lat": 51.54082244285714,
-      "lng": 0.6481404428571428,
-      "source": "openstreetmap-gb-extract"
-    },
     "cross foxes|shrewsbury: coleham|sy3 7de": {
       "lat": 52.7042947,
       "lng": -2.7464265,
@@ -1334,11 +1279,6 @@
     "cross house tavern|tewkesbury|gl20 5ab": {
       "lat": 51.99263,
       "lng": -2.1577387,
-      "source": "reviewed-premises-location"
-    },
-    "cross house|doynton|bs30 5tf": {
-      "lat": 51.46444,
-      "lng": -2.4051947,
       "source": "reviewed-premises-location"
     },
     "cross keys hotel|hednesford|ws12 2dn": {
@@ -1380,11 +1320,6 @@
       "lat": 51.6011935,
       "lng": -1.1291016,
       "source": "food-standards-agency-fhrs"
-    },
-    "crossbar|chellaston|de73 6tq": {
-      "lat": 52.8750547,
-      "lng": -1.4265946,
-      "source": "google-maps-named-place"
     },
     "crossways (bottlecraft)|newcastle-u-l: central|st5 1rw": {
       "lat": 53.0127842,
@@ -1446,11 +1381,6 @@
       "lng": -2.57875928,
       "source": "openstreetmap-gb-extract"
     },
-    "crown tavern|clerkenwell ec1r|ec1r 0eg": {
-      "lat": 51.5231701,
-      "lng": -0.10524115999999999,
-      "source": "openstreetmap-gb-extract"
-    },
     "crown|abbots bromley|ws15 3bs": {
       "lat": 52.81868668,
       "lng": -1.88142942,
@@ -1490,6 +1420,11 @@
       "lat": 53.05711,
       "lng": -3.198999,
       "source": "camra-pubs-location-audit"
+    },
+    "crown|marcham|ox13 6nt": {
+      "lat": 51.666759076163,
+      "lng": -1.343600961971,
+      "source": "camra-primary"
     },
     "crown|melton mowbray|le13 1ae": {
       "lat": 52.76392536611,
@@ -1531,6 +1466,11 @@
       "lng": -1.790942915344,
       "source": "camra-pubs-location-audit"
     },
+    "cuckoo bush|gotham|ng11 0jl": {
+      "lat": 52.86642,
+      "lng": -1.205334,
+      "source": "camra-primary"
+    },
     "curfew inn|bath|ba1 5dg": {
       "lat": 51.3899428,
       "lng": -2.357051,
@@ -1540,11 +1480,6 @@
       "lat": 53.30160905,
       "lng": -0.57247789,
       "source": "reviewed-premises-location"
-    },
-    "deacons|salisbury|sp2 7qt": {
-      "lat": 51.0704984375,
-      "lng": -1.802273025,
-      "source": "openstreetmap-gb-extract"
     },
     "dead dove|worcester: central|wr1 2lt": {
       "lat": 52.188432,
@@ -1590,11 +1525,6 @@
       "lat": 52.793215212011,
       "lng": -1.258926527786,
       "source": "camra-pubs-location-audit"
-    },
-    "dew drop inn|oxford: summertown|ox2 7dx": {
-      "lat": 51.7776917,
-      "lng": -1.2643994636363638,
-      "source": "openstreetmap-gb-extract"
     },
     "dial|burton u-t: central|de14 1bn": {
       "lat": 52.803817,
@@ -1681,21 +1611,6 @@
       "lng": -1.35296692,
       "source": "reviewed-premises-location"
     },
-    "duchess|stamford brook|w6 0xf": {
-      "lat": 51.4985673,
-      "lng": -0.2439523,
-      "source": "camra-and-openstreetmap-building-review"
-    },
-    "duke of st albans|highgate nw5|nw5 1qx": {
-      "lat": 51.5614305,
-      "lng": -0.1504467,
-      "source": "openstreetmap-gb-extract"
-    },
-    "duke of wellington|grimsby|dn31 1qd": {
-      "lat": 53.56608201,
-      "lng": -0.08036659,
-      "source": "openstreetmap-gb-extract"
-    },
     "duke of york|bristol: st werburghs|bs2 9rs": {
       "lat": 51.467248,
       "lng": -2.575742,
@@ -1776,11 +1691,6 @@
       "lng": -0.2857571,
       "source": "owner-reviewed-camra"
     },
-    "essex arms|watford: cassiobury|wd17 3eg": {
-      "lat": 51.66759745333333,
-      "lng": -0.4180366066666667,
-      "source": "openstreetmap-gb-extract"
-    },
     "excelsior|liverpool: central|l2 2jh": {
       "lat": 53.40952681428571,
       "lng": -2.9850017285714285,
@@ -1789,11 +1699,6 @@
     "express tavern|brentford tw8|tw8 0ew": {
       "lat": 51.489106514285716,
       "lng": -0.2879025142857143,
-      "source": "openstreetmap-gb-extract"
-    },
-    "fairhaven|lytham st annes|fy8 1yd": {
-      "lat": 53.7391155,
-      "lng": -2.9931954,
       "source": "openstreetmap-gb-extract"
     },
     "fat cat|norwich|nr2 4na": {
@@ -1846,11 +1751,6 @@
       "lng": -1.97821143055,
       "source": "camra-pubs-location-audit"
     },
-    "flat iron|chorley|pr7 1bh": {
-      "lat": 53.6535692,
-      "lng": -2.6315399,
-      "source": "openstreetmap-gb-extract"
-    },
     "flowerpot|derby: central|de1 3dz": {
       "lat": 52.926168288235296,
       "lng": -1.4795981058823529,
@@ -1890,11 +1790,6 @@
       "lat": 51.491074,
       "lng": -0.154886,
       "source": "camra-and-fhrs"
-    },
-    "fox and hounds|reepham|ln3 4dn": {
-      "lat": 53.2509368,
-      "lng": -0.4418265,
-      "source": "openstreetmap-gb-extract"
     },
     "fox and pine|oldham|ol1 1ad": {
       "lat": 53.540981,
@@ -2036,6 +1931,11 @@
       "lng": -3.0256426149999998,
       "source": "openstreetmap-gb-extract"
     },
+    "george|twickenham tw1|tw1 3sn": {
+      "lat": 51.446056,
+      "lng": -0.328868,
+      "source": "camra-primary"
+    },
     "george|upton|ox11 9jj": {
       "lat": 51.576951,
       "lng": -1.263203,
@@ -2106,15 +2006,15 @@
       "lng": -2.891694275,
       "source": "openstreetmap-gb-extract"
     },
-    "golden eagle|lincoln|ln5 8bd": {
-      "lat": 53.2164605,
-      "lng": -0.5459852,
-      "source": "openstreetmap-gb-extract"
-    },
     "golden pheasant|biggleswade|sg18 0jh": {
       "lat": 52.0870521,
       "lng": -0.2626077,
       "source": "owner-reviewed-map"
+    },
+    "golden slipper|york: central|yo1 7lg": {
+      "lat": 53.96221,
+      "lng": -1.079133,
+      "source": "camra-primary"
     },
     "goodmanham arms|goodmanham|yo43 3ja": {
       "lat": 53.8762611,
@@ -2139,11 +2039,6 @@
     "green dragon|little stretton|sy6 6re": {
       "lat": 52.51993778571428,
       "lng": -2.8221645,
-      "source": "openstreetmap-gb-extract"
-    },
-    "green house|mere green|b74 2ud": {
-      "lat": 52.583025580000005,
-      "lng": -1.8278456466666666,
       "source": "openstreetmap-gb-extract"
     },
     "green man|clifton campville|b79 0ax": {
@@ -2174,11 +2069,6 @@
     "green man|stamford|pe9 2yq": {
       "lat": 52.6530665,
       "lng": -0.4855943,
-      "source": "openstreetmap-gb-extract"
-    },
-    "green man|trumpington|cb2 9hz": {
-      "lat": 52.1765857,
-      "lng": 0.1130565,
       "source": "openstreetmap-gb-extract"
     },
     "green man|willington|de65 6bq": {
@@ -2291,11 +2181,6 @@
       "lng": -0.09879905714285715,
       "source": "openstreetmap-gb-extract"
     },
-    "hanging gate|higher sutton|sk11 0ng": {
-      "lat": 53.22379,
-      "lng": -2.07254,
-      "source": "manual-openstreetmap-review"
-    },
     "hanleys|bristol: stokes croft|bs1 3qp": {
       "lat": 51.462137,
       "lng": -2.590378,
@@ -2315,11 +2200,6 @@
       "lat": 54.6540744,
       "lng": -1.4518183,
       "source": "food-standards-agency-fhrs"
-    },
-    "hare and hounds|harlton|cb23 1es": {
-      "lat": 52.151632,
-      "lng": 0.028196114285714287,
-      "source": "openstreetmap-gb-extract"
     },
     "harrington arms|thulston|de72 3ey": {
       "lat": 52.883536368421055,
@@ -2344,11 +2224,6 @@
     "hearsall inn|coventry: chapelfields|cv5 8ds": {
       "lat": 52.407208100000005,
       "lng": -1.5316298400000001,
-      "source": "openstreetmap-gb-extract"
-    },
-    "heaton hops|heaton chapel|sk4 5de": {
-      "lat": 53.42811288,
-      "lng": -2.1754380400000004,
       "source": "openstreetmap-gb-extract"
     },
     "hed'on inn|hedon|hu12 8ez": {
@@ -2411,11 +2286,6 @@
       "lng": -1.47721208,
       "source": "reviewed-premises-location"
     },
-    "hope and anchor|grimsby|dn31 1nx": {
-      "lat": 53.5664225,
-      "lng": -0.0814007,
-      "source": "openstreetmap-gb-extract"
-    },
     "hopinn|newcastle-u-l: central|st5 1jr": {
       "lat": 53.014608541448,
       "lng": -2.216365742397,
@@ -2475,11 +2345,6 @@
       "lat": 55.8609,
       "lng": -4.2565,
       "source": "camra-primary"
-    },
-    "horseshoe|chipping sodbury|bs37 6ah": {
-      "lat": 51.5381424,
-      "lng": -2.3968606,
-      "source": "openstreetmap-gb-extract"
     },
     "horse|shepshed|le12 9ef": {
       "lat": 52.7601349,
@@ -2561,20 +2426,10 @@
       "lng": -4.121157557142857,
       "source": "openstreetmap-gb-extract"
     },
-    "jackalope|fitzrovia w1g|w1g 7eq": {
-      "lat": 51.520054637499996,
-      "lng": -0.14620465,
-      "source": "openstreetmap-gb-extract"
-    },
     "jawbone|liverpool: bootle|l20 3bz": {
       "lat": 53.4493667,
       "lng": -2.9869622,
       "source": "owner-reviewed-map"
-    },
-    "john marston|stoke: blurton|st3 2nq": {
-      "lat": 52.9858587,
-      "lng": -2.1482014,
-      "source": "reviewed-named-building"
     },
     "john thompson inn|ingleby|de73 7hw": {
       "lat": 52.83841648571428,
@@ -2585,6 +2440,11 @@
       "lat": 55.1659511,
       "lng": -1.6871195,
       "source": "openstreetmap-gb-extract"
+    },
+    "joiners arms|woodville|de11 7ea": {
+      "lat": 52.7664,
+      "lng": -1.5296,
+      "source": "camra-primary"
     },
     "jolly carter|stoke: burslem|st6 3qj": {
       "lat": 53.043313,
@@ -2681,16 +2541,6 @@
       "lng": -0.1345786,
       "source": "google-maps-named-place"
     },
-    "kings arms|newent|gl18 1bd": {
-      "lat": 51.9338747,
-      "lng": -2.40892053,
-      "source": "reviewed-premises-location"
-    },
-    "kings arms|whitchurch|rg28 7ab": {
-      "lat": 51.2295737,
-      "lng": -1.3397768,
-      "source": "openstreetmap-gb-extract"
-    },
     "kings head (scrimmies)|stoke: smallthorne|st6 1nt": {
       "lat": 53.0515538,
       "lng": -2.1739763,
@@ -2726,11 +2576,6 @@
       "lng": 0.1397269125,
       "source": "openstreetmap-gb-extract"
     },
-    "labour club (pmc)|kidsgrove|st7 4ab": {
-      "lat": 53.086788,
-      "lng": -2.237675,
-      "source": "owner-reviewed-google-maps"
-    },
     "laburnum|matlock|de4 2pw": {
       "lat": 53.14843182,
       "lng": -1.56432913,
@@ -2740,11 +2585,6 @@
       "lat": 53.3715877,
       "lng": -2.1597223899999998,
       "source": "openstreetmap-gb-extract"
-    },
-    "lancaster inn|woodhall spa|ln10 6st": {
-      "lat": 53.1518516,
-      "lng": -0.2141953,
-      "source": "google-maps-and-official-address"
     },
     "leek golf club|leek|st13 5re": {
       "lat": 53.09031222,
@@ -2861,11 +2701,6 @@
       "lng": -1.4705533,
       "source": "openstreetmap-gb-extract"
     },
-    "lost pug|northend|cv47 2tj": {
-      "lat": 52.16881857999999,
-      "lng": -1.42976772,
-      "source": "openstreetmap-gb-extract"
-    },
     "lounge|plymouth: devonport|pl1 4qt": {
       "lat": 50.3765422,
       "lng": -4.1696942,
@@ -2874,16 +2709,6 @@
     "low lights tavern|north shields|ne30 1ll": {
       "lat": 55.01070936363636,
       "lng": -1.4346136818181818,
-      "source": "openstreetmap-gb-extract"
-    },
-    "lyppard grange|worcester: lyppard grange|wr4 0dz": {
-      "lat": 52.19969582,
-      "lng": -2.1773817,
-      "source": "openstreetmap-gb-extract"
-    },
-    "lyric|soho w1d|w1d 7lt": {
-      "lat": 51.5113041,
-      "lng": -0.13437961666666667,
       "source": "openstreetmap-gb-extract"
     },
     "lytham cricket sports club (pmc)|lytham st annes|fy8 5qd": {
@@ -2909,11 +2734,6 @@
     "mall tavern|kensington w8|w8 4ru": {
       "lat": 51.50845503076923,
       "lng": -0.19396738461538462,
-      "source": "openstreetmap-gb-extract"
-    },
-    "mall|bristol: clifton|bs8 4dr": {
-      "lat": 51.45637530833333,
-      "lng": -2.621618991666667,
       "source": "openstreetmap-gb-extract"
     },
     "malt cross|nottingham: central|ng1 6fg": {
@@ -2981,11 +2801,6 @@
       "lng": -4.1447606,
       "source": "food-standards-agency-fhrs"
     },
-    "market tavern tap|atherstone|cv9 1et": {
-      "lat": 52.5780806,
-      "lng": -1.5460528,
-      "source": "food-standards-agency-fhrs"
-    },
     "market tavern|stoke: hanley|st1 1na": {
       "lat": 53.025181,
       "lng": -2.174897,
@@ -3011,15 +2826,15 @@
       "lng": -1.3400298,
       "source": "openstreetmap-gb-extract"
     },
+    "masons|mickleover|de3 0dl": {
+      "lat": 52.903777,
+      "lng": -1.545931,
+      "source": "camra-primary"
+    },
     "melbourne inn|melbourne|de73 8gj": {
       "lat": 52.8227794625,
       "lng": -1.429328525,
       "source": "openstreetmap-gb-extract"
-    },
-    "merchants|rugby|cv21 3aw": {
-      "lat": 52.3713166,
-      "lng": -1.2614392,
-      "source": "google-maps-named-place"
     },
     "meynell ingram arms|hoar cross|de13 8rb": {
       "lat": 52.8069204,
@@ -3066,6 +2881,11 @@
       "lng": -1.5679968800000001,
       "source": "openstreetmap-gb-extract"
     },
+    "miners arms|meliden|ll19 8la": {
+      "lat": 53.31716198947369,
+      "lng": -3.408864205263158,
+      "source": "openstreetmap-gb-extract"
+    },
     "miners arms|nuneaton: whittleford|cv10 9hu": {
       "lat": 52.5242217,
       "lng": -1.5096678,
@@ -3076,20 +2896,15 @@
       "lng": -1.6460544,
       "source": "openstreetmap-gb-extract"
     },
-    "minerva|hull|hu1 1xe": {
-      "lat": 53.737980718181824,
-      "lng": -0.3349674181818182,
-      "source": "openstreetmap-gb-extract"
-    },
     "monks bridge|stretton|de13 0he": {
       "lat": 52.8362532,
       "lng": -1.6221433,
       "source": "openstreetmap-gb-extract"
     },
-    "monro|liverpool: central|l1 5ag": {
-      "lat": 53.40131064,
-      "lng": -2.98063408,
-      "source": "reviewed-premises-location"
+    "moorbrook|preston: moor park|pr1 1ru": {
+      "lat": 53.76827,
+      "lng": -2.704424,
+      "source": "camra-primary"
     },
     "moorland inn|stoke: burslem|st6 1jp": {
       "lat": 53.04835962,
@@ -3135,11 +2950,6 @@
       "lat": 52.2913714,
       "lng": -1.7799349,
       "source": "openstreetmap-gb-extract"
-    },
-    "nags head|keelby|dn41 8ef": {
-      "lat": 53.574179,
-      "lng": -0.245115,
-      "source": "camra-pubs-location-audit"
     },
     "navigation|breaston|de72 3bp": {
       "lat": 52.90173968,
@@ -3286,11 +3096,6 @@
       "lng": -4.144467,
       "source": "camra-primary"
     },
-    "nobody inn|grantham|ng31 6nu": {
-      "lat": 52.91516721428572,
-      "lng": -0.6446891,
-      "source": "openstreetmap-gb-extract"
-    },
     "nolans|hull|hu1 1jg": {
       "lat": 53.7429929,
       "lng": -0.3334194,
@@ -3310,6 +3115,11 @@
       "lat": 51.44724225833334,
       "lng": -2.618642625,
       "source": "openstreetmap-gb-extract"
+    },
+    "number twenty 2|darlington|dl3 7rg": {
+      "lat": 54.523543959945,
+      "lng": -1.5587968538284,
+      "source": "camra-primary"
     },
     "nut and squirrel|westcroft|mk4 4dd": {
       "lat": 52.0031703,
@@ -3596,11 +3406,6 @@
       "lng": -1.473238,
       "source": "openstreetmap-gb-extract"
     },
-    "plough|bedworth heath|cv12 0lg": {
-      "lat": 52.4760236,
-      "lng": -1.5098764,
-      "source": "owner-reviewed-google-maps"
-    },
     "plough|bruntingthorpe|le17 5qe": {
       "lat": 52.5026508,
       "lng": -1.1130191,
@@ -3615,11 +3420,6 @@
       "lat": 53.0787953,
       "lng": -2.1085343,
       "source": "owner-reviewed-google-maps"
-    },
-    "plough|kidsgrove|st7 4ew": {
-      "lat": 53.085003574465,
-      "lng": -2.236486591263,
-      "source": "camra-pubs-location-audit"
     },
     "plough|shustoke|b46 2an": {
       "lat": 52.51507148181818,
@@ -3639,11 +3439,6 @@
     "pony and trap|cullompton|ex15 1dj": {
       "lat": 50.85447738,
       "lng": -3.39363336,
-      "source": "openstreetmap-gb-extract"
-    },
-    "portly pig|ripon|hg4 1pa": {
-      "lat": 54.1352515,
-      "lng": -1.5225486,
       "source": "openstreetmap-gb-extract"
     },
     "post office tavern|westbury on trym|bs9 3ag": {
@@ -3671,11 +3466,6 @@
       "lng": -2.135976,
       "source": "food-standards-agency-fhrs"
     },
-    "quarryman|wirksworth|de4 4et": {
-      "lat": 53.08222743333334,
-      "lng": -1.5744584999999998,
-      "source": "openstreetmap-gb-extract"
-    },
     "quarry|cullercoats|ne25 8pl": {
       "lat": 55.03601792222222,
       "lng": -1.4428613222222222,
@@ -3695,6 +3485,11 @@
       "lat": 52.7478011,
       "lng": -1.4695475,
       "source": "openstreetmap-gb-extract"
+    },
+    "queens head|belper: central|de56 1ff": {
+      "lat": 53.02791,
+      "lng": -1.476191,
+      "source": "camra-primary"
     },
     "queens head|belton|le12 9tp": {
       "lat": 52.78289307,
@@ -3721,10 +3516,10 @@
       "lng": -1.6314492454545453,
       "source": "openstreetmap-gb-extract"
     },
-    "queslett|streetly|b74 2ey": {
-      "lat": 52.56594377777778,
-      "lng": -1.8860381333333334,
-      "source": "openstreetmap-gb-extract"
+    "queens|horton|tf6 6dw": {
+      "lat": 52.728458977871,
+      "lng": -2.47480361475,
+      "source": "camra-pubs-location-audit"
     },
     "raddle|hollington|st10 4hq": {
       "lat": 52.9543056878,
@@ -3781,11 +3576,6 @@
       "lng": -2.306187605171,
       "source": "owner-reviewed-camra"
     },
-    "railway|streatham sw16|sw16 5sd": {
-      "lat": 51.418370616666664,
-      "lng": -0.13468905,
-      "source": "openstreetmap-gb-extract"
-    },
     "rainbow inn|allesley|cv5 9gt": {
       "lat": 52.422902769230774,
       "lng": -1.5592147692307692,
@@ -3815,11 +3605,6 @@
       "lat": 52.582426076207,
       "lng": -1.597803119049,
       "source": "camra-pubs-location-audit"
-    },
-    "red lion|boundary|st10 2nu": {
-      "lat": 52.981394,
-      "lng": -2.0298076,
-      "source": "openstreetmap-gb-extract"
     },
     "red lion|broughton|dn20 0hy": {
       "lat": 53.56569245,
@@ -3934,11 +3719,6 @@
     "red lion|stoke: hartshill|st4 6es": {
       "lat": 53.01134648,
       "lng": -2.2115259800000002,
-      "source": "openstreetmap-gb-extract"
-    },
-    "red lion|thurgarton|ng14 7gp": {
-      "lat": 53.036659858823526,
-      "lng": -0.9649575823529413,
       "source": "openstreetmap-gb-extract"
     },
     "red lion|waterfall|st10 3hz": {
@@ -4076,16 +3856,6 @@
       "lng": -2.5560591,
       "source": "owner-reviewed-map"
     },
-    "royal british legion|oadby|le2 5qa": {
-      "lat": 52.5973763,
-      "lng": -1.0807904,
-      "source": "owner-reviewed-google-maps"
-    },
-    "royal oak (the tiddly)|ellerdine heath|tf6 6rl": {
-      "lat": 52.7995576,
-      "lng": -2.5902823,
-      "source": "owner-reviewed-google-maps"
-    },
     "royal oak|attleborough|cv11 4jy": {
       "lat": 52.513704,
       "lng": -1.455534,
@@ -4109,6 +3879,11 @@
     "royal oak|chesterfield: central|s40 1px": {
       "lat": 53.235398383333326,
       "lng": -1.4277388666666668,
+      "source": "openstreetmap-gb-extract"
+    },
+    "royal oak|coventry: earlsdon|cv5 6ej": {
+      "lat": 52.39936064444444,
+      "lng": -1.5319574333333332,
       "source": "openstreetmap-gb-extract"
     },
     "royal oak|great glen|le8 9fj": {
@@ -4151,11 +3926,6 @@
       "lng": -1.373032742857143,
       "source": "openstreetmap-gb-extract"
     },
-    "royal oak|radcliffe on trent|ng12 2fd": {
-      "lat": 52.9468864,
-      "lng": -1.0385777,
-      "source": "openstreetmap-gb-extract"
-    },
     "royal oak|rode heath|st7 3rw": {
       "lat": 53.1162677,
       "lng": -2.2957089909090906,
@@ -4191,11 +3961,6 @@
       "lng": -0.5980484,
       "source": "google-maps-named-place"
     },
-    "rutland cottage|ilkeston|de7 8te": {
-      "lat": 52.98509108,
-      "lng": -1.31622255,
-      "source": "reviewed-named-building"
-    },
     "saddle inn|blackpool: stanley park|fy3 9ph": {
       "lat": 53.805841,
       "lng": -3.028371,
@@ -4225,6 +3990,11 @@
       "lat": 52.88545944285715,
       "lng": -1.2858576285714285,
       "source": "openstreetmap-gb-extract"
+    },
+    "scale and feather|hull|hu1 1lf": {
+      "lat": 53.742781,
+      "lng": -0.332576,
+      "source": "camra-primary"
     },
     "scotsmans pack|hathersage|s32 1bz": {
       "lat": 53.332043,
@@ -4301,6 +4071,11 @@
       "lng": -4.20905,
       "source": "camra-pubs-location-audit"
     },
+    "ship inn|wadebridge|pl27 6df": {
+      "lat": 50.519275,
+      "lng": -4.833891,
+      "source": "camra-primary"
+    },
     "ship|borough se1|se1 1dx": {
       "lat": 51.49945119,
       "lng": -0.09673773,
@@ -4345,11 +4120,6 @@
       "lat": 52.987715,
       "lng": -2.12668,
       "source": "food-standards-agency-fhrs"
-    },
-    "silloth on solway golf club (pmc)|silloth|ca7 4bl": {
-      "lat": 54.8667471,
-      "lng": -3.3901361,
-      "source": "owner-reviewed-google-maps"
     },
     "sinclairs|southport: central|pr9 0an": {
       "lat": 53.651639,
@@ -4430,6 +4200,11 @@
       "lat": 52.8464928,
       "lng": -1.6508469,
       "source": "openstreetmap-gb-extract"
+    },
+    "spread eagle|uttoxeter|st14 8hn": {
+      "lat": 52.898001,
+      "lng": -1.863098,
+      "source": "camra-primary"
     },
     "springfield|swadlincote: central|de11 0ax": {
       "lat": 52.7789,
@@ -4559,11 +4334,6 @@
     "station hotel|oakengates|tf2 6du": {
       "lat": 52.69500601428571,
       "lng": -2.4493204,
-      "source": "openstreetmap-gb-extract"
-    },
-    "station house|durham|dh1 4se": {
-      "lat": 54.77834588333334,
-      "lng": -1.5833994666666669,
       "source": "openstreetmap-gb-extract"
     },
     "station inn|swannington|le67 8re": {
@@ -4796,16 +4566,6 @@
       "lng": -1.6165783,
       "source": "openstreetmap-gb-extract"
     },
-    "three crowns|nottingham: central|ng1 6ld": {
-      "lat": 52.95469567692308,
-      "lng": -1.1517295076923078,
-      "source": "openstreetmap-gb-extract"
-    },
-    "three crowns|stone: little stoke|st15 8qu": {
-      "lat": 52.8909862,
-      "lng": -2.1260221,
-      "source": "reviewed-premises-location"
-    },
     "three crowns|willenhall|wv13 1rt": {
       "lat": 52.5858706,
       "lng": -2.056515,
@@ -4876,15 +4636,15 @@
       "lng": -2.1813,
       "source": "food-standards-agency-fhrs"
     },
-    "toby carvery|beckenham br3|br3 3hq": {
-      "lat": 51.389961529855,
-      "lng": -0.027205771828,
-      "source": "owner-reviewed-camra"
-    },
     "toby carvery|derby: chaddesden|de21 6lz": {
       "lat": 52.924253,
       "lng": -1.437760925,
       "source": "openstreetmap-gb-extract"
+    },
+    "toby carvery|loughborough|le11 3hu": {
+      "lat": 52.76278953335,
+      "lng": -1.221901810837,
+      "source": "camra-primary"
     },
     "tower hotel|lincoln|ln1 3bd": {
       "lat": 53.23619353125,
@@ -4961,11 +4721,6 @@
       "lng": -1.4250238,
       "source": "owner-reviewed-google-maps"
     },
-    "uncle toms cabin|cookham dean|sl6 9nt": {
-      "lat": 51.56069102,
-      "lng": -0.73959778,
-      "source": "openstreetmap-gb-extract"
-    },
     "unicorn|lutterworth|le17 4ae": {
       "lat": 52.4554366,
       "lng": -1.201446,
@@ -4996,11 +4751,6 @@
       "lng": -2.02570917,
       "source": "reviewed-premises-location"
     },
-    "vat and fiddle|nottingham: central|ng2 1nb": {
-      "lat": 52.94570816,
-      "lng": -1.14834298,
-      "source": "openstreetmap-gb-extract"
-    },
     "vaults|uttoxeter|st14 8hp": {
       "lat": 52.89820098877,
       "lng": -1.8638099431992,
@@ -5025,6 +4775,11 @@
       "lat": 51.75283803333333,
       "lng": -0.34422567333333337,
       "source": "openstreetmap-gb-extract"
+    },
+    "vicarage|holmes chapel|cw4 8ef": {
+      "lat": 53.20669789,
+      "lng": -2.364768744,
+      "source": "camra-primary"
     },
     "victoria comet|newcastle: central|ne1 5df": {
       "lat": 54.9693325,
@@ -5126,20 +4881,10 @@
       "lng": -2.2339421,
       "source": "openstreetmap-gb-extract"
     },
-    "washington|belsize park nw3|nw3 4ue": {
-      "lat": 51.54570215454546,
-      "lng": -0.16280246363636364,
-      "source": "openstreetmap-gb-extract"
-    },
     "waterfront|barton-under-needwood|de13 8as": {
       "lat": 52.76037423333334,
       "lng": -1.7082057047619048,
       "source": "openstreetmap-gb-extract"
-    },
-    "waterloo|biggin|sk17 0dh": {
-      "lat": 53.13248902309,
-      "lng": -1.7736220086195,
-      "source": "camra-pubs-location-audit"
     },
     "waterloo|burton u-t: winshill|de15 0lq": {
       "lat": 52.80401945814,
@@ -5241,6 +4986,11 @@
       "lng": -2.2159618,
       "source": "food-standards-agency-fhrs"
     },
+    "whispering oak|clipstone|ng21 9aa": {
+      "lat": 53.159825,
+      "lng": -1.125405,
+      "source": "camra-primary"
+    },
     "white bear|middlewich|cw10 9ag": {
       "lat": 53.192919452941176,
       "lng": -2.4466243235294116,
@@ -5319,11 +5069,6 @@
     "white horse inn|louth|ln11 8eg": {
       "lat": 53.358595025,
       "lng": 0.006898958333333333,
-      "source": "openstreetmap-gb-extract"
-    },
-    "white horse|atherstone|cv9 1ab": {
-      "lat": 52.5768712,
-      "lng": -1.5454653,
       "source": "openstreetmap-gb-extract"
     },
     "white horse|derby: central|de1 2aw": {
@@ -5411,11 +5156,6 @@
       "lng": -2.5225327545454546,
       "source": "openstreetmap-gb-extract"
     },
-    "wild goose|combeinteignhead|tq12 4ra": {
-      "lat": 50.5333671569824,
-      "lng": -3.5501720905304,
-      "source": "food-standards-agency-fhrs"
-    },
     "wildwood|stafford|st17 4ra": {
       "lat": 52.78468335555556,
       "lng": -2.0813715,
@@ -5430,6 +5170,11 @@
       "lat": 53.32725969,
       "lng": -2.23562096,
       "source": "reviewed-named-building"
+    },
+    "winchester|hebden bridge|hx7 8ah": {
+      "lat": 53.740906599475,
+      "lng": -2.011159290453,
+      "source": "camra-primary"
     },
     "winchester|highgate n6|n6 5ba": {
       "lat": 51.573652433333336,

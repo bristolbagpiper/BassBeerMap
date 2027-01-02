@@ -1,7 +1,347 @@
 {
   "location_review": {
-    "actionable_count": 0,
-    "active_count": 1,
+    "actionable_count": 4,
+    "active_count": 4,
+    "pdf_duplicate_reviews": {
+      "staffordshire knot|gillow heath|st8 6rg": {
+        "also_retained": [
+          {
+            "area": "Staffordshire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q1",
+            "notes": "",
+            "pg": "Guest",
+            "place_name": "Biddulph",
+            "postcode": "ST8 6RG",
+            "pub_name": "Staffordshire Knot"
+          }
+        ],
+        "disposition": "retained",
+        "observations": [
+          {
+            "area": "Staffordshire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q4",
+            "notes": "",
+            "pg": "Guest",
+            "place_name": "Gillow Heath",
+            "postcode": "ST8 6RG",
+            "pub_name": "Staffordshire Knot"
+          },
+          {
+            "area": "Staffordshire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q2",
+            "notes": "",
+            "pg": "Perm",
+            "place_name": "Gillow Heath",
+            "postcode": "ST8 6RG",
+            "pub_name": "Staffordshire Knot"
+          }
+        ],
+        "published": {
+          "area": "Staffordshire",
+          "country": "England",
+          "dispense": "H",
+          "last": "2026 Q2",
+          "notes": "",
+          "pg": "Perm",
+          "place_name": "Gillow Heath",
+          "postcode": "ST8 6RG",
+          "pub_name": "Staffordshire Knot"
+        }
+      }
+    },
+    "pdf_identity_reviews": {
+      "bank house hotel|uttoxeter|st14 8ag": {
+        "candidates": {
+          "v-cf84f078-89c5-5106-a4d2-5b91a780f2d6": {
+            "listing": {
+              "area": "Staffordshire",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q3",
+              "notes": "",
+              "pg": "Perm",
+              "place_name": "Uttoxeter",
+              "postcode": "ST14 8AG",
+              "pub_name": "Bamk House Hotel"
+            },
+            "published": true,
+            "reference_postcode": null,
+            "reference_source_url": null
+          }
+        },
+        "observations": {
+          "bank house hotel|uttoxeter|st14 8ag": [
+            {
+              "area": "Staffordshire",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q3",
+              "notes": "",
+              "pg": "Perm",
+              "place_name": "Uttoxeter",
+              "postcode": "ST14 8AG",
+              "pub_name": "Bank House Hotel"
+            }
+          ]
+        }
+      },
+      "branston golf and country club|burton u-t: branston|de14 3dp": {
+        "candidates": {
+          "v-2bf5d12b-3027-5159-b3c2-4d2a1a8bd1ec": {
+            "listing": {
+              "area": "Staffordshire",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q1",
+              "notes": "",
+              "pg": "Perm",
+              "place_name": "Burton U-T: Branston",
+              "postcode": "DE14 3DP",
+              "pub_name": "Branston Golf & Country Club"
+            },
+            "published": true,
+            "reference_postcode": null,
+            "reference_source_url": null
+          }
+        },
+        "observations": {
+          "branston golf and country club|burton u-t: branston|de14 3dp": [
+            {
+              "area": "Staffordshire",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q4",
+              "notes": "",
+              "pg": "Perm",
+              "place_name": "Burton U-T: Branston",
+              "postcode": "DE14 3DP",
+              "pub_name": "Branston Golf and Country Club"
+            }
+          ]
+        }
+      },
+      "bucknall bowling and recreation club|stoke: bucknall|st2 7ab": {
+        "candidates": {
+          "v-2f5fa0c4-f889-5bd4-add9-86ce087a2f02": {
+            "listing": {
+              "area": "Staffordshire",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q2",
+              "notes": "",
+              "pg": "Perm",
+              "place_name": "Stoke: Bucknall",
+              "postcode": "ST2 7AB",
+              "pub_name": "Bucknall Bowling & Recreation Club"
+            },
+            "published": true,
+            "reference_postcode": "ST2 9AB",
+            "reference_source_url": "https://www.google.com/maps/search/?api=1&query=Bucknall+Bowling+Recreation+Club"
+          }
+        },
+        "observations": {
+          "bucknall bowling and recreation club|stoke: bucknall|st2 7ab": [
+            {
+              "area": "Staffordshire",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q2",
+              "notes": "",
+              "pg": "Perm",
+              "place_name": "Stoke: Bucknall",
+              "postcode": "ST2 7AB",
+              "pub_name": "Bucknall Bowling and Recreation Club"
+            }
+          ]
+        }
+      },
+      "fox and hounds|lulsley|wr6 5qt": {
+        "candidates": {
+          "v-289dedfa-59b2-524c-9f62-170045e6794a": {
+            "listing": {
+              "area": "Worcestershire",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q3",
+              "notes": "",
+              "pg": "Perm",
+              "place_name": "Lulsley",
+              "postcode": "WR6 5QT",
+              "pub_name": "Fox & Hounds"
+            },
+            "published": true,
+            "reference_postcode": null,
+            "reference_source_url": null
+          }
+        },
+        "observations": {
+          "fox and hounds|lulsley|wr6 5qt": [
+            {
+              "area": "Worcestershire",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q3",
+              "notes": "",
+              "pg": "Perm",
+              "place_name": "Lulsley",
+              "postcode": "WR6 5QT",
+              "pub_name": "Fox and Hounds"
+            }
+          ]
+        }
+      },
+      "mason brewery taproom|threemilestone|tr4 9ld": {
+        "candidates": {
+          "v-b18f1637-d2f0-5caf-9933-06efb8916f5e": {
+            "listing": {
+              "area": "Cornwall",
+              "country": "England",
+              "dispense": "H",
+              "last": "2025 Q4",
+              "notes": "",
+              "pg": "Guest",
+              "place_name": "Threemilestone",
+              "postcode": "TR4 9LD",
+              "pub_name": "Mason Brewing Taproom"
+            },
+            "published": false,
+            "reference_postcode": null,
+            "reference_source_url": null
+          }
+        },
+        "observations": {
+          "mason brewery taproom|threemilestone|tr4 9ld": [
+            {
+              "area": "Cornwall",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q4",
+              "notes": "",
+              "pg": "Guest",
+              "place_name": "Threemilestone",
+              "postcode": "TR4 9LD",
+              "pub_name": "Mason Brewery Taproom"
+            }
+          ]
+        }
+      },
+      "pick and davy|eastwood|ng16 3gs": {
+        "candidates": {
+          "v-3dbfba46-80e3-56c7-81e7-9e3e0dad505a": {
+            "listing": {
+              "area": "Nottinghamshire",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q4",
+              "notes": "",
+              "pg": "Guest",
+              "place_name": "Eastwood",
+              "postcode": "NG16 3GS",
+              "pub_name": "Pick & Davy"
+            },
+            "published": true,
+            "reference_postcode": null,
+            "reference_source_url": null
+          }
+        },
+        "observations": {
+          "pick and davy|eastwood|ng16 3gs": [
+            {
+              "area": "Nottinghamshire",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q4",
+              "notes": "",
+              "pg": "Guest",
+              "place_name": "Eastwood",
+              "postcode": "NG16 3GS",
+              "pub_name": "Pick and Davy"
+            }
+          ]
+        }
+      },
+      "three crowns|willenhall|wv13 1rz": {
+        "candidates": {
+          "v-496bfe9a-990f-5c92-acfd-6083e7c05044": {
+            "listing": {
+              "area": "West Midlands",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q4",
+              "notes": "",
+              "pg": "Guest",
+              "place_name": "Willenhall",
+              "postcode": "WV13 1RT",
+              "pub_name": "Three Crowns"
+            },
+            "published": true,
+            "reference_postcode": null,
+            "reference_source_url": null,
+            "reviewed_address": {
+              "postcode": "WV13 1RT",
+              "source_url": "https://www.dorbiere.co.uk/the-three-crowns-willenhall/",
+              "street": "72-73 Stafford Street, Willenhall WV13 1RT"
+            }
+          }
+        },
+        "observations": {
+          "three crowns|willenhall|wv13 1rz": [
+            {
+              "area": "West Midlands",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q4",
+              "notes": "",
+              "pg": "Guest",
+              "place_name": "Willenhall",
+              "postcode": "WV13 1RZ",
+              "pub_name": "Three Crowns"
+            }
+          ]
+        }
+      },
+      "track and sleeper|knaresborough|hg5 9aa": {
+        "candidates": {
+          "v-cca464cf-dad2-5a7b-b9f3-336afb873ad1": {
+            "listing": {
+              "area": "North Yorkshire",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q4",
+              "notes": "",
+              "pg": "Guest",
+              "place_name": "Knaresborough",
+              "postcode": "HG5 9AA",
+              "pub_name": "Track & Sleeper"
+            },
+            "published": true,
+            "reference_postcode": null,
+            "reference_source_url": null
+          }
+        },
+        "observations": {
+          "track and sleeper|knaresborough|hg5 9aa": [
+            {
+              "area": "North Yorkshire",
+              "country": "England",
+              "dispense": "H",
+              "last": "2026 Q4",
+              "notes": "",
+              "pg": "Guest",
+              "place_name": "Knaresborough",
+              "postcode": "HG5 9AA",
+              "pub_name": "Track and Sleeper"
+            }
+          ]
+        }
+      }
+    },
     "records": {
       "v-0043695f-006e-58fe-adc2-894e5500b940": {
         "active": false,
@@ -501,6 +841,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -509,7 +856,9 @@
         "place_name": "Liverpool: Central",
         "postcode": "L1 5AG",
         "pub_name": "Monro",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -524,7 +873,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-05f63181-ba5a-5063-9c9f-09ede7663351"
       },
@@ -984,6 +1333,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -992,7 +1348,9 @@
         "place_name": "Heaton Chapel",
         "postcode": "SK4 5DE",
         "pub_name": "Heaton Hops",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -1007,7 +1365,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-0d158b4e-ec82-5f08-9ed0-6913ee6c4c29"
       },
@@ -1068,6 +1426,13 @@
             "date": "2026-10-21",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -1076,7 +1441,9 @@
         "place_name": "Blackpool: Stanley Park",
         "postcode": "FY3 9EQ",
         "pub_name": "Cricket Club",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {
           "checked_at": "2026-10-20",
@@ -1104,7 +1471,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-101e22ce-2e15-5d8d-8f40-64e6ead91ee8"
       },
@@ -1149,6 +1516,58 @@
         "status": "resolved",
         "unverified": false,
         "venue_id": "v-1081a0f5-7955-5f26-933e-2d05487dbf04"
+      },
+      "v-10f303cf-d65e-5a0a-bffc-1d56646edc00": {
+        "active": true,
+        "first_seen": "2027-01-02",
+        "history": [
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "CAMRA search returned no unambiguous named address at the full postcode"
+            ],
+            "status": "unverified"
+          }
+        ],
+        "last_checked": "2027-01-02",
+        "manual_action_required": true,
+        "next_action": "Corroborate missing or expired evidence; no incorrect pin has been established",
+        "place_name": "Windlesham",
+        "postcode": "GU20 6AA",
+        "pub_name": "Windlesham Club and Theatre",
+        "reasons": [
+          "CAMRA search returned no unambiguous named address at the full postcode"
+        ],
+        "reference": {},
+        "research": {
+          "checked_at": "2027-01-02",
+          "coverage": {
+            "complete": true,
+            "records_returned": 85,
+            "reported_total": 85
+          },
+          "proposals": [],
+          "status": "no_candidate"
+        },
+        "review_category": "needs_verification",
+        "source_checks": {
+          "camra": {
+            "candidates": [],
+            "coverage_complete": true,
+            "records_returned": 10,
+            "status": "unmatched"
+          },
+          "fsa": {
+            "lat": 51.3684539794922,
+            "lng": -0.663833022117615,
+            "status": "matched",
+            "url": "https://ratings.food.gov.uk/business/53465"
+          }
+        },
+        "source_error": null,
+        "status": "unverified",
+        "unverified": true,
+        "venue_id": "v-10f303cf-d65e-5a0a-bffc-1d56646edc00"
       },
       "v-1180d481-648a-5e00-bc95-6b4c0e4693f0": {
         "active": false,
@@ -1828,6 +2247,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-12-25",
@@ -1836,7 +2262,9 @@
         "place_name": "Bedworth Heath",
         "postcode": "CV12 0LG",
         "pub_name": "Plough",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -1847,7 +2275,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-155ff10f-4111-5b96-975b-cf3c9827be4a"
       },
@@ -2043,6 +2471,13 @@
             "date": "2026-10-14",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -2051,7 +2486,9 @@
         "place_name": "Lytham St Annes",
         "postcode": "FY8 1YD",
         "pub_name": "Fairhaven",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {
           "field": "postcode",
           "listed": "FY8 1YD",
@@ -2093,7 +2530,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-175a24db-4014-523b-b0fc-54194c96e3d7"
       },
@@ -2769,6 +3206,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -2777,7 +3221,9 @@
         "place_name": "Watford: Cassiobury",
         "postcode": "WD17 3EG",
         "pub_name": "Essex Arms",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -2792,7 +3238,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-27db8714-ffd3-5660-a96b-cc3f55e0193d"
       },
@@ -3297,6 +3743,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -3305,7 +3758,9 @@
         "place_name": "Leigh on Sea: Old Leigh",
         "postcode": "SS9 2EP",
         "pub_name": "Crooked Billet",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -3320,7 +3775,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-32646a4c-94da-52da-a73d-1125b6d05ce9"
       },
@@ -3626,6 +4081,13 @@
             "date": "2026-10-28",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -3634,7 +4096,9 @@
         "place_name": "Ellerdine Heath",
         "postcode": "TF6 6RL",
         "pub_name": "Royal Oak (The Tiddly)",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {
           "checked_at": "2026-10-27",
@@ -3662,7 +4126,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-379ea64d-386c-5b45-be0f-561f501307aa"
       },
@@ -4071,6 +4535,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -4079,7 +4550,9 @@
         "place_name": "Nottingham: Central",
         "postcode": "NG1 6LD",
         "pub_name": "Three Crowns",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -4094,7 +4567,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-3d5087bc-6b35-594c-9de7-5c3bb759802e"
       },
@@ -4586,6 +5059,13 @@
             "date": "2026-10-14",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -4594,7 +5074,9 @@
         "place_name": "Bristol: Clifton",
         "postcode": "BS8 4DR",
         "pub_name": "Mall",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {
           "field": "postcode",
           "listed": "BS8 4DR",
@@ -4636,7 +5118,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-446b9fc7-c4e0-5040-91f3-8dbe02bb46a1"
       },
@@ -5847,6 +6329,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -5855,7 +6344,9 @@
         "place_name": "Kidsgrove",
         "postcode": "ST7 4EW",
         "pub_name": "Plough",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -5870,7 +6361,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-54836fe6-8cdb-55fb-b63e-31051b80fc84"
       },
@@ -7339,6 +7830,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -7347,7 +7845,9 @@
         "place_name": "Biggin",
         "postcode": "SK17 0DH",
         "pub_name": "Waterloo",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -7362,7 +7862,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-60cbad75-5bdf-57da-ae6f-91718f40ac7e"
       },
@@ -7556,6 +8056,13 @@
             "date": "2026-10-29",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -7564,7 +8071,9 @@
         "place_name": "Beckenham BR3",
         "postcode": "BR3 3HQ",
         "pub_name": "Toby Carvery",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {
           "checked_at": "2026-10-20",
@@ -7588,7 +8097,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-640a3ec6-ce7e-59da-8d9c-6073e61fb6c2"
       },
@@ -7775,6 +8284,13 @@
             "date": "2026-10-19",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -7783,7 +8299,9 @@
         "place_name": "Horbury",
         "postcode": "WF4 6LP",
         "pub_name": "Boons",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -7798,7 +8316,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-67971303-be87-57be-b71c-7594fc2db50e"
       },
@@ -8734,6 +9252,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -8742,7 +9267,9 @@
         "place_name": "Kirk Ella",
         "postcode": "HU10 7LS",
         "pub_name": "Beech Tree",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -8757,7 +9284,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-72b13551-8faa-53ec-8154-192e09b3a12c"
       },
@@ -8776,6 +9303,13 @@
             "date": "2026-10-28",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -8784,7 +9318,9 @@
         "place_name": "Oadby",
         "postcode": "LE2 5QA",
         "pub_name": "Royal British Legion",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {
           "checked_at": "2026-10-20",
@@ -8808,7 +9344,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-72c779fa-81b2-55c0-af15-06c7b57722e7"
       },
@@ -9156,6 +9692,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -9164,7 +9707,9 @@
         "place_name": "Boundary",
         "postcode": "ST10 2NU",
         "pub_name": "Red Lion",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -9179,7 +9724,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-790cd688-0b91-5adf-81cc-75528dd143fe"
       },
@@ -9762,6 +10307,13 @@
             "date": "2026-10-13",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -9770,7 +10322,9 @@
         "place_name": "Halton Holegate",
         "postcode": "PE23 5NY",
         "pub_name": "Bell",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {
           "field": "postcode",
           "listed": "PE23 5NY",
@@ -9809,7 +10363,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-7ecdc061-3850-5388-865f-f697462bbc10"
       },
@@ -10063,6 +10617,13 @@
             "date": "2026-10-21",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -10071,7 +10632,9 @@
         "place_name": "Kidsgrove",
         "postcode": "ST7 4AB",
         "pub_name": "Labour Club (PMC)",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {
           "checked_at": "2026-10-20",
@@ -10095,7 +10658,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-82d27ed9-bb32-515b-a67d-b4ddfc98eb6c"
       },
@@ -10618,6 +11181,13 @@
             "date": "2026-10-21",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -10626,7 +11196,9 @@
         "place_name": "Standerwick",
         "postcode": "BA11 2PR",
         "pub_name": "Bell",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {
           "checked_at": "2026-10-20",
@@ -10677,7 +11249,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-8a764607-ea97-5632-86d2-fa06d2ef61b9"
       },
@@ -11134,7 +11706,7 @@
         "venue_id": "v-8e577f40-1d4f-5d93-a248-eb1f6eb244e4"
       },
       "v-8e9d5935-31f8-5f60-8cb8-48ca3ce652d7": {
-        "active": true,
+        "active": false,
         "first_seen": "2026-11-03",
         "history": [
           {
@@ -11143,6 +11715,13 @@
               "Verification source unavailable: CAMRA discovery coverage is incomplete; candidates require review"
             ],
             "status": "review_needed"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -11152,7 +11731,7 @@
         "postcode": "EC1R 0EG",
         "pub_name": "Crown Tavern",
         "reasons": [
-          "Verification source unavailable: CAMRA discovery coverage is incomplete; candidates require review"
+          "Venue removed from the current directory"
         ],
         "reference": {},
         "research": {},
@@ -11172,7 +11751,7 @@
           }
         },
         "source_error": null,
-        "status": "review_needed",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-8e9d5935-31f8-5f60-8cb8-48ca3ce652d7"
       },
@@ -12757,6 +13336,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -12765,7 +13351,9 @@
         "place_name": "Stoke: Blurton",
         "postcode": "ST3 2NQ",
         "pub_name": "John Marston",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -12780,7 +13368,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-a3668b7e-12cf-5f6b-861c-0e1de6581049"
       },
@@ -14753,6 +15341,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -14761,7 +15356,9 @@
         "place_name": "Cookham Dean",
         "postcode": "SL6 9NT",
         "pub_name": "Uncle Toms Cabin",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -14776,7 +15373,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-bb6ba8ca-176e-57ab-adfe-7fab1710fd1a"
       },
@@ -15065,6 +15662,58 @@
         "unverified": false,
         "venue_id": "v-c0a02608-e7fd-5af5-9f04-60cb38385a5b"
       },
+      "v-c188de92-c5a0-59b5-86b8-5feca1167004": {
+        "active": true,
+        "first_seen": "2027-01-02",
+        "history": [
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "CAMRA search returned no unambiguous named address at the full postcode"
+            ],
+            "status": "unverified"
+          }
+        ],
+        "last_checked": "2027-01-02",
+        "manual_action_required": true,
+        "next_action": "Corroborate missing or expired evidence; no incorrect pin has been established",
+        "place_name": "Leicester: Aylestone",
+        "postcode": "LE2 8TG",
+        "pub_name": "Firs Club (PMC)",
+        "reasons": [
+          "CAMRA search returned no unambiguous named address at the full postcode"
+        ],
+        "reference": {},
+        "research": {
+          "checked_at": "2027-01-02",
+          "coverage": {
+            "complete": false,
+            "records_returned": 250,
+            "reported_total": 306
+          },
+          "proposals": [],
+          "status": "no_candidate"
+        },
+        "review_category": "needs_verification",
+        "source_checks": {
+          "camra": {
+            "candidates": [],
+            "coverage_complete": true,
+            "records_returned": 24,
+            "status": "unmatched"
+          },
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 14,
+            "records_returned": 14,
+            "status": "no_name_match"
+          }
+        },
+        "source_error": null,
+        "status": "unverified",
+        "unverified": true,
+        "venue_id": "v-c188de92-c5a0-59b5-86b8-5feca1167004"
+      },
       "v-c21cc65e-83ff-5a18-a955-b26d106455a7": {
         "active": false,
         "first_seen": "2026-10-09",
@@ -15240,6 +15889,13 @@
             "date": "2026-10-14",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -15248,7 +15904,9 @@
         "place_name": "Rugby",
         "postcode": "CV21 3AW",
         "pub_name": "Merchants",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {
           "field": "postcode",
           "listed": "CV21 3AW",
@@ -15294,7 +15952,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-c44530d3-b3ce-5bf5-a7dc-3a6275809182"
       },
@@ -15949,6 +16607,83 @@
         "unverified": false,
         "venue_id": "v-cbd5bf6c-bc9e-5dfb-9ecf-d81705270701"
       },
+      "v-cbea22a6-a490-500f-8fa5-1cb80dddc82e": {
+        "active": true,
+        "first_seen": "2027-01-02",
+        "history": [
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "CAMRA address/postcode conflict: named address has a different full postcode; address review required"
+            ],
+            "status": "unverified"
+          }
+        ],
+        "last_checked": "2027-01-02",
+        "manual_action_required": true,
+        "next_action": "Check the conflicting address/postcode; this does not prove the pin is wrong",
+        "place_name": "Eaton",
+        "postcode": "CW12 2NP",
+        "pub_name": "Plough",
+        "reasons": [
+          "CAMRA address/postcode conflict: named address has a different full postcode; address review required"
+        ],
+        "reference": {},
+        "research": {
+          "checked_at": "2027-01-02",
+          "coverage": {
+            "complete": true,
+            "records_returned": 70,
+            "reported_total": 70
+          },
+          "proposals": [
+            {
+              "address": "Macclesfield Road",
+              "distance_from_postcode_metres": 300,
+              "lat": 53.18686938,
+              "lng": -2.196723819,
+              "locality": "Eaton",
+              "name": "Plough Inn, Eaton - 17th-Century Coaching Inn",
+              "postcode": "CW12 2NH",
+              "postcode_agrees": false,
+              "score": 3,
+              "source_status": "named_page_checked",
+              "town": "Eaton",
+              "url": "https://camra.org.uk/pubs/173586"
+            }
+          ],
+          "status": "candidates_found"
+        },
+        "review_category": "address_metadata",
+        "source_checks": {
+          "camra": {
+            "candidates": [
+              {
+                "address": "Macclesfield Road",
+                "lat": 53.18686938,
+                "lng": -2.196723819,
+                "locality": "Eaton",
+                "name": "Plough Inn, Eaton - 17th-Century Coaching Inn",
+                "postcode": "CW12 2NH",
+                "url": "https://camra.org.uk/pubs/173586"
+              }
+            ],
+            "coverage_complete": true,
+            "records_returned": 6,
+            "status": "postcode_conflict"
+          },
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 0,
+            "records_returned": 0,
+            "status": "no_postcode_match"
+          }
+        },
+        "source_error": null,
+        "status": "unverified",
+        "unverified": true,
+        "venue_id": "v-cbea22a6-a490-500f-8fa5-1cb80dddc82e"
+      },
       "v-cc35284e-c102-5090-b7e8-82980b2f7db1": {
         "active": false,
         "first_seen": "2026-10-09",
@@ -16277,6 +17012,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -16285,7 +17027,9 @@
         "place_name": "Mere Green",
         "postcode": "B74 2UD",
         "pub_name": "Green House",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -16300,7 +17044,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-d0199650-f7c0-5287-bb86-dda903baae89"
       },
@@ -16676,6 +17420,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -16684,7 +17435,9 @@
         "place_name": "Radcliffe on Trent",
         "postcode": "NG12 2FD",
         "pub_name": "Royal Oak",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -16699,7 +17452,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-d5c918e1-5732-5fe7-b4d7-a5532b992d8e"
       },
@@ -16718,6 +17471,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -16726,7 +17486,9 @@
         "place_name": "Leeds: Central",
         "postcode": "LS10 1JQ",
         "pub_name": "Adelphi",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -16741,7 +17503,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-d5ea65dc-3316-59be-a724-bf91d94dbb08"
       },
@@ -16802,6 +17564,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -16810,7 +17579,9 @@
         "place_name": "Worcester: Lyppard Grange",
         "postcode": "WR4 0DZ",
         "pub_name": "Lyppard Grange",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -16825,7 +17596,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-d8070a01-ac91-5ded-a8a4-899851cf5c2b"
       },
@@ -18110,6 +18881,13 @@
             "date": "2026-11-24",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -18118,7 +18896,9 @@
         "place_name": "Stamford Brook",
         "postcode": "W6 0XF",
         "pub_name": "Duchess",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -18133,7 +18913,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-e81d21cc-04bb-56f0-9987-0d081b8c6d47"
       },
@@ -18152,6 +18932,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -18160,7 +18947,9 @@
         "place_name": "Chorley",
         "postcode": "PR7 1BH",
         "pub_name": "Flat Iron",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -18175,7 +18964,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-e8284c87-dd05-565a-8112-3742ea66b55e"
       },
@@ -18521,6 +19310,13 @@
             "date": "2026-10-29",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -18529,7 +19325,9 @@
         "place_name": "Silloth",
         "postcode": "CA7 4BL",
         "pub_name": "Silloth On Solway Golf Club (PMC)",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -18544,7 +19342,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-eea3abfd-0bbc-5138-8def-dfc09a6bb22f"
       },
@@ -18563,6 +19361,13 @@
             "date": "2026-10-09",
             "reasons": [],
             "status": "resolved"
+          },
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "Venue removed from the current directory"
+            ],
+            "status": "removed"
           }
         ],
         "last_checked": "2026-11-26",
@@ -18571,7 +19376,9 @@
         "place_name": "Windsor",
         "postcode": "SL4 1BG",
         "pub_name": "Corner House",
-        "reasons": [],
+        "reasons": [
+          "Venue removed from the current directory"
+        ],
         "reference": {},
         "research": {},
         "review_category": "confirmed",
@@ -18586,7 +19393,7 @@
           }
         },
         "source_error": null,
-        "status": "resolved",
+        "status": "removed",
         "unverified": false,
         "venue_id": "v-eea3d86a-9388-5ea9-9736-52d5bc80f972"
       },
@@ -19093,6 +19900,58 @@
         "status": "resolved",
         "unverified": false,
         "venue_id": "v-f5aec448-8eee-52d9-abb9-75adbf3dbdbf"
+      },
+      "v-f63abc92-1c3c-51fd-a79e-317e09fbf433": {
+        "active": true,
+        "first_seen": "2027-01-02",
+        "history": [
+          {
+            "date": "2027-01-02",
+            "reasons": [
+              "CAMRA search returned no unambiguous named address at the full postcode"
+            ],
+            "status": "unverified"
+          }
+        ],
+        "last_checked": "2027-01-02",
+        "manual_action_required": true,
+        "next_action": "Corroborate missing or expired evidence; no incorrect pin has been established",
+        "place_name": "Belper: Central",
+        "postcode": "DE56 1UN",
+        "pub_name": "Royal British Legion (PMC)",
+        "reasons": [
+          "CAMRA search returned no unambiguous named address at the full postcode"
+        ],
+        "reference": {},
+        "research": {
+          "checked_at": "2027-01-02",
+          "coverage": {
+            "complete": true,
+            "records_returned": 145,
+            "reported_total": 145
+          },
+          "proposals": [],
+          "status": "no_candidate"
+        },
+        "review_category": "needs_verification",
+        "source_checks": {
+          "camra": {
+            "candidates": [],
+            "coverage_complete": true,
+            "records_returned": 47,
+            "status": "unmatched"
+          },
+          "fsa": {
+            "lat": 53.02286,
+            "lng": -1.480955,
+            "status": "matched",
+            "url": "https://ratings.food.gov.uk/business/1154"
+          }
+        },
+        "source_error": null,
+        "status": "unverified",
+        "unverified": true,
+        "venue_id": "v-f63abc92-1c3c-51fd-a79e-317e09fbf433"
       },
       "v-f66c462f-8eca-5321-885e-56b1bd7e0ee9": {
         "active": false,
@@ -19888,10 +20747,41 @@
       }
     },
     "schema_version": 1,
-    "source_warning_count": 1,
-    "unverified_count": 0
+    "source_warning_count": 0,
+    "unverified_count": 4
   },
   "pdf_duplicates": {
+    "staffordshire knot|gillow heath|st8 6rg": {
+      "also_retained_venue_ids": [
+        "v-f5a285ad-dab2-5bd0-acb6-3a520fd42c8d"
+      ],
+      "disposition": "retained",
+      "observations": [
+        {
+          "area": "Staffordshire",
+          "country": "England",
+          "dispense": "H",
+          "last": "2026 Q4",
+          "notes": "",
+          "pg": "Guest",
+          "place_name": "Gillow Heath",
+          "postcode": "ST8 6RG",
+          "pub_name": "Staffordshire Knot"
+        },
+        {
+          "area": "Staffordshire",
+          "country": "England",
+          "dispense": "H",
+          "last": "2026 Q2",
+          "notes": "",
+          "pg": "Perm",
+          "place_name": "Gillow Heath",
+          "postcode": "ST8 6RG",
+          "pub_name": "Staffordshire Knot"
+        }
+      ],
+      "venue_id": "v-5d1ef228-39c5-5fd3-9d21-f0e8dc91ede1"
+    },
     "vine inn|newcastle-u-l: silverdale|st5 6lx": {
       "approval": {
         "checked_at": "2026-12-03",
@@ -19953,7 +20843,294 @@
       "venue_id": "v-0803178b-4a33-589f-b849-5522ad78d5d9"
     }
   },
-  "pdf_postcode_corrections": {
+  "pdf_identity_holds": {
+    "bank house hotel|uttoxeter|st14 8ag": {
+      "candidates": {
+        "v-cf84f078-89c5-5106-a4d2-5b91a780f2d6": {
+          "listing": {
+            "area": "Staffordshire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q3",
+            "notes": "",
+            "pg": "Perm",
+            "place_name": "Uttoxeter",
+            "postcode": "ST14 8AG",
+            "pub_name": "Bamk House Hotel"
+          },
+          "published": true,
+          "reference_postcode": null,
+          "reference_source_url": null
+        }
+      },
+      "observations": {
+        "bank house hotel|uttoxeter|st14 8ag": [
+          {
+            "area": "Staffordshire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q3",
+            "notes": "",
+            "pg": "Perm",
+            "place_name": "Uttoxeter",
+            "postcode": "ST14 8AG",
+            "pub_name": "Bank House Hotel"
+          }
+        ]
+      }
+    },
+    "branston golf and country club|burton u-t: branston|de14 3dp": {
+      "candidates": {
+        "v-2bf5d12b-3027-5159-b3c2-4d2a1a8bd1ec": {
+          "listing": {
+            "area": "Staffordshire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q1",
+            "notes": "",
+            "pg": "Perm",
+            "place_name": "Burton U-T: Branston",
+            "postcode": "DE14 3DP",
+            "pub_name": "Branston Golf & Country Club"
+          },
+          "published": true,
+          "reference_postcode": null,
+          "reference_source_url": null
+        }
+      },
+      "observations": {
+        "branston golf and country club|burton u-t: branston|de14 3dp": [
+          {
+            "area": "Staffordshire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q4",
+            "notes": "",
+            "pg": "Perm",
+            "place_name": "Burton U-T: Branston",
+            "postcode": "DE14 3DP",
+            "pub_name": "Branston Golf and Country Club"
+          }
+        ]
+      }
+    },
+    "bucknall bowling and recreation club|stoke: bucknall|st2 7ab": {
+      "candidates": {
+        "v-2f5fa0c4-f889-5bd4-add9-86ce087a2f02": {
+          "listing": {
+            "area": "Staffordshire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q2",
+            "notes": "",
+            "pg": "Perm",
+            "place_name": "Stoke: Bucknall",
+            "postcode": "ST2 7AB",
+            "pub_name": "Bucknall Bowling & Recreation Club"
+          },
+          "published": true,
+          "reference_postcode": "ST2 9AB",
+          "reference_source_url": "https://www.google.com/maps/search/?api=1&query=Bucknall+Bowling+Recreation+Club"
+        }
+      },
+      "observations": {
+        "bucknall bowling and recreation club|stoke: bucknall|st2 7ab": [
+          {
+            "area": "Staffordshire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q2",
+            "notes": "",
+            "pg": "Perm",
+            "place_name": "Stoke: Bucknall",
+            "postcode": "ST2 7AB",
+            "pub_name": "Bucknall Bowling and Recreation Club"
+          }
+        ]
+      }
+    },
+    "fox and hounds|lulsley|wr6 5qt": {
+      "candidates": {
+        "v-289dedfa-59b2-524c-9f62-170045e6794a": {
+          "listing": {
+            "area": "Worcestershire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q3",
+            "notes": "",
+            "pg": "Perm",
+            "place_name": "Lulsley",
+            "postcode": "WR6 5QT",
+            "pub_name": "Fox & Hounds"
+          },
+          "published": true,
+          "reference_postcode": null,
+          "reference_source_url": null
+        }
+      },
+      "observations": {
+        "fox and hounds|lulsley|wr6 5qt": [
+          {
+            "area": "Worcestershire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q3",
+            "notes": "",
+            "pg": "Perm",
+            "place_name": "Lulsley",
+            "postcode": "WR6 5QT",
+            "pub_name": "Fox and Hounds"
+          }
+        ]
+      }
+    },
+    "mason brewery taproom|threemilestone|tr4 9ld": {
+      "candidates": {
+        "v-b18f1637-d2f0-5caf-9933-06efb8916f5e": {
+          "listing": {
+            "area": "Cornwall",
+            "country": "England",
+            "dispense": "H",
+            "last": "2025 Q4",
+            "notes": "",
+            "pg": "Guest",
+            "place_name": "Threemilestone",
+            "postcode": "TR4 9LD",
+            "pub_name": "Mason Brewing Taproom"
+          },
+          "published": false,
+          "reference_postcode": null,
+          "reference_source_url": null
+        }
+      },
+      "observations": {
+        "mason brewery taproom|threemilestone|tr4 9ld": [
+          {
+            "area": "Cornwall",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q4",
+            "notes": "",
+            "pg": "Guest",
+            "place_name": "Threemilestone",
+            "postcode": "TR4 9LD",
+            "pub_name": "Mason Brewery Taproom"
+          }
+        ]
+      }
+    },
+    "pick and davy|eastwood|ng16 3gs": {
+      "candidates": {
+        "v-3dbfba46-80e3-56c7-81e7-9e3e0dad505a": {
+          "listing": {
+            "area": "Nottinghamshire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q4",
+            "notes": "",
+            "pg": "Guest",
+            "place_name": "Eastwood",
+            "postcode": "NG16 3GS",
+            "pub_name": "Pick & Davy"
+          },
+          "published": true,
+          "reference_postcode": null,
+          "reference_source_url": null
+        }
+      },
+      "observations": {
+        "pick and davy|eastwood|ng16 3gs": [
+          {
+            "area": "Nottinghamshire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q4",
+            "notes": "",
+            "pg": "Guest",
+            "place_name": "Eastwood",
+            "postcode": "NG16 3GS",
+            "pub_name": "Pick and Davy"
+          }
+        ]
+      }
+    },
+    "three crowns|willenhall|wv13 1rz": {
+      "candidates": {
+        "v-496bfe9a-990f-5c92-acfd-6083e7c05044": {
+          "listing": {
+            "area": "West Midlands",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q4",
+            "notes": "",
+            "pg": "Guest",
+            "place_name": "Willenhall",
+            "postcode": "WV13 1RT",
+            "pub_name": "Three Crowns"
+          },
+          "published": true,
+          "reference_postcode": null,
+          "reference_source_url": null,
+          "reviewed_address": {
+            "postcode": "WV13 1RT",
+            "source_url": "https://www.dorbiere.co.uk/the-three-crowns-willenhall/",
+            "street": "72-73 Stafford Street, Willenhall WV13 1RT"
+          }
+        }
+      },
+      "observations": {
+        "three crowns|willenhall|wv13 1rz": [
+          {
+            "area": "West Midlands",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q4",
+            "notes": "",
+            "pg": "Guest",
+            "place_name": "Willenhall",
+            "postcode": "WV13 1RZ",
+            "pub_name": "Three Crowns"
+          }
+        ]
+      }
+    },
+    "track and sleeper|knaresborough|hg5 9aa": {
+      "candidates": {
+        "v-cca464cf-dad2-5a7b-b9f3-336afb873ad1": {
+          "listing": {
+            "area": "North Yorkshire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q4",
+            "notes": "",
+            "pg": "Guest",
+            "place_name": "Knaresborough",
+            "postcode": "HG5 9AA",
+            "pub_name": "Track & Sleeper"
+          },
+          "published": true,
+          "reference_postcode": null,
+          "reference_source_url": null
+        }
+      },
+      "observations": {
+        "track and sleeper|knaresborough|hg5 9aa": [
+          {
+            "area": "North Yorkshire",
+            "country": "England",
+            "dispense": "H",
+            "last": "2026 Q4",
+            "notes": "",
+            "pg": "Guest",
+            "place_name": "Knaresborough",
+            "postcode": "HG5 9AA",
+            "pub_name": "Track and Sleeper"
+          }
+        ]
+      }
+    }
+  },
+  "pdf_postcode_correction_history": {
     "three crowns|willenhall|wv13 1rz": {
       "address": "72-73 Stafford Street, Willenhall WV13 1RT",
       "checked_at": "2026-12-08",
@@ -22404,9 +23581,9 @@
         "area": "Warwickshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
-        "pg": "Guest",
+        "pg": "Perm",
         "place_name": "Baddesley Ensor",
         "postcode": "CV9 2BT",
         "pub_name": "Red Lion"
@@ -24074,7 +25251,7 @@
         "area": "Lincolnshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Sutton-on-Sea",
@@ -24495,9 +25672,9 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
-        "pg": "Guest",
+        "pg": "Perm",
         "place_name": "Chellaston",
         "postcode": "DE73 5UA",
         "pub_name": "New Pin"
@@ -25579,7 +26756,7 @@
         "area": "Staffordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Silverdale",
@@ -26447,7 +27624,7 @@
         "area": "Staffordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Burton U-T: Central",
@@ -29442,7 +30619,7 @@
         "area": "Lincolnshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Winterton",
@@ -30783,7 +31960,7 @@
         "area": "Greater London",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Kensington W8",
@@ -32559,7 +33736,7 @@
         "area": "Cheshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Nantwich",
@@ -33525,7 +34702,7 @@
         "warnings": []
       },
       "listing": {
-        "area": "Berkshire",
+        "area": "Bedfordshire",
         "country": "England",
         "dispense": "H",
         "last": "2026 Q2",
@@ -33751,7 +34928,7 @@
         "area": "Lancashire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Poulton-le-Fylde",
@@ -33967,7 +35144,7 @@
         "area": "Staffordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Alrewas",
@@ -36514,7 +37691,7 @@
         "area": "Merseyside",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Liverpool: Central",
@@ -36946,7 +38123,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Stanley",
@@ -38781,6 +39958,70 @@
         "source": "food-standards-agency-fhrs"
       }
     },
+    "v-10f303cf-d65e-5a0a-bffc-1d56646edc00": {
+      "aliases": [
+        "windlesham club and theatre|windlesham|gu20 6aa"
+      ],
+      "current_key": "windlesham club and theatre|windlesham|gu20 6aa",
+      "google_check": {
+        "binding": [
+          "Windlesham Club and Theatre",
+          "Windlesham",
+          "GU20 6AA",
+          null,
+          null
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=15597644120282154884",
+        "place_name": "Windlesham",
+        "postcode": "GU20 6AA",
+        "pub_name": "Windlesham Club and Theatre"
+      },
+      "listing": {
+        "area": "Surrey",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Windlesham",
+        "postcode": "GU20 6AA",
+        "pub_name": "Windlesham Club and Theatre"
+      },
+      "location_research": {
+        "checked_at": "2027-01-02",
+        "coverage": {
+          "complete": true,
+          "records_returned": 85,
+          "reported_total": 85
+        },
+        "proposals": [],
+        "status": "no_candidate"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA search returned no unambiguous named address at the full postcode",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "candidates": [],
+            "coverage_complete": true,
+            "records_returned": 10,
+            "status": "unmatched"
+          },
+          "fsa": {
+            "lat": 51.3684539794922,
+            "lng": -0.663833022117615,
+            "status": "matched",
+            "url": "https://ratings.food.gov.uk/business/53465"
+          }
+        }
+      },
+      "verified_pin": null
+    },
     "v-11077285-835a-5a9b-a349-b53ae45f7f52": {
       "aliases": [
         "white lion|westbury on trym|bs9 3hn"
@@ -39418,6 +40659,95 @@
         "source": "openstreetmap-gb-extract"
       }
     },
+    "v-11977e43-bddc-5848-8e3e-acbc00edce8f": {
+      "aliases": [
+        "coach and horses|abbots bromley|ws15 3bn"
+      ],
+      "current_key": "coach and horses|abbots bromley|ws15 3bn",
+      "google_check": {
+        "binding": [
+          "Coach and Horses",
+          "Abbots Bromley",
+          "WS15 3BN",
+          52.817364742968,
+          -1.877282565642
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=5172340131000626916",
+        "place_name": "Abbots Bromley",
+        "postcode": "WS15 3BN",
+        "pub_name": "Coach and Horses"
+      },
+      "listing": {
+        "area": "Staffordshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Abbots Bromley",
+        "postcode": "WS15 3BN",
+        "pub_name": "Coach and Horses"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "17 High Street",
+            "lat": 52.817364742968,
+            "lng": -1.877282565642,
+            "locality": "Abbots Bromley",
+            "name": "Coach & Horses, Abbots Bromley - Listed Coaching Inn",
+            "postcode": "WS15 3BN",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/124052"
+          },
+          "fsa": {
+            "difference_metres": 208.2,
+            "lat": 52.8180923461914,
+            "lng": -1.88013696670532,
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/1989246"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 208.2,
+            "lat": 52.8180923461914,
+            "lng": -1.88013696670532,
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/1989246"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "17 High Street",
+            "reference_coordinate": {
+              "lat": 52.817364742968,
+              "lng": -1.877282565642
+            },
+            "reference_locality": "Abbots Bromley",
+            "reference_name": "Coach & Horses, Abbots Bromley - Listed Coaching Inn",
+            "reference_postcode": "WS15 3BN",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/124052"
+          }
+        ],
+        "lat": 52.817364742968,
+        "lng": -1.877282565642,
+        "source": "camra-primary"
+      }
+    },
     "v-11bc49a7-dcc1-599f-90cf-8a904dfde143": {
       "aliases": [
         "barge|grimsby|dn31 1nh"
@@ -39896,14 +41226,13 @@
           "Hourglass",
           "Tutbury",
           "DE13 9LP",
-          52.8574362,
-          -1.685949
+          52.8573369,
+          -1.6858417
         ],
-        "date": "2026-11-27",
+        "date": "2027-01-02",
         "outcome": "named_listing"
       },
       "google_listing": {
-        "checked_at": "2026-11-27",
         "maps_url": "https://www.google.com/maps?cid=17860193985151182103",
         "matched_name": "The Hourglass, Tutbury",
         "place_name": "Tutbury",
@@ -40387,7 +41716,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Wirksworth",
@@ -40822,7 +42151,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Osmaston",
@@ -41028,7 +42357,7 @@
         "country": "England",
         "dispense": "H",
         "last": "2026 Q4",
-        "notes": "Regular guest (Sep 25)",
+        "notes": "",
         "pg": "Guest",
         "place_name": "Whitley Bay",
         "postcode": "NE26 2DT",
@@ -42918,8 +44247,8 @@
         "area": "Leicestershire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
-        "notes": "",
+        "last": "2026 Q4",
+        "notes": "AKA Crafty Baron",
         "pg": "Guest",
         "place_name": "Hinckley",
         "postcode": "LE10 0AZ",
@@ -44356,7 +45685,7 @@
         "area": "Gloucs & Bristol",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Bristol: Central",
@@ -46632,7 +47961,7 @@
         "area": "Staffordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Tamworth",
@@ -46847,8 +48176,8 @@
         "area": "South Yorkshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
-        "notes": "\"The bar staff hadn't heard of it when I called  during the summer\" (Oct 26)",
+        "last": "2026 Q4",
+        "notes": "",
         "pg": "Guest",
         "place_name": "Sheffield: Ecclesall Road",
         "postcode": "S11 8PR",
@@ -47740,10 +49069,10 @@
           "Somerville Club (PMC)",
           "Bristol: Bishopston",
           "BS7 9AD",
-          51.47524,
-          -2.589115
+          51.4753467,
+          -2.5891361
         ],
-        "date": "2026-12-03",
+        "date": "2027-01-02",
         "outcome": "ambiguous"
       },
       "listing": {
@@ -48192,7 +49521,7 @@
         "area": "Tyne and Wear",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Cullercoats",
@@ -49236,6 +50565,87 @@
           "venue_key": "railway|blackheath se3|se3 9le"
         },
         "source": "openstreetmap-gb-extract"
+      }
+    },
+    "v-193ca8ce-2b3c-5734-a483-0c8cc36e12f1": {
+      "aliases": [
+        "vicarage|holmes chapel|cw4 8ef"
+      ],
+      "current_key": "vicarage|holmes chapel|cw4 8ef",
+      "google_check": {
+        "binding": [
+          "Vicarage",
+          "Holmes Chapel",
+          "CW4 8EF",
+          53.20669789,
+          -2.364768744
+        ],
+        "date": "2027-01-02",
+        "outcome": "identity_conflict"
+      },
+      "listing": {
+        "area": "Cheshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Holmes Chapel",
+        "postcode": "CW4 8EF",
+        "pub_name": "Vicarage"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "Knutsford Road, Cranage",
+            "lat": 53.20669789,
+            "lng": -2.364768744,
+            "locality": "Holmes Chapel",
+            "name": "Vicarage Hotel, Holmes Chapel - Grade II Listed",
+            "postcode": "CW4 8EF",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/173493"
+          },
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 1,
+            "records_returned": 1,
+            "status": "no_name_match"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 1,
+            "records_returned": 1,
+            "status": "no_name_match"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "Knutsford Road, Cranage",
+            "reference_coordinate": {
+              "lat": 53.20669789,
+              "lng": -2.364768744
+            },
+            "reference_locality": "Holmes Chapel",
+            "reference_name": "Vicarage Hotel, Holmes Chapel - Grade II Listed",
+            "reference_postcode": "CW4 8EF",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/173493"
+          }
+        ],
+        "lat": 53.20669789,
+        "lng": -2.364768744,
+        "source": "camra-primary"
       }
     },
     "v-196f3701-3d8b-50c7-bb6a-0167ba6a6bfc": {
@@ -50356,7 +51766,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "\"regular guest\" (Dec 25)",
         "pg": "Guest",
         "place_name": "Kniveton",
@@ -51042,6 +52452,95 @@
         "source": "openstreetmap-gb-extract"
       }
     },
+    "v-1ca01bc7-f5f8-5ffc-87a7-e4679352e562": {
+      "aliases": [
+        "moorbrook|preston: moor park|pr1 1ru"
+      ],
+      "current_key": "moorbrook|preston: moor park|pr1 1ru",
+      "google_check": {
+        "binding": [
+          "Moorbrook",
+          "Preston: Moor Park",
+          "PR1 1RU",
+          53.76827,
+          -2.704424
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=16564247152593842675",
+        "place_name": "Preston: Moor Park",
+        "postcode": "PR1 1RU",
+        "pub_name": "Moorbrook"
+      },
+      "listing": {
+        "area": "Lancashire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Preston: Moor Park",
+        "postcode": "PR1 1RU",
+        "pub_name": "Moorbrook"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "370 North Rd",
+            "lat": 53.76827,
+            "lng": -2.704424,
+            "locality": "Preston",
+            "name": "Moorbrook, Preston - Wood-Fired Pizzas",
+            "postcode": "PR1 1RU",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/180514"
+          },
+          "fsa": {
+            "difference_metres": 205.2,
+            "lat": 53.766931,
+            "lng": -2.702275,
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/479859"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 205.2,
+            "lat": 53.766931,
+            "lng": -2.702275,
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/479859"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "370 North Rd",
+            "reference_coordinate": {
+              "lat": 53.76827,
+              "lng": -2.704424
+            },
+            "reference_locality": "Preston",
+            "reference_name": "Moorbrook, Preston - Wood-Fired Pizzas",
+            "reference_postcode": "PR1 1RU",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/180514"
+          }
+        ],
+        "lat": 53.76827,
+        "lng": -2.704424,
+        "source": "camra-primary"
+      }
+    },
     "v-1cc54278-a60b-52ae-9932-bc6fa1523f3c": {
       "aliases": [
         "wellington|stockport|sk1 3ru"
@@ -51117,7 +52616,7 @@
         "area": "Greater Manchester",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Stockport",
@@ -52391,7 +53890,7 @@
         "area": "Bedfordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "Bar open 7 days a week; memberships £5",
         "pg": "Guest",
         "place_name": "Barton le Clay",
@@ -53712,7 +55211,7 @@
         "country": "England",
         "dispense": "H",
         "last": "2026 Q2",
-        "notes": "",
+        "notes": "Quality warning Dec 26",
         "pg": "Perm",
         "place_name": "Lichfield",
         "postcode": "WS13 6LU",
@@ -59525,6 +61024,106 @@
         "source": "openstreetmap-gb-extract"
       }
     },
+    "v-28121549-6e44-5986-8c16-ba79d4d65266": {
+      "aliases": [
+        "george|twickenham tw1|tw1 3sn"
+      ],
+      "current_key": "george|twickenham tw1|tw1 3sn",
+      "google_check": {
+        "binding": [
+          "George",
+          "Twickenham TW1",
+          "TW1 3SN",
+          51.446056,
+          -0.328868
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=7617560967024862422",
+        "place_name": "Twickenham TW1",
+        "postcode": "TW1 3SN",
+        "pub_name": "George"
+      },
+      "listing": {
+        "area": "Greater London",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Twickenham TW1",
+        "postcode": "TW1 3SN",
+        "pub_name": "George"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "32 King Street",
+            "lat": 51.446056,
+            "lng": -0.328868,
+            "locality": "Twickenham",
+            "name": "George, Twickenham - Rotisserie Chicken Pub",
+            "postcode": "TW1 3SN",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/121920"
+          },
+          "fsa": {
+            "difference_metres": 14.2,
+            "lat": 51.4460987,
+            "lng": -0.3290618,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/1574778"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 14.2,
+            "lat": 51.4460987,
+            "lng": -0.3290618,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/1574778"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "32 King Street",
+            "reference_coordinate": {
+              "lat": 51.446056,
+              "lng": -0.328868
+            },
+            "reference_locality": "Twickenham",
+            "reference_name": "George, Twickenham - Rotisserie Chicken Pub",
+            "reference_postcode": "TW1 3SN",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/121920"
+          },
+          {
+            "checked_at": "2027-01-02",
+            "match": "supporting_name_and_full_postcode_agreement",
+            "reference_coordinate": {
+              "lat": 51.4460987,
+              "lng": -0.3290618
+            },
+            "reference_postcode": "TW1 3SN",
+            "source": "food-standards-agency-fhrs",
+            "url": "https://ratings.food.gov.uk/business/1574778"
+          }
+        ],
+        "lat": 51.446056,
+        "lng": -0.328868,
+        "source": "camra-primary"
+      }
+    },
     "v-282b4121-c19d-51ad-bb24-ee3aa2de5f0d": {
       "aliases": [
         "fat cat|norwich|nr2 4na"
@@ -64561,7 +66160,7 @@
         "area": "Leicestershire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Whitwick",
@@ -65658,7 +67257,7 @@
         "area": "Nottinghamshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Beeston",
@@ -66192,6 +67791,96 @@
         "source": "openstreetmap-gb-extract"
       }
     },
+    "v-2f35af4e-d537-5e57-ba26-7ccc19790181": {
+      "aliases": [
+        "cavendish arms|doveridge|de6 5jr"
+      ],
+      "current_key": "cavendish arms|doveridge|de6 5jr",
+      "google_check": {
+        "binding": [
+          "Cavendish Arms",
+          "Doveridge",
+          "DE6 5JR",
+          52.906846,
+          -1.827335
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=6916581070698448582",
+        "matched_name": "The Cavendish Arms, Doveridge",
+        "place_name": "Doveridge",
+        "postcode": "DE6 5JR",
+        "pub_name": "Cavendish Arms"
+      },
+      "listing": {
+        "area": "Derbyshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Doveridge",
+        "postcode": "DE6 5JR",
+        "pub_name": "Cavendish Arms"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "Derby Road",
+            "lat": 52.906846,
+            "lng": -1.827335,
+            "locality": "Doveridge",
+            "name": "Cavendish Arms, Doveridge - Grade II Listed Pub",
+            "postcode": "DE6 5JR",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/128005"
+          },
+          "fsa": {
+            "difference_metres": 161.4,
+            "lat": 52.906042,
+            "lng": -1.825332,
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/1626655"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 161.4,
+            "lat": 52.906042,
+            "lng": -1.825332,
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/1626655"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "Derby Road",
+            "reference_coordinate": {
+              "lat": 52.906846,
+              "lng": -1.827335
+            },
+            "reference_locality": "Doveridge",
+            "reference_name": "Cavendish Arms, Doveridge - Grade II Listed Pub",
+            "reference_postcode": "DE6 5JR",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/128005"
+          }
+        ],
+        "lat": 52.906846,
+        "lng": -1.827335,
+        "source": "camra-primary"
+      }
+    },
     "v-2f5fa0c4-f889-5bd4-add9-86ce087a2f02": {
       "aliases": [
         "bucknall bowling & recreation club|stoke: bucknall|st2 7ab"
@@ -66490,9 +68179,9 @@
         "area": "Staffordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
-        "pg": "Guest",
+        "pg": "Perm",
         "place_name": "Stoke: Milton",
         "postcode": "ST2 7AQ",
         "pub_name": "Travellers Rest"
@@ -68191,8 +69880,8 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
-        "notes": "",
+        "last": "2026 Q4",
+        "notes": "\"on when we can get it\" (Dec 26)",
         "pg": "Perm",
         "place_name": "Shardlow",
         "postcode": "DE72 2GP",
@@ -69008,7 +70697,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Wirksworth",
@@ -69695,6 +71384,93 @@
         "source": "reviewed-premises-location"
       }
     },
+    "v-32ebbc41-4ae0-54fe-886f-e2234c6fee70": {
+      "aliases": [
+        "winchester|hebden bridge|hx7 8ah"
+      ],
+      "current_key": "winchester|hebden bridge|hx7 8ah",
+      "google_check": {
+        "binding": [
+          "Winchester",
+          "Hebden Bridge",
+          "HX7 8AH",
+          53.740906599475,
+          -2.011159290453
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=4303301352735895810",
+        "place_name": "Hebden Bridge",
+        "postcode": "HX7 8AH",
+        "pub_name": "Winchester"
+      },
+      "listing": {
+        "area": "West Yorkshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Hebden Bridge",
+        "postcode": "HX7 8AH",
+        "pub_name": "Winchester"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "New Oxford House, Albert Street",
+            "lat": 53.740906599475,
+            "lng": -2.011159290453,
+            "locality": "Hebden Bridge",
+            "name": "Winchester, Hebden Bridge - Retro Micro Pub",
+            "postcode": "HX7 8AH",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/200524"
+          },
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 7,
+            "records_returned": 7,
+            "status": "no_name_match"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 7,
+            "records_returned": 7,
+            "status": "no_name_match"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "New Oxford House, Albert Street",
+            "reference_coordinate": {
+              "lat": 53.740906599475,
+              "lng": -2.011159290453
+            },
+            "reference_locality": "Hebden Bridge",
+            "reference_name": "Winchester, Hebden Bridge - Retro Micro Pub",
+            "reference_postcode": "HX7 8AH",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/200524"
+          }
+        ],
+        "lat": 53.740906599475,
+        "lng": -2.011159290453,
+        "source": "camra-primary"
+      }
+    },
     "v-332c5a72-f29e-521a-954a-c50cdfa69b60": {
       "aliases": [
         "roebuck|warwick|cv34 4hu"
@@ -70331,6 +72107,87 @@
         "source": "reviewed-premises-location"
       }
     },
+    "v-34400729-18ae-56af-92a7-768c9a342413": {
+      "aliases": [
+        "cuckoo bush|gotham|ng11 0jl"
+      ],
+      "current_key": "cuckoo bush|gotham|ng11 0jl",
+      "google_check": {
+        "binding": [
+          "Cuckoo Bush",
+          "Gotham",
+          "NG11 0JL",
+          52.86642,
+          -1.205334
+        ],
+        "date": "2027-01-02",
+        "outcome": "identity_conflict"
+      },
+      "listing": {
+        "area": "Nottinghamshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Perm",
+        "place_name": "Gotham",
+        "postcode": "NG11 0JL",
+        "pub_name": "Cuckoo Bush"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "Leake Road",
+            "lat": 52.86642,
+            "lng": -1.205334,
+            "locality": "Gotham",
+            "name": "Cuckoo Bush Inn, Gotham - Beamed Inn with Snug",
+            "postcode": "NG11 0JL",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/162842"
+          },
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 0,
+            "records_returned": 0,
+            "status": "no_postcode_match"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 0,
+            "records_returned": 0,
+            "status": "no_postcode_match"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "Leake Road",
+            "reference_coordinate": {
+              "lat": 52.86642,
+              "lng": -1.205334
+            },
+            "reference_locality": "Gotham",
+            "reference_name": "Cuckoo Bush Inn, Gotham - Beamed Inn with Snug",
+            "reference_postcode": "NG11 0JL",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/162842"
+          }
+        ],
+        "lat": 52.86642,
+        "lng": -1.205334,
+        "source": "camra-primary"
+      }
+    },
     "v-3475b2ff-bed7-56ce-88ef-d024ff70524b": {
       "aliases": [
         "loose cannon|newark|ng24 1an"
@@ -70405,7 +72262,7 @@
         "area": "Nottinghamshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Newark",
@@ -71674,7 +73531,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Ashbourne",
@@ -73476,7 +75333,7 @@
         "area": "Leicestershire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q3",
         "notes": "",
         "pg": "Guest",
         "place_name": "Countesthorpe",
@@ -74283,14 +76140,13 @@
           "Blue Bell",
           "Ashby-de-la-Zouch",
           "LE65 2JG",
-          52.7505340576172,
-          -1.4747439622879
+          52.7505335,
+          -1.4745478
         ],
-        "date": "2026-11-27",
+        "date": "2027-01-02",
         "outcome": "named_listing"
       },
       "google_listing": {
-        "checked_at": "2026-11-27",
         "maps_url": "https://www.google.com/maps?cid=115439276799970593",
         "matched_name": "The Blue Bell Inn",
         "place_name": "Ashby-de-la-Zouch",
@@ -76075,6 +77931,95 @@
         "source": "openstreetmap-gb-extract"
       }
     },
+    "v-3aa217ae-56c1-52c0-aa6c-7b9542533aae": {
+      "aliases": [
+        "ale wagon|leicester: central|le1 1re"
+      ],
+      "current_key": "ale wagon|leicester: central|le1 1re",
+      "google_check": {
+        "binding": [
+          "Ale Wagon",
+          "Leicester: Central",
+          "LE1 1RE",
+          52.634170532227,
+          -1.1288859844208
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=13987855982937651412",
+        "place_name": "Leicester: Central",
+        "postcode": "LE1 1RE",
+        "pub_name": "Ale Wagon"
+      },
+      "listing": {
+        "area": "Leicestershire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Leicester: Central",
+        "postcode": "LE1 1RE",
+        "pub_name": "Ale Wagon"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "27 Rutland Street",
+            "lat": 52.634170532227,
+            "lng": -1.1288859844208,
+            "locality": "Leicester",
+            "name": "Ale Wagon, Leicester - 1930s Interior Pub",
+            "postcode": "LE1 1RE",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/173720"
+          },
+          "fsa": {
+            "difference_metres": 73.8,
+            "lat": 52.634563,
+            "lng": -1.128005,
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/91240"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 73.8,
+            "lat": 52.634563,
+            "lng": -1.128005,
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/91240"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "27 Rutland Street",
+            "reference_coordinate": {
+              "lat": 52.634170532227,
+              "lng": -1.1288859844208
+            },
+            "reference_locality": "Leicester",
+            "reference_name": "Ale Wagon, Leicester - 1930s Interior Pub",
+            "reference_postcode": "LE1 1RE",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/173720"
+          }
+        ],
+        "lat": 52.634170532227,
+        "lng": -1.1288859844208,
+        "source": "camra-primary"
+      }
+    },
     "v-3acebbc1-6350-590f-b5f3-e933c8e984a0": {
       "aliases": [
         "philharmonic dining rooms|liverpool: central|l1 9bx"
@@ -77535,7 +79480,7 @@
         "area": "Staffordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Teanford",
@@ -77736,7 +79681,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q3",
         "notes": "",
         "pg": "Guest",
         "place_name": "Crich",
@@ -86265,6 +88210,181 @@
         "source": "food-standards-agency-fhrs"
       }
     },
+    "v-477176f1-1867-587a-9b3c-ca0f363aa419": {
+      "aliases": [
+        "coopers arms|pewsey|sn9 5bl"
+      ],
+      "current_key": "coopers arms|pewsey|sn9 5bl",
+      "google_check": {
+        "binding": [
+          "Coopers Arms",
+          "Pewsey",
+          "SN9 5BL",
+          51.33816,
+          -1.759504
+        ],
+        "date": "2027-01-02",
+        "outcome": "ambiguous"
+      },
+      "listing": {
+        "area": "Wiltshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Pewsey",
+        "postcode": "SN9 5BL",
+        "pub_name": "Coopers Arms"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "37-39 Ball Road",
+            "lat": 51.33816,
+            "lng": -1.759504,
+            "locality": "Pewsey",
+            "name": "Coopers Arms, Pewsey - Thatched Live Music Pub",
+            "postcode": "SN9 5BL",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/138619"
+          },
+          "fsa": {
+            "difference_metres": 8.9,
+            "lat": 51.3380839,
+            "lng": -1.7595457,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/260293"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 8.9,
+            "lat": 51.3380839,
+            "lng": -1.7595457,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/260293"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "37-39 Ball Road",
+            "reference_coordinate": {
+              "lat": 51.33816,
+              "lng": -1.759504
+            },
+            "reference_locality": "Pewsey",
+            "reference_name": "Coopers Arms, Pewsey - Thatched Live Music Pub",
+            "reference_postcode": "SN9 5BL",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/138619"
+          },
+          {
+            "checked_at": "2027-01-02",
+            "match": "supporting_name_and_full_postcode_agreement",
+            "reference_coordinate": {
+              "lat": 51.3380839,
+              "lng": -1.7595457
+            },
+            "reference_postcode": "SN9 5BL",
+            "source": "food-standards-agency-fhrs",
+            "url": "https://ratings.food.gov.uk/business/260293"
+          }
+        ],
+        "lat": 51.33816,
+        "lng": -1.759504,
+        "source": "camra-primary"
+      }
+    },
+    "v-47f63c60-8387-53b8-86f7-f89beb6284fc": {
+      "aliases": [
+        "bacchus|birmingham: central|b2 4jh"
+      ],
+      "current_key": "bacchus|birmingham: central|b2 4jh",
+      "google_check": {
+        "binding": [
+          "Bacchus",
+          "Birmingham: Central",
+          "B2 4JH",
+          52.47878,
+          -1.89881
+        ],
+        "date": "2027-01-02",
+        "outcome": "identity_conflict"
+      },
+      "listing": {
+        "area": "West Midlands",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Birmingham: Central",
+        "postcode": "B2 4JH",
+        "pub_name": "Bacchus"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "Burlington Arcade, New Street",
+            "lat": 52.47878,
+            "lng": -1.89881,
+            "locality": "Birmingham",
+            "name": "Bacchus Bar, Birmingham - Historic Seating Areas",
+            "postcode": "B2 4JH",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/121202"
+          },
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 3,
+            "records_returned": 3,
+            "status": "no_name_match"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 3,
+            "records_returned": 3,
+            "status": "no_name_match"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "Burlington Arcade, New Street",
+            "reference_coordinate": {
+              "lat": 52.47878,
+              "lng": -1.89881
+            },
+            "reference_locality": "Birmingham",
+            "reference_name": "Bacchus Bar, Birmingham - Historic Seating Areas",
+            "reference_postcode": "B2 4JH",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/121202"
+          }
+        ],
+        "lat": 52.47878,
+        "lng": -1.89881,
+        "source": "camra-primary"
+      }
+    },
     "v-480b4393-e759-5c8f-b5a9-025e3248e323": {
       "aliases": [
         "sycamore inn|matlock|de4 3hz"
@@ -86862,7 +88982,7 @@
         "area": "Merseyside",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Hoylake",
@@ -87445,6 +89565,106 @@
         "source": "camra-pubs-location-audit"
       }
     },
+    "v-49376e9d-75d3-567e-b1da-d77825f84cfc": {
+      "aliases": [
+        "whispering oak|clipstone|ng21 9aa"
+      ],
+      "current_key": "whispering oak|clipstone|ng21 9aa",
+      "google_check": {
+        "binding": [
+          "Whispering Oak",
+          "Clipstone",
+          "NG21 9AA",
+          53.159825,
+          -1.125405
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=1520403424896704301",
+        "place_name": "Clipstone",
+        "postcode": "NG21 9AA",
+        "pub_name": "Whispering Oak"
+      },
+      "listing": {
+        "area": "Nottinghamshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Perm",
+        "place_name": "Clipstone",
+        "postcode": "NG21 9AA",
+        "pub_name": "Whispering Oak"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "157 Mansfield Road",
+            "lat": 53.159825,
+            "lng": -1.125405,
+            "locality": "Clipstone",
+            "name": "Whispering Oak, Clipstone - Real Ale Micropub",
+            "postcode": "NG21 9AA",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/200520"
+          },
+          "fsa": {
+            "difference_metres": 4.3,
+            "lat": 53.1597895,
+            "lng": -1.1254311,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/2014167"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 4.3,
+            "lat": 53.1597895,
+            "lng": -1.1254311,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/2014167"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "157 Mansfield Road",
+            "reference_coordinate": {
+              "lat": 53.159825,
+              "lng": -1.125405
+            },
+            "reference_locality": "Clipstone",
+            "reference_name": "Whispering Oak, Clipstone - Real Ale Micropub",
+            "reference_postcode": "NG21 9AA",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/200520"
+          },
+          {
+            "checked_at": "2027-01-02",
+            "match": "supporting_name_and_full_postcode_agreement",
+            "reference_coordinate": {
+              "lat": 53.1597895,
+              "lng": -1.1254311
+            },
+            "reference_postcode": "NG21 9AA",
+            "source": "food-standards-agency-fhrs",
+            "url": "https://ratings.food.gov.uk/business/2014167"
+          }
+        ],
+        "lat": 53.159825,
+        "lng": -1.125405,
+        "source": "camra-primary"
+      }
+    },
     "v-494b3af4-e3ee-5247-ac00-5a6740924868": {
       "aliases": [
         "unicorn|manchester: central|m4 1pn"
@@ -87532,7 +89752,7 @@
         "country": "England",
         "dispense": "H",
         "last": "2026 Q3",
-        "notes": "Regular quality warnings",
+        "notes": "",
         "pg": "Guest",
         "place_name": "Manchester: Central",
         "postcode": "M4 1PN",
@@ -87817,11 +90037,22 @@
         "miners arms|meliden|ll19 8la"
       ],
       "current_key": "miners arms|meliden|ll19 8la",
+      "google_check": {
+        "binding": [
+          "Miners Arms",
+          "Meliden",
+          "LL19 8LA",
+          53.31716198947369,
+          -3.408864205263158
+        ],
+        "date": "2027-01-02",
+        "outcome": "identity_conflict"
+      },
       "listing": {
-        "area": "North-West Wales",
+        "area": "North Wales",
         "country": "Wales",
         "dispense": "H",
-        "last": "2025 Q4",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Meliden",
@@ -88340,6 +90571,93 @@
           "venue_key": "ketton ox|yarm|ts15 9au"
         },
         "source": "openstreetmap-gb-extract"
+      }
+    },
+    "v-4a93fcd5-e451-5e3d-8afa-07246eb7cb7f": {
+      "aliases": [
+        "spread eagle|uttoxeter|st14 8hn"
+      ],
+      "current_key": "spread eagle|uttoxeter|st14 8hn",
+      "google_check": {
+        "binding": [
+          "Spread Eagle",
+          "Uttoxeter",
+          "ST14 8HN",
+          52.898001,
+          -1.863098
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=9520294823198137456",
+        "place_name": "Uttoxeter",
+        "postcode": "ST14 8HN",
+        "pub_name": "Spread Eagle"
+      },
+      "listing": {
+        "area": "Staffordshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Uttoxeter",
+        "postcode": "ST14 8HN",
+        "pub_name": "Spread Eagle"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "2 Market place",
+            "lat": 52.898001,
+            "lng": -1.863098,
+            "locality": "Uttoxeter",
+            "name": "Spread Eagle, Uttoxeter - Traditional Pub",
+            "postcode": "ST14 8HN",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/200601"
+          },
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 2,
+            "records_returned": 2,
+            "status": "no_name_match"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 2,
+            "records_returned": 2,
+            "status": "no_name_match"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "2 Market place",
+            "reference_coordinate": {
+              "lat": 52.898001,
+              "lng": -1.863098
+            },
+            "reference_locality": "Uttoxeter",
+            "reference_name": "Spread Eagle, Uttoxeter - Traditional Pub",
+            "reference_postcode": "ST14 8HN",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/200601"
+          }
+        ],
+        "lat": 52.898001,
+        "lng": -1.863098,
+        "source": "camra-primary"
       }
     },
     "v-4ac48ba1-f454-50cb-a1e9-a069589c6d0c": {
@@ -89104,7 +91422,7 @@
         "area": "Devon",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Barnstaple",
@@ -91454,7 +93772,7 @@
         "area": "Leicestershire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Thrussington",
@@ -91704,7 +94022,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Derby: Central",
@@ -94263,7 +96581,7 @@
         "area": "Lancashire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Blackpool:Merton",
@@ -95276,9 +97594,9 @@
         "area": "Staffordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q3",
         "notes": "",
-        "pg": "Guest",
+        "pg": "Perm",
         "place_name": "Foxt",
         "postcode": "ST10 2HN",
         "pub_name": "Fox and Goose"
@@ -95897,7 +98215,7 @@
         "area": "Warwickshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Meriden",
@@ -97189,14 +99507,13 @@
           "Cardigan Bowls Club (PMC)",
           "Cardigan",
           "SA43 1PH",
-          null,
-          null
+          52.0873919,
+          -4.6543211
         ],
-        "date": "2026-12-03",
+        "date": "2027-01-02",
         "outcome": "named_listing"
       },
       "google_listing": {
-        "checked_at": "2026-12-08",
         "maps_url": "https://www.google.com/maps?cid=4439654293868520770",
         "place_name": "Cardigan",
         "postcode": "SA43 1PH",
@@ -98464,8 +100781,8 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
-        "notes": "",
+        "last": "2026 Q4",
+        "notes": "members club but non members welcome",
         "pg": "Perm",
         "place_name": "Swadlincote: Central",
         "postcode": "DE11 0AN",
@@ -102712,7 +105029,7 @@
         "area": "Greater Manchester",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Oldham",
@@ -104430,7 +106747,7 @@
         "area": "Greater London",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Borough SE1",
@@ -105046,7 +107363,7 @@
         "area": "Lincolnshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Market Deeping",
@@ -107058,7 +109375,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Derby: Chaddesden",
@@ -108656,7 +110973,7 @@
         "area": "Lancashire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q2",
         "notes": "",
         "pg": "Guest",
         "place_name": "Blackpool: North Shore",
@@ -109389,9 +111706,9 @@
         "area": "North Wales",
         "country": "Wales",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
-        "pg": "Guest",
+        "pg": "Perm",
         "place_name": "Four Mile Bridge (Anglesey)",
         "postcode": "LL65 2EZ",
         "pub_name": "Anchorage Hotel"
@@ -111740,7 +114057,7 @@
         "area": "Greater London",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Soho W1B",
@@ -115503,6 +117820,187 @@
         "source": "openstreetmap-gb-extract"
       }
     },
+    "v-662cdcc6-25b5-5d1a-9a03-94c9ad5ba463": {
+      "aliases": [
+        "queens head|belper: central|de56 1ff"
+      ],
+      "current_key": "queens head|belper: central|de56 1ff",
+      "google_check": {
+        "binding": [
+          "Queens Head",
+          "Belper: Central",
+          "DE56 1FF",
+          53.02791,
+          -1.476191
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=9422758103534861190",
+        "place_name": "Belper: Central",
+        "postcode": "DE56 1FF",
+        "pub_name": "Queens Head"
+      },
+      "listing": {
+        "area": "Derbyshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Perm",
+        "place_name": "Belper: Central",
+        "postcode": "DE56 1FF",
+        "pub_name": "Queens Head"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "29 Chesterfield Road",
+            "lat": 53.02791,
+            "lng": -1.476191,
+            "locality": "Belper",
+            "name": "Queen's Head, Belper - Pub with Library",
+            "postcode": "DE56 1FF",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/113225"
+          },
+          "fsa": {
+            "difference_metres": 41.9,
+            "lat": 53.028287,
+            "lng": -1.476194,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/1058"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 41.9,
+            "lat": 53.028287,
+            "lng": -1.476194,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/1058"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "29 Chesterfield Road",
+            "reference_coordinate": {
+              "lat": 53.02791,
+              "lng": -1.476191
+            },
+            "reference_locality": "Belper",
+            "reference_name": "Queen's Head, Belper - Pub with Library",
+            "reference_postcode": "DE56 1FF",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/113225"
+          },
+          {
+            "checked_at": "2027-01-02",
+            "match": "supporting_name_and_full_postcode_agreement",
+            "reference_coordinate": {
+              "lat": 53.028287,
+              "lng": -1.476194
+            },
+            "reference_postcode": "DE56 1FF",
+            "source": "food-standards-agency-fhrs",
+            "url": "https://ratings.food.gov.uk/business/1058"
+          }
+        ],
+        "lat": 53.02791,
+        "lng": -1.476191,
+        "source": "camra-primary"
+      }
+    },
+    "v-663c4cf4-7be1-59ff-8129-c087c32743f9": {
+      "aliases": [
+        "scale and feather|hull|hu1 1lf"
+      ],
+      "current_key": "scale and feather|hull|hu1 1lf",
+      "google_check": {
+        "binding": [
+          "Scale and Feather",
+          "Hull",
+          "HU1 1LF",
+          53.742781,
+          -0.332576
+        ],
+        "date": "2027-01-02",
+        "outcome": "identity_conflict"
+      },
+      "listing": {
+        "area": "East Yorkshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Hull",
+        "postcode": "HU1 1LF",
+        "pub_name": "Scale and Feather"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "21 Scale Lane",
+            "lat": 53.742781,
+            "lng": -0.332576,
+            "locality": "Hull",
+            "name": "Scale & Feather, Hull - Changing Cask Ales",
+            "postcode": "HU1 1LF",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/181304"
+          },
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 3,
+            "records_returned": 3,
+            "status": "no_name_match"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 3,
+            "records_returned": 3,
+            "status": "no_name_match"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "21 Scale Lane",
+            "reference_coordinate": {
+              "lat": 53.742781,
+              "lng": -0.332576
+            },
+            "reference_locality": "Hull",
+            "reference_name": "Scale & Feather, Hull - Changing Cask Ales",
+            "reference_postcode": "HU1 1LF",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/181304"
+          }
+        ],
+        "lat": 53.742781,
+        "lng": -0.332576,
+        "source": "camra-primary"
+      }
+    },
     "v-66582948-f965-5055-a152-8fd9f212bdb6": {
       "aliases": [
         "black horse|endon|st9 9ba"
@@ -118060,7 +120558,7 @@
         "area": "North Yorkshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Skipton",
@@ -118392,6 +120890,93 @@
           "venue_key": "globe|liverpool: central|l1 1hw"
         },
         "source": "camra-and-fhrs"
+      }
+    },
+    "v-6955ac05-6318-5aee-a6eb-96cf04d0d0d2": {
+      "aliases": [
+        "california|belmont|sm2 5su"
+      ],
+      "current_key": "california|belmont|sm2 5su",
+      "google_check": {
+        "binding": [
+          "California",
+          "Belmont",
+          "SM2 5SU",
+          51.344228,
+          -0.197312
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=13247342721090085759",
+        "place_name": "Belmont",
+        "postcode": "SM2 5SU",
+        "pub_name": "California"
+      },
+      "listing": {
+        "area": "Surrey",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Belmont",
+        "postcode": "SM2 5SU",
+        "pub_name": "California"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "267 Brighton Road",
+            "lat": 51.344228,
+            "lng": -0.197312,
+            "locality": "Belmont",
+            "name": "California, Belmont - Pub with Terraced Garden",
+            "postcode": "SM2 5SU",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/141625"
+          },
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 1,
+            "records_returned": 1,
+            "status": "no_name_match"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 1,
+            "records_returned": 1,
+            "status": "no_name_match"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "267 Brighton Road",
+            "reference_coordinate": {
+              "lat": 51.344228,
+              "lng": -0.197312
+            },
+            "reference_locality": "Belmont",
+            "reference_name": "California, Belmont - Pub with Terraced Garden",
+            "reference_postcode": "SM2 5SU",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/141625"
+          }
+        ],
+        "lat": 51.344228,
+        "lng": -0.197312,
+        "source": "camra-primary"
       }
     },
     "v-696657d8-51ba-5487-b16e-7f3546bfd125": {
@@ -120393,7 +122978,7 @@
         "area": "Cheshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q2",
         "notes": "",
         "pg": "Guest",
         "place_name": "Congleton",
@@ -121287,7 +123872,7 @@
         "area": "Leicestershire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Newton Burgoland",
@@ -122429,10 +125014,10 @@
           "Ancient Oak",
           "Preston: Cottam",
           "PR4 0NZ",
-          53.784944371527,
-          -2.752921050262
+          53.7850111,
+          -2.7530389
         ],
-        "date": "2026-12-03",
+        "date": "2027-01-02",
         "outcome": "named_listing"
       },
       "google_listing": {
@@ -123475,9 +126060,9 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
-        "pg": "Guest",
+        "pg": "Perm",
         "place_name": "Nether Heage",
         "postcode": "DE56 2AT",
         "pub_name": "Spanker"
@@ -124623,7 +127208,7 @@
         "area": "Cambridgeshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Cambridge",
@@ -125253,6 +127838,100 @@
         "source": "openstreetmap-gb-extract"
       }
     },
+    "v-6fd04fcf-ba11-5f0e-9f88-85b8109c39ca": {
+      "aliases": [
+        "masons|mickleover|de3 0dl"
+      ],
+      "current_key": "masons|mickleover|de3 0dl",
+      "google_check": {
+        "binding": [
+          "Masons",
+          "Mickleover",
+          "DE3 0DL",
+          52.903777,
+          -1.545931
+        ],
+        "date": "2027-01-02",
+        "outcome": "identity_conflict"
+      },
+      "listing": {
+        "area": "Derbyshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Perm",
+        "place_name": "Mickleover",
+        "postcode": "DE3 0DL",
+        "pub_name": "Masons"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "1 Etwall Road",
+            "lat": 52.903777,
+            "lng": -1.545931,
+            "locality": "Derby",
+            "name": "Mason's, Derby - Traditional 17th-Century Pub",
+            "postcode": "DE3 0DL",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/143251"
+          },
+          "fsa": {
+            "difference_metres": 21.8,
+            "lat": 52.9038495,
+            "lng": -1.5462327,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/1499145"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 21.8,
+            "lat": 52.9038495,
+            "lng": -1.5462327,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/1499145"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "1 Etwall Road",
+            "reference_coordinate": {
+              "lat": 52.903777,
+              "lng": -1.545931
+            },
+            "reference_locality": "Derby",
+            "reference_name": "Mason's, Derby - Traditional 17th-Century Pub",
+            "reference_postcode": "DE3 0DL",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/143251"
+          },
+          {
+            "checked_at": "2027-01-02",
+            "match": "supporting_name_and_full_postcode_agreement",
+            "reference_coordinate": {
+              "lat": 52.9038495,
+              "lng": -1.5462327
+            },
+            "reference_postcode": "DE3 0DL",
+            "source": "food-standards-agency-fhrs",
+            "url": "https://ratings.food.gov.uk/business/1499145"
+          }
+        ],
+        "lat": 52.903777,
+        "lng": -1.545931,
+        "source": "camra-primary"
+      }
+    },
     "v-6fea27f6-7647-5469-a118-d1f310b732be": {
       "aliases": [
         "red lion|cheddleton|st13 7hn"
@@ -125327,9 +128006,9 @@
         "area": "Staffordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
-        "pg": "Guest",
+        "pg": "Perm",
         "place_name": "Cheddleton",
         "postcode": "ST13 7HN",
         "pub_name": "Red Lion"
@@ -126308,7 +128987,7 @@
         "area": "Leicestershire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Measham",
@@ -127545,7 +130224,7 @@
         "area": "East Yorkshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Pocklington",
@@ -128151,7 +130830,7 @@
         "warnings": []
       },
       "listing": {
-        "area": "Essex",
+        "area": "Durham",
         "country": "England",
         "dispense": "H",
         "last": "2026 Q3",
@@ -130832,7 +133511,7 @@
         "area": "Greater London",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Brentford TW8",
@@ -131090,7 +133769,7 @@
         "area": "Leicestershire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Melton Mowbray",
@@ -131820,6 +134499,100 @@
           "venue_key": "stretton social club (pmc)|stretton|de13 0du"
         },
         "source": "camra-pubs-location-audit"
+      }
+    },
+    "v-77b7ad13-d050-5b69-b096-ebf6be944af8": {
+      "aliases": [
+        "toby carvery|loughborough|le11 3hu"
+      ],
+      "current_key": "toby carvery|loughborough|le11 3hu",
+      "google_check": {
+        "binding": [
+          "Toby Carvery",
+          "Loughborough",
+          "LE11 3HU",
+          52.76278953335,
+          -1.221901810837
+        ],
+        "date": "2027-01-02",
+        "outcome": "identity_conflict"
+      },
+      "listing": {
+        "area": "Leicestershire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "AKA Forest Gate",
+        "pg": "Guest",
+        "place_name": "Loughborough",
+        "postcode": "LE11 3HU",
+        "pub_name": "Toby Carvery"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "Forest Road",
+            "lat": 52.76278953335,
+            "lng": -1.221901810837,
+            "locality": "Loughborough",
+            "name": "Toby Carvery, Loughborough - Large Food-Based Pub",
+            "postcode": "LE11 3HU",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/171192"
+          },
+          "fsa": {
+            "difference_metres": 48.6,
+            "lat": 52.762634,
+            "lng": -1.222577,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/42282"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 48.6,
+            "lat": 52.762634,
+            "lng": -1.222577,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/42282"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "Forest Road",
+            "reference_coordinate": {
+              "lat": 52.76278953335,
+              "lng": -1.221901810837
+            },
+            "reference_locality": "Loughborough",
+            "reference_name": "Toby Carvery, Loughborough - Large Food-Based Pub",
+            "reference_postcode": "LE11 3HU",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/171192"
+          },
+          {
+            "checked_at": "2027-01-02",
+            "match": "supporting_name_and_full_postcode_agreement",
+            "reference_coordinate": {
+              "lat": 52.762634,
+              "lng": -1.222577
+            },
+            "reference_postcode": "LE11 3HU",
+            "source": "food-standards-agency-fhrs",
+            "url": "https://ratings.food.gov.uk/business/42282"
+          }
+        ],
+        "lat": 52.76278953335,
+        "lng": -1.221901810837,
+        "source": "camra-primary"
       }
     },
     "v-77bfd415-1ea1-52ef-8f2d-e150d84689bf": {
@@ -135448,7 +138221,7 @@
         "country": "England",
         "dispense": "H",
         "last": "2026 Q3",
-        "notes": "Reported closed Nov 26, keeping on list as likely re-open",
+        "notes": "Reported closed Nov 26, keeping on list as likely re-open in 27 Q1",
         "pg": "Perm",
         "place_name": "Derby: Central",
         "postcode": "DE1 3DL",
@@ -136349,7 +139122,7 @@
         "area": "Staffordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Leek",
@@ -138815,14 +141588,13 @@
           "Curfew Inn",
           "Bath",
           "BA1 5DG",
-          51.389849,
-          -2.357052
+          51.3899428,
+          -2.357051
         ],
-        "date": "2026-11-27",
+        "date": "2027-01-02",
         "outcome": "named_listing"
       },
       "google_listing": {
-        "checked_at": "2026-11-27",
         "maps_url": "https://www.google.com/maps?cid=4719551450553931259",
         "matched_name": "The Curfew - Bath",
         "place_name": "Bath",
@@ -142211,7 +144983,7 @@
         "area": "Merseyside",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Liverpool: Crosby",
@@ -146682,7 +149454,7 @@
         "area": "Oxfordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q3",
         "notes": "",
         "pg": "Guest",
         "place_name": "Wallingford",
@@ -148125,7 +150897,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Lullington",
@@ -149460,6 +152232,106 @@
         "source": "openstreetmap-gb-extract"
       }
     },
+    "v-87f2555b-1f81-59af-8569-7d06773cf8fa": {
+      "aliases": [
+        "branston arms|burton u-t: central|de14 3dd"
+      ],
+      "current_key": "branston arms|burton u-t: central|de14 3dd",
+      "google_check": {
+        "binding": [
+          "Branston Arms",
+          "Burton U-T: Central",
+          "DE14 3DD",
+          52.7916,
+          -1.6436
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=11651761657489336193",
+        "place_name": "Burton U-T: Central",
+        "postcode": "DE14 3DD",
+        "pub_name": "Branston Arms"
+      },
+      "listing": {
+        "area": "Staffordshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Perm",
+        "place_name": "Burton U-T: Central",
+        "postcode": "DE14 3DD",
+        "pub_name": "Branston Arms"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "115 Branston Road",
+            "lat": 52.7916,
+            "lng": -1.6436,
+            "locality": "Burton upon Trent",
+            "name": "Branston Arms, Burton upon Trent - Community Local",
+            "postcode": "DE14 3DD",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/124065"
+          },
+          "fsa": {
+            "difference_metres": 12.2,
+            "lat": 52.7915411,
+            "lng": -1.6434465,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/1935830"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 12.2,
+            "lat": 52.7915411,
+            "lng": -1.6434465,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/1935830"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "115 Branston Road",
+            "reference_coordinate": {
+              "lat": 52.7916,
+              "lng": -1.6436
+            },
+            "reference_locality": "Burton upon Trent",
+            "reference_name": "Branston Arms, Burton upon Trent - Community Local",
+            "reference_postcode": "DE14 3DD",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/124065"
+          },
+          {
+            "checked_at": "2027-01-02",
+            "match": "supporting_name_and_full_postcode_agreement",
+            "reference_coordinate": {
+              "lat": 52.7915411,
+              "lng": -1.6434465
+            },
+            "reference_postcode": "DE14 3DD",
+            "source": "food-standards-agency-fhrs",
+            "url": "https://ratings.food.gov.uk/business/1935830"
+          }
+        ],
+        "lat": 52.7916,
+        "lng": -1.6436,
+        "source": "camra-primary"
+      }
+    },
     "v-8802e318-5783-5125-b7fb-eba44264f1dc": {
       "aliases": [
         "white horse|oxford: central|ox1 3bb"
@@ -149534,9 +152406,9 @@
         "area": "Oxfordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
-        "notes": "",
-        "pg": "Perm",
+        "last": "2026 Q4",
+        "notes": "\"Lady behind the bar said it's on semi-permenant\" (Dec 26)",
+        "pg": "Guest",
         "place_name": "Oxford: Central",
         "postcode": "OX1 3BB",
         "pub_name": "White Horse"
@@ -151012,11 +153884,11 @@
         ]
       },
       "listing": {
-        "area": "Derbyshire",
+        "area": "Leicestershire",
         "country": "England",
         "dispense": "H",
         "last": "2026 Q4",
-        "notes": "",
+        "notes": "Re-locared on the list from Derbys 12/26. It is a few yards within Leics",
         "pg": "Perm",
         "place_name": "Wilson",
         "postcode": "DE73 8AE",
@@ -153162,7 +156034,7 @@
         "area": "Nottinghamshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q2",
         "notes": "",
         "pg": "Guest",
         "place_name": "Nottingham: Central",
@@ -155349,7 +158221,7 @@
         "area": "Staffordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Biddulph Moor",
@@ -157705,8 +160577,8 @@
         "area": "Staffordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
-        "notes": "",
+        "last": "2026 Q4",
+        "notes": "now has a full on license rather than a membership license (Dec 26)",
         "pg": "Perm",
         "place_name": "Barton-under-Needwood",
         "postcode": "DE13 8AX",
@@ -161018,7 +163890,7 @@
         "area": "Leicestershire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Ashby-de-la-Zouch",
@@ -161417,7 +164289,7 @@
         "country": "England",
         "dispense": "H",
         "last": "2026 Q4",
-        "notes": "",
+        "notes": "£3.90 Mondays (Dec 26)",
         "pg": "Perm",
         "place_name": "Dilhorne",
         "postcode": "ST10 2PQ",
@@ -162785,7 +165657,7 @@
         "country": "England",
         "dispense": "H",
         "last": "2026 Q4",
-        "notes": "Listed as on via RAF Nov 26",
+        "notes": "",
         "pg": "Guest",
         "place_name": "Duffield",
         "postcode": "DE56 4EY",
@@ -163700,7 +166572,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Linton",
@@ -165687,7 +168559,7 @@
         "area": "Greater London",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Hanwell W7",
@@ -166141,7 +169013,7 @@
         "area": "Warwickshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Chapel End",
@@ -168614,7 +171486,7 @@
         "area": "South Yorkshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q3",
         "notes": "",
         "pg": "Guest",
         "place_name": "Sheffield: Central",
@@ -170193,7 +173065,7 @@
         "area": "North Wales",
         "country": "Wales",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Conwy",
@@ -171843,7 +174715,7 @@
         "area": "Oxfordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q2",
         "notes": "",
         "pg": "Guest",
         "place_name": "Banbury",
@@ -172759,11 +175631,22 @@
         "queens|horton|tf6 6dw"
       ],
       "current_key": "queens|horton|tf6 6dw",
+      "google_check": {
+        "binding": [
+          "Queens",
+          "Horton",
+          "TF6 6DW",
+          52.728458977871,
+          -2.47480361475
+        ],
+        "date": "2027-01-02",
+        "outcome": "identity_conflict"
+      },
       "listing": {
         "area": "Shropshire",
         "country": "England",
         "dispense": "H",
-        "last": "2025 Q4",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Horton",
@@ -173117,7 +176000,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Ripley: Oakerthorpe",
@@ -175860,7 +178743,7 @@
         "dispense": "H/J",
         "last": "2026 Q4",
         "notes": "",
-        "pg": "Guest",
+        "pg": "Perm",
         "place_name": "Melton Mowbray",
         "postcode": "LE13 1AE",
         "pub_name": "Crown"
@@ -176539,7 +179422,7 @@
         "country": "England",
         "dispense": "H",
         "last": "2026 Q4",
-        "notes": "Quality warnings 2026 Q1",
+        "notes": "",
         "pg": "Perm",
         "place_name": "Leicester: South Wigston",
         "postcode": "LE18 2DH",
@@ -177152,7 +180035,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Ockbrook",
@@ -178259,7 +181142,7 @@
         "area": "Tyne and Wear",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Tynemouth",
@@ -178391,11 +181274,22 @@
         "royal oak|coventry: earlsdon|cv5 6ej"
       ],
       "current_key": "royal oak|coventry: earlsdon|cv5 6ej",
+      "google_check": {
+        "binding": [
+          "Royal Oak",
+          "Coventry: Earlsdon",
+          "CV5 6EJ",
+          52.39936064444444,
+          -1.5319574333333332
+        ],
+        "date": "2027-01-02",
+        "outcome": "ambiguous"
+      },
       "listing": {
         "area": "West Midlands",
         "country": "England",
         "dispense": "H",
-        "last": "2025 Q4",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Coventry: Earlsdon",
@@ -180606,7 +183500,7 @@
         "country": "England",
         "dispense": "H",
         "last": "2026 Q4",
-        "notes": "\"every now and again, try to get some for National Bass Day\"",
+        "notes": "",
         "pg": "Guest",
         "place_name": "Durham",
         "postcode": "DH1 4PS",
@@ -189200,7 +192094,7 @@
         "area": "Hampshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q2",
         "notes": "",
         "pg": "Guest",
         "place_name": "Chilworth",
@@ -190194,10 +193088,10 @@
           "Newhall Social Club",
           "Newhall",
           "DE11 0HT",
-          52.7844,
-          -1.57129
+          52.7839139,
+          -1.5707151
         ],
-        "date": "2026-12-03",
+        "date": "2027-01-02",
         "outcome": "named_listing"
       },
       "google_listing": {
@@ -192334,6 +195228,89 @@
         "source": "openstreetmap-gb-extract"
       }
     },
+    "v-b4fb03a1-0693-5674-99fc-dd97f4b0815e": {
+      "aliases": [
+        "ship inn|wadebridge|pl27 6df"
+      ],
+      "current_key": "ship inn|wadebridge|pl27 6df",
+      "google_check": {
+        "binding": [
+          "Ship Inn",
+          "Wadebridge",
+          "PL27 6DF",
+          50.519275,
+          -4.833891
+        ],
+        "date": "2027-01-02",
+        "outcome": "ambiguous"
+      },
+      "listing": {
+        "area": "Cornwall",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Wadebridge",
+        "postcode": "PL27 6DF",
+        "pub_name": "Ship Inn"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "Gonvena Hill",
+            "lat": 50.519275,
+            "lng": -4.833891,
+            "locality": "Wadebridge",
+            "name": "Ship Inn, Wadebridge - 16th-Century Coaching Inn",
+            "postcode": "PL27 6DF",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/139341"
+          },
+          "fsa": {
+            "difference_metres": 682.4,
+            "lat": 50.5220289,
+            "lng": -4.82526475,
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/1592578"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 682.4,
+            "lat": 50.5220289,
+            "lng": -4.82526475,
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/1592578"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "Gonvena Hill",
+            "reference_coordinate": {
+              "lat": 50.519275,
+              "lng": -4.833891
+            },
+            "reference_locality": "Wadebridge",
+            "reference_name": "Ship Inn, Wadebridge - 16th-Century Coaching Inn",
+            "reference_postcode": "PL27 6DF",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/139341"
+          }
+        ],
+        "lat": 50.519275,
+        "lng": -4.833891,
+        "source": "camra-primary"
+      }
+    },
     "v-b55d886d-04ab-59cc-9c90-580abf4de786": {
       "aliases": [
         "dun cow|dunchurch|cv22 6nj"
@@ -193747,7 +196724,7 @@
         "area": "Warwickshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Bulkington",
@@ -194647,7 +197624,7 @@
         "area": "Hertfordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q2",
         "notes": "",
         "pg": "Guest",
         "place_name": "St Albans: Bernards Heath",
@@ -196281,7 +199258,7 @@
         "area": "Staffordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Brown Lees",
@@ -197525,7 +200502,7 @@
         "area": "Wiltshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Devizes",
@@ -200993,6 +203970,93 @@
         "source": "camra-primary"
       }
     },
+    "v-c0fa41c5-6855-5ff8-b9ff-1256acc612f1": {
+      "aliases": [
+        "crown|marcham|ox13 6nt"
+      ],
+      "current_key": "crown|marcham|ox13 6nt",
+      "google_check": {
+        "binding": [
+          "Crown",
+          "Marcham",
+          "OX13 6NT",
+          51.666759076163,
+          -1.343600961971
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=13293364035105379138",
+        "place_name": "Marcham",
+        "postcode": "OX13 6NT",
+        "pub_name": "Crown"
+      },
+      "listing": {
+        "area": "Oxfordshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Marcham",
+        "postcode": "OX13 6NT",
+        "pub_name": "Crown"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "1 Packhorse Lane",
+            "lat": 51.666759076163,
+            "lng": -1.343600961971,
+            "locality": "Marcham",
+            "name": "Crown, Marcham - Village Local",
+            "postcode": "OX13 6NT",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/133328"
+          },
+          "fsa": {
+            "name_matches": 1,
+            "postcode_matches": 2,
+            "records_returned": 2,
+            "status": "missing_or_ambiguous_coordinates"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "name_matches": 1,
+            "postcode_matches": 2,
+            "records_returned": 2,
+            "status": "missing_or_ambiguous_coordinates"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "1 Packhorse Lane",
+            "reference_coordinate": {
+              "lat": 51.666759076163,
+              "lng": -1.343600961971
+            },
+            "reference_locality": "Marcham",
+            "reference_name": "Crown, Marcham - Village Local",
+            "reference_postcode": "OX13 6NT",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/133328"
+          }
+        ],
+        "lat": 51.666759076163,
+        "lng": -1.343600961971,
+        "source": "camra-primary"
+      }
+    },
     "v-c11c9064-4284-55d3-96b2-678183c5925e": {
       "aliases": [
         "magazine hotel|new brighton|ch45 1hp"
@@ -201617,6 +204681,70 @@
         "source": "openstreetmap-gb-extract"
       }
     },
+    "v-c188de92-c5a0-59b5-86b8-5feca1167004": {
+      "aliases": [
+        "firs club (pmc)|leicester: aylestone|le2 8tg"
+      ],
+      "current_key": "firs club (pmc)|leicester: aylestone|le2 8tg",
+      "google_check": {
+        "binding": [
+          "Firs Club (PMC)",
+          "Leicester: Aylestone",
+          "LE2 8TG",
+          null,
+          null
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=9997386244555535085",
+        "place_name": "Leicester: Aylestone",
+        "postcode": "LE2 8TG",
+        "pub_name": "Firs Club (PMC)"
+      },
+      "listing": {
+        "area": "Leicestershire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Leicester: Aylestone",
+        "postcode": "LE2 8TG",
+        "pub_name": "Firs Club (PMC)"
+      },
+      "location_research": {
+        "checked_at": "2027-01-02",
+        "coverage": {
+          "complete": false,
+          "records_returned": 250,
+          "reported_total": 306
+        },
+        "proposals": [],
+        "status": "no_candidate"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA search returned no unambiguous named address at the full postcode",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "candidates": [],
+            "coverage_complete": true,
+            "records_returned": 24,
+            "status": "unmatched"
+          },
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 14,
+            "records_returned": 14,
+            "status": "no_name_match"
+          }
+        }
+      },
+      "verified_pin": null
+    },
     "v-c1b553e8-3000-58a3-936d-72a1aa994e93": {
       "aliases": [
         "butchers arms|yatton|bs49 4jd"
@@ -201720,7 +204848,7 @@
         "area": "North Wales",
         "country": "Wales",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "Usually on Friday/Saturday",
         "pg": "Guest",
         "place_name": "Beaumaris",
@@ -202495,7 +205623,7 @@
         "area": "Staffordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Stoke: Burslem",
@@ -205201,6 +208329,95 @@
         "source": "camra-primary"
       }
     },
+    "v-c5e0fad6-eb79-562e-b474-b4424ace7216": {
+      "aliases": [
+        "bell inn|anslow|de13 9qd"
+      ],
+      "current_key": "bell inn|anslow|de13 9qd",
+      "google_check": {
+        "binding": [
+          "Bell Inn",
+          "Anslow",
+          "DE13 9QD",
+          52.8244,
+          -1.6871
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=16934945609328167074",
+        "place_name": "Anslow",
+        "postcode": "DE13 9QD",
+        "pub_name": "Bell Inn"
+      },
+      "listing": {
+        "area": "Staffordshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Anslow",
+        "postcode": "DE13 9QD",
+        "pub_name": "Bell Inn"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "Main Road",
+            "lat": 52.8244,
+            "lng": -1.6871,
+            "locality": "Anslow",
+            "name": "Bell Inn, Anslow - Traditional Family Pub",
+            "postcode": "DE13 9QD",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/123974"
+          },
+          "fsa": {
+            "difference_metres": 67.9,
+            "lat": 52.824047088623,
+            "lng": -1.68792498111725,
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/1557258"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 67.9,
+            "lat": 52.824047088623,
+            "lng": -1.68792498111725,
+            "status": "coordinate_disagreement",
+            "url": "https://ratings.food.gov.uk/business/1557258"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "Main Road",
+            "reference_coordinate": {
+              "lat": 52.8244,
+              "lng": -1.6871
+            },
+            "reference_locality": "Anslow",
+            "reference_name": "Bell Inn, Anslow - Traditional Family Pub",
+            "reference_postcode": "DE13 9QD",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/123974"
+          }
+        ],
+        "lat": 52.8244,
+        "lng": -1.6871,
+        "source": "camra-primary"
+      }
+    },
     "v-c60b06d1-3fa4-572f-b64c-d009ca792a1b": {
       "aliases": [
         "harry cook free house|cheltenham|gl50 1sd"
@@ -205544,7 +208761,7 @@
         "area": "Lancashire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Chorley",
@@ -207981,10 +211198,10 @@
           "White Lion",
           "Barrow-in-Furness",
           "LA14 2DQ",
-          54.1114,
-          -3.22285
+          54.1112323,
+          -3.222808
         ],
-        "date": "2026-12-03",
+        "date": "2027-01-02",
         "outcome": "named_listing"
       },
       "google_listing": {
@@ -209489,7 +212706,7 @@
         "area": "Greater London",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Strand WC2R",
@@ -211258,6 +214475,89 @@
         },
         "source": "openstreetmap-gb-extract"
       }
+    },
+    "v-cbea22a6-a490-500f-8fa5-1cb80dddc82e": {
+      "aliases": [
+        "plough|eaton|cw12 2np"
+      ],
+      "current_key": "plough|eaton|cw12 2np",
+      "google_check": {
+        "binding": [
+          "Plough",
+          "Eaton",
+          "CW12 2NP",
+          null,
+          null
+        ],
+        "date": "2027-01-02",
+        "outcome": "identity_conflict"
+      },
+      "listing": {
+        "area": "Cheshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Eaton",
+        "postcode": "CW12 2NP",
+        "pub_name": "Plough"
+      },
+      "location_research": {
+        "checked_at": "2027-01-02",
+        "coverage": {
+          "complete": true,
+          "records_returned": 70,
+          "reported_total": 70
+        },
+        "proposals": [
+          {
+            "address": "Macclesfield Road",
+            "distance_from_postcode_metres": 300,
+            "lat": 53.18686938,
+            "lng": -2.196723819,
+            "locality": "Eaton",
+            "name": "Plough Inn, Eaton - 17th-Century Coaching Inn",
+            "postcode": "CW12 2NH",
+            "postcode_agrees": false,
+            "score": 3,
+            "source_status": "named_page_checked",
+            "town": "Eaton",
+            "url": "https://camra.org.uk/pubs/173586"
+          }
+        ],
+        "status": "candidates_found"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA address/postcode conflict: named address has a different full postcode; address review required",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "candidates": [
+              {
+                "address": "Macclesfield Road",
+                "lat": 53.18686938,
+                "lng": -2.196723819,
+                "locality": "Eaton",
+                "name": "Plough Inn, Eaton - 17th-Century Coaching Inn",
+                "postcode": "CW12 2NH",
+                "url": "https://camra.org.uk/pubs/173586"
+              }
+            ],
+            "coverage_complete": true,
+            "records_returned": 6,
+            "status": "postcode_conflict"
+          },
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 0,
+            "records_returned": 0,
+            "status": "no_postcode_match"
+          }
+        }
+      },
+      "verified_pin": null
     },
     "v-cbfe73d0-8255-595c-a177-d2ab969041d8": {
       "aliases": [
@@ -213854,10 +217154,10 @@
           "Squirrel",
           "North Camp",
           "GU14 6LR",
-          51.28045097,
-          -0.738272667
+          51.2805407,
+          -0.7381497
         ],
-        "date": "2026-12-03",
+        "date": "2027-01-02",
         "outcome": "named_listing"
       },
       "google_listing": {
@@ -217252,7 +220552,7 @@
         "area": "Warwickshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Baxterley",
@@ -226872,7 +230172,7 @@
         "area": "Herefordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Weston-under-Penyard",
@@ -228088,10 +231388,10 @@
           "Elephant and Castle",
           "Thurlaston",
           "LE9 7TP",
-          52.5869,
-          -1.25909
+          52.58701,
+          -1.259063
         ],
-        "date": "2026-12-03",
+        "date": "2027-01-02",
         "outcome": "named_listing"
       },
       "google_listing": {
@@ -229817,11 +233117,11 @@
         "binding": [
           "Tiger",
           "Derby: Central",
-          "DE1 2TQ",
+          "DE1 2DG",
           52.922476,
           -1.476485
         ],
-        "date": "2026-11-27",
+        "date": "2027-01-02",
         "outcome": "named_listing"
       },
       "google_identity_review": {
@@ -229835,7 +233135,6 @@
         ]
       },
       "google_listing": {
-        "checked_at": "2026-11-27",
         "maps_url": "https://www.google.com/maps?cid=7968709047854572166",
         "place_name": "Derby: Central",
         "postcode": "DE1 2DG",
@@ -230614,6 +233913,106 @@
         "source": "owner-reviewed-camra"
       }
     },
+    "v-defeae8f-3124-5910-bd7e-930f3a220bc6": {
+      "aliases": [
+        "golden slipper|york: central|yo1 7lg"
+      ],
+      "current_key": "golden slipper|york: central|yo1 7lg",
+      "google_check": {
+        "binding": [
+          "Golden Slipper",
+          "York: Central",
+          "YO1 7LG",
+          53.96221,
+          -1.079133
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=1209633075425605937",
+        "place_name": "York: Central",
+        "postcode": "YO1 7LG",
+        "pub_name": "Golden Slipper"
+      },
+      "listing": {
+        "area": "North Yorkshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "York: Central",
+        "postcode": "YO1 7LG",
+        "pub_name": "Golden Slipper"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "20 Goodramgate",
+            "lat": 53.96221,
+            "lng": -1.079133,
+            "locality": "York",
+            "name": "Golden Slipper, York - Unspoilt Historic Pub",
+            "postcode": "YO1 7LG",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/123357"
+          },
+          "fsa": {
+            "difference_metres": 14.1,
+            "lat": 53.962182,
+            "lng": -1.079343,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/246416"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 14.1,
+            "lat": 53.962182,
+            "lng": -1.079343,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/246416"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "20 Goodramgate",
+            "reference_coordinate": {
+              "lat": 53.96221,
+              "lng": -1.079133
+            },
+            "reference_locality": "York",
+            "reference_name": "Golden Slipper, York - Unspoilt Historic Pub",
+            "reference_postcode": "YO1 7LG",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/123357"
+          },
+          {
+            "checked_at": "2027-01-02",
+            "match": "supporting_name_and_full_postcode_agreement",
+            "reference_coordinate": {
+              "lat": 53.962182,
+              "lng": -1.079343
+            },
+            "reference_postcode": "YO1 7LG",
+            "source": "food-standards-agency-fhrs",
+            "url": "https://ratings.food.gov.uk/business/246416"
+          }
+        ],
+        "lat": 53.96221,
+        "lng": -1.079133,
+        "source": "camra-primary"
+      }
+    },
     "v-df304117-cc40-5a4e-8b2f-e12b57775cbb": {
       "aliases": [
         "royal oak|great glen|le8 9fj"
@@ -231284,6 +234683,93 @@
         "source": "reviewed-premises-location"
       }
     },
+    "v-df9f5c0a-b384-56e2-9d8e-f30a03cb2963": {
+      "aliases": [
+        "number twenty 2|darlington|dl3 7rg"
+      ],
+      "current_key": "number twenty 2|darlington|dl3 7rg",
+      "google_check": {
+        "binding": [
+          "Number Twenty 2",
+          "Darlington",
+          "DL3 7RG",
+          54.523543959945,
+          -1.5587968538284
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=11200278806674167645",
+        "place_name": "Darlington",
+        "postcode": "DL3 7RG",
+        "pub_name": "Number Twenty 2"
+      },
+      "listing": {
+        "area": "Durham",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Guest",
+        "place_name": "Darlington",
+        "postcode": "DL3 7RG",
+        "pub_name": "Number Twenty 2"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "22 Coniscliffe Road",
+            "lat": 54.523543959945,
+            "lng": -1.5587968538284,
+            "locality": "Darlington",
+            "name": "Number Twenty 2, Darlington - Town-Centre Ale House",
+            "postcode": "DL3 7RG",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/186571"
+          },
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 5,
+            "records_returned": 5,
+            "status": "no_name_match"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "name_matches": 0,
+            "postcode_matches": 5,
+            "records_returned": 5,
+            "status": "no_name_match"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "22 Coniscliffe Road",
+            "reference_coordinate": {
+              "lat": 54.523543959945,
+              "lng": -1.5587968538284
+            },
+            "reference_locality": "Darlington",
+            "reference_name": "Number Twenty 2, Darlington - Town-Centre Ale House",
+            "reference_postcode": "DL3 7RG",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/186571"
+          }
+        ],
+        "lat": 54.523543959945,
+        "lng": -1.5587968538284,
+        "source": "camra-primary"
+      }
+    },
     "v-e01e6670-6c03-55e3-9d57-5f25a7a8fbdf": {
       "aliases": [
         "boot|melbourne|de73 8fe"
@@ -231754,7 +235240,7 @@
         "area": "Norfolk",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "Perm 'so long as delivery arrives!'",
         "pg": "Perm",
         "place_name": "Norwich",
@@ -231956,7 +235442,7 @@
         "area": "West Midlands",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Birmingham: Central",
@@ -233153,7 +236639,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Church Gresley",
@@ -234337,7 +237823,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Breadsall",
@@ -234939,7 +238425,7 @@
         "area": "Staffordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Barton-under-Needwood",
@@ -239744,7 +243230,7 @@
         "dispense": "H",
         "last": "2026 Q4",
         "notes": "",
-        "pg": "Guest",
+        "pg": "Perm",
         "place_name": "Mickleover",
         "postcode": "DE3 9GH",
         "pub_name": "Yard"
@@ -241356,7 +244842,7 @@
         "area": "Gloucs & Bristol",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Oldbury-on-Severn",
@@ -241553,7 +245039,7 @@
         "area": "Worcestershire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Kidderminster",
@@ -242940,7 +246426,7 @@
         "area": "Derbyshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Ashbourne",
@@ -244495,6 +247981,100 @@
         "source": "camra-primary"
       }
     },
+    "v-f049f57b-08b5-59aa-ae57-32d36d0adf66": {
+      "aliases": [
+        "joiners arms|woodville|de11 7ea"
+      ],
+      "current_key": "joiners arms|woodville|de11 7ea",
+      "google_check": {
+        "binding": [
+          "Joiners Arms",
+          "Woodville",
+          "DE11 7EA",
+          52.7664,
+          -1.5296
+        ],
+        "date": "2027-01-02",
+        "outcome": "ambiguous"
+      },
+      "listing": {
+        "area": "Derbyshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Perm",
+        "place_name": "Woodville",
+        "postcode": "DE11 7EA",
+        "pub_name": "Joiners Arms"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA identifies one named venue, full postcode and mapped address; FSA is supporting information only",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "address": "117 High Street",
+            "lat": 52.7664,
+            "lng": -1.5296,
+            "locality": "Woodville",
+            "name": "Joiners Arms, Woodville - Community Pub with Games",
+            "postcode": "DE11 7EA",
+            "status": "matched",
+            "url": "https://camra.org.uk/pubs/123901"
+          },
+          "fsa": {
+            "difference_metres": 2.6,
+            "lat": 52.7664231,
+            "lng": -1.5295906,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/234143"
+          }
+        },
+        "status": "confirmed"
+      },
+      "verified_pin": {
+        "additional_checks": {
+          "fsa": {
+            "difference_metres": 2.6,
+            "lat": 52.7664231,
+            "lng": -1.5295906,
+            "status": "coordinate_agreement",
+            "url": "https://ratings.food.gov.uk/business/234143"
+          }
+        },
+        "evidence": [
+          {
+            "checked_at": "2027-01-02",
+            "match": "primary_named_venue_full_postcode_and_address",
+            "reference_address": "117 High Street",
+            "reference_coordinate": {
+              "lat": 52.7664,
+              "lng": -1.5296
+            },
+            "reference_locality": "Woodville",
+            "reference_name": "Joiners Arms, Woodville - Community Pub with Games",
+            "reference_postcode": "DE11 7EA",
+            "source": "camra",
+            "url": "https://camra.org.uk/pubs/123901"
+          },
+          {
+            "checked_at": "2027-01-02",
+            "match": "supporting_name_and_full_postcode_agreement",
+            "reference_coordinate": {
+              "lat": 52.7664231,
+              "lng": -1.5295906
+            },
+            "reference_postcode": "DE11 7EA",
+            "source": "food-standards-agency-fhrs",
+            "url": "https://ratings.food.gov.uk/business/234143"
+          }
+        ],
+        "lat": 52.7664,
+        "lng": -1.5296,
+        "source": "camra-primary"
+      }
+    },
     "v-f0c3dedc-dab9-5032-8693-e06df4d33298": {
       "aliases": [
         "compamigos (was boardwalk)|willington|de65 6dw"
@@ -244810,7 +248390,7 @@
         "area": "Devon",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Ilfracombe",
@@ -248337,7 +251917,7 @@
         "area": "North Yorkshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q3",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Yarm",
@@ -249243,7 +252823,7 @@
         "area": "Oxfordshire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Banbury",
@@ -251208,6 +254788,70 @@
         },
         "source": "openstreetmap-gb-extract"
       }
+    },
+    "v-f63abc92-1c3c-51fd-a79e-317e09fbf433": {
+      "aliases": [
+        "royal british legion (pmc)|belper: central|de56 1un"
+      ],
+      "current_key": "royal british legion (pmc)|belper: central|de56 1un",
+      "google_check": {
+        "binding": [
+          "Royal British Legion (PMC)",
+          "Belper: Central",
+          "DE56 1UN",
+          null,
+          null
+        ],
+        "date": "2027-01-02",
+        "outcome": "named_listing"
+      },
+      "google_listing": {
+        "maps_url": "https://www.google.com/maps?cid=16323080884293074199",
+        "place_name": "Belper: Central",
+        "postcode": "DE56 1UN",
+        "pub_name": "Royal British Legion (PMC)"
+      },
+      "listing": {
+        "area": "Derbyshire",
+        "country": "England",
+        "dispense": "H",
+        "last": "2026 Q4",
+        "notes": "",
+        "pg": "Perm",
+        "place_name": "Belper: Central",
+        "postcode": "DE56 1UN",
+        "pub_name": "Royal British Legion (PMC)"
+      },
+      "location_research": {
+        "checked_at": "2027-01-02",
+        "coverage": {
+          "complete": true,
+          "records_returned": 145,
+          "reported_total": 145
+        },
+        "proposals": [],
+        "status": "no_candidate"
+      },
+      "verification_attempt": {
+        "checked_at": "2027-01-02",
+        "reason": "CAMRA search returned no unambiguous named address at the full postcode",
+        "source_warnings": [],
+        "sources": {
+          "camra": {
+            "candidates": [],
+            "coverage_complete": true,
+            "records_returned": 47,
+            "status": "unmatched"
+          },
+          "fsa": {
+            "lat": 53.02286,
+            "lng": -1.480955,
+            "status": "matched",
+            "url": "https://ratings.food.gov.uk/business/1154"
+          }
+        }
+      },
+      "verified_pin": null
     },
     "v-f664c413-7c2f-5bb5-ab04-2b002dd45b90": {
       "aliases": [
@@ -254537,7 +258181,7 @@
         "area": "Worcestershire",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q2",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Perm",
         "place_name": "Worcester: Central",
@@ -257562,7 +261206,7 @@
         "area": "Greater Manchester",
         "country": "England",
         "dispense": "H",
-        "last": "2026 Q1",
+        "last": "2026 Q4",
         "notes": "",
         "pg": "Guest",
         "place_name": "Manchester: Central",

@@ -477,6 +477,16 @@ def identity_review_item(review):
     return PDF_IDENTITY_PREFIX + conflict, dict(review, pub_name=name)
 
 
+def duplicate_review_item(key, review):
+    # Only disagreeing fields define the question. Reprints, reordered rows
+    # and updates to fields shared by all the observations keep the receipt.
+    observations = review['observations']
+    disputed = {field for field in observations[0] if len({row[field] for row in observations}) > 1}
+    choices = sorted({json.dumps({field: row[field] for field in disputed}, sort_keys=True) for row in observations})
+    conflict = hashlib.sha256(json.dumps([key, choices]).encode()).hexdigest()
+    return PDF_DUPLICATE_PREFIX + conflict, dict(review, venue_key=key, pub_name=observations[0]['pub_name'])
+
+
 def notification_items(report):
     """Return current actionable venue questions and due public notices only."""
     items = {}
@@ -512,13 +522,8 @@ def notification_items(report):
             item['context'] += f" {google['detail']} Google address: {google['address']}. Business: {google['maps_url']} Directory location: {google['pin_url']}"
         items['venue:' + identifier] = item
     for key, review in report.get('pdf_duplicate_reviews', {}).items():
-        # Only disagreeing fields define the question. Reprints, reordered rows
-        # and updates to fields shared by all the observations keep the receipt.
-        observations = review['observations']
-        disputed = {field for field in observations[0] if len({row[field] for row in observations}) > 1}
-        choices = sorted({json.dumps({field: row[field] for field in disputed}, sort_keys=True) for row in observations})
-        conflict = hashlib.sha256(json.dumps([key, choices]).encode()).hexdigest()
-        items[PDF_DUPLICATE_PREFIX + conflict] = dict(review, venue_key=key)
+        receipt, item = duplicate_review_item(key, review)
+        items[receipt] = item
     for key, review in report.get('pdf_postcode_reviews', {}).items():
         items[postcode_review_key(key, review)] = dict(review, venue_key=key)
     for review in report.get('pdf_identity_reviews', {}).values():
@@ -534,24 +539,32 @@ def notification_items(report):
 def format_pdf_duplicate_review(item):
     rows = item['observations']
     venue = rows[0]
+    labels = {'pg': 'Bass availability', 'last': 'last sighting', 'dispense': 'dispense method'}
+    differences = ', '.join(labels.get(field, field.replace('_', ' '))
+                            for field in venue if any(row[field] != venue[field] for row in rows))
     lines = [f"{venue['pub_name']} | {venue['place_name']} | {venue['postcode']}", '',
-             'Which observation should the map publish?', '']
+             'Which observation should the map publish?',
+             f'The PDF rows for the same venue key disagree on {differences}.', '']
     for number, row in enumerate(rows, start=1):
         lines.append(f"{number}. " + json.dumps(row, ensure_ascii=False, sort_keys=True))
     if item['disposition'] == 'retained':
         lines += ['', 'Recommendation: keep the last published listing and its pin until the evidence supports a choice.',
                   'Last published listing: ' + json.dumps(item['published'], ensure_ascii=False, sort_keys=True)]
         for listing in item.get('also_retained', []):
-            lines.append('Other published listing held at the same verified pin: ' + json.dumps(listing, ensure_ascii=False, sort_keys=True))
+            lines.append('Separate published listing retained at the same verified pin: ' + json.dumps(listing, ensure_ascii=False, sort_keys=True))
     else:
         lines += ['', 'Recommendation: keep this venue off the map until the evidence supports a choice.']
-    lines += ['', 'The repository owner records the exact observations above under this key in',
+    lines += ['', 'Record the checked evidence and proposed choice. If the evidence is inconclusive, keep the current hold.',
+              'A corrected source edition with a single row can also resolve the conflict through the normal import.', '',
+              'For a reviewed input decision, the repository owner copies the complete observations above, in order, under this key in',
               f"pdf_duplicate_reviews in ingestion-decisions.json: {item['venue_key']}",
-              'Set publish_observation to the chosen row number and record checked_at, reviewed_by, reason and source_url.',
+              'Set publish_observation to the chosen row number and record checked_at (YYYY-MM-DD), reviewed_by, reason and an HTTPS source_url.',
               'After checked promotion of the reviewed input, run Update CSV From PDF with allow_reindex if the same PDF is still current.', '',
               'Decision instructions: https://github.com/bristolbagpiper/BassBeerMap/blob/main/INGESTION.md#review-an-identity-or-duplicate-conflict',
               'Decision file: https://github.com/bristolbagpiper/BassBeerMap/blob/main/ingestion-decisions.json',
               'Reindex workflow: https://github.com/bristolbagpiper/BassBeerMap/actions/workflows/update-csv-from-pdf.yml']
+    if item.get('case_url'):
+        lines += ['', 'Owner case: ' + item['case_url']]
     return '\n'.join(lines)
 
 
@@ -750,7 +763,8 @@ def format_report(report, include_google_source_details=False):
     if report.get('pdf_duplicate_reviews'):
         lines += ['## PDF duplicate decisions', '']
         for key, review in sorted(report['pdf_duplicate_reviews'].items()):
-            lines += [format_pdf_duplicate_review(dict(review, venue_key=key)), '']
+            receipt, item = duplicate_review_item(key, review)
+            lines += [format_pdf_duplicate_review(dict(item, case_url=routes.get(receipt))), '']
     def render_record(identifier, record):
         lines.extend([f"{record['pub_name']} — {record['place_name']} ({record['postcode']})",
                       f"ID: {identifier} | First seen: {record['first_seen']} | Last checked: {record.get('last_checked') or 'not checked'}",

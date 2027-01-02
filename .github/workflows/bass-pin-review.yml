@@ -17,13 +17,9 @@ on:
         type: string
   workflow_call:
     inputs:
-      import_pdf:
-        description: PDF SHA-256 from the successful import and Pages readback
-        type: string
-        required: true
-      import_release:
-        description: SHA-256 of the directory bundle verified by Pages readback
-        type: string
+      verified_import:
+        description: The caller requires a pin review for a verified changed or recovered publication
+        type: boolean
         required: true
     secrets:
       SMTP_HOST:
@@ -80,7 +76,7 @@ jobs:
   review:
     if: >-
       github.repository == 'bristolbagpiper/BassBeerMap' && github.ref == 'refs/heads/main' &&
-      ((vars.BASS_PIN_REVIEW_ENABLED == '1' && inputs.import_pdf && inputs.import_release &&
+      ((vars.BASS_PIN_REVIEW_ENABLED == '1' && inputs.verified_import &&
         github.workflow_ref == 'bristolbagpiper/BassBeerMap/.github/workflows/update-csv-from-pdf.yml@refs/heads/main') ||
        (vars.BASS_PIN_REVIEW_ENABLED == '1' && github.event_name == 'workflow_dispatch' &&
         github.workflow_ref == 'bristolbagpiper/BassBeerMap/.github/workflows/bass-pin-review.yml@refs/heads/main' &&
@@ -89,7 +85,7 @@ jobs:
         github.actor_id == '366681427' && github.actor == 'bassbeermap-owner-replies[bot]' &&
         github.event.sender.id == 366681427 && github.event.sender.login == 'bassbeermap-owner-replies[bot]' &&
         github.event.sender.type == 'Bot' && inputs.mode == 'daily' && inputs.daily_slot && !inputs.venue &&
-        !inputs.import_pdf && !inputs.import_release) ||
+        !inputs.verified_import) ||
        (github.event_name == 'workflow_dispatch' && github.actor_id == '85064083' &&
         github.event.sender.id == 85064083 && github.run_attempt == '1' &&
         !inputs.daily_slot && (inputs.mode == 'pilot' || inputs.mode == 'retrospective')))
@@ -98,7 +94,7 @@ jobs:
       issues: write
     concurrency:
       # The caller already holds directory-data through its complete workflow.
-      group: ${{ inputs.import_pdf && format('pin-review-import-{0}', github.run_id) || 'directory-data' }}
+      group: ${{ inputs.verified_import && format('pin-review-import-{0}', github.run_id) || 'directory-data' }}
       queue: max
       cancel-in-progress: false
     runs-on: ubuntu-latest
@@ -111,6 +107,30 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Download verified pin review handoff
+        if: inputs.verified_import
+        uses: actions/download-artifact@v4
+        with:
+          # With no run override, download only from this run and attempt.
+          name: bass-pin-import-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bass-pin-import
+      - name: Validate verified pin review handoff
+        if: inputs.verified_import
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          path = Path(os.environ['RUNNER_TEMP']) / 'bass-pin-import' / 'bass-pin-import.sha256'
+          with path.open('rb') as source:
+              handoff = re.fullmatch(rb'([0-9a-f]{64})\n([0-9a-f]{64})\n', source.read(131))
+          if handoff is None:
+              raise SystemExit('Invalid pin review handoff from this import attempt.')
+          pdf, release = (value.decode('ascii') for value in handoff.groups())
+          with Path(os.environ['GITHUB_ENV']).open('a', encoding='utf-8') as env:
+              env.write(f'PIN_IMPORT_PDF={pdf}\nPIN_IMPORT_RELEASE={release}\n')
+          PY
       - run: python -m pip install pypdf==6.21.4 selenium==4.48.0
       - name: Restore catalogue coverage
         uses: actions/cache/restore@v4
@@ -122,8 +142,6 @@ jobs:
         id: review
         env:
           GH_TOKEN: ${{ github.token }}
-          PIN_IMPORT_PDF: ${{ inputs.import_pdf }}
-          PIN_IMPORT_RELEASE: ${{ inputs.import_release }}
           PIN_AUTOMATION_ENABLED: ${{ vars.BASS_PIN_REVIEW_ENABLED }}
           PIN_PROGRESS: ${{ runner.temp }}/bass-pin-coverage.json
           PIN_OWNER_EMAIL: '1'

@@ -2,11 +2,15 @@
 
 from contextlib import redirect_stdout
 from datetime import date, timedelta
+from hashlib import sha256
 from http.client import IncompleteRead
 from io import BytesIO, StringIO
 from pathlib import Path
 import json
+import os
+import shutil
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
@@ -21,6 +25,7 @@ from bass_pin_review_run import (IMPORT, MAIN, REVIEW, DailyPinGitHub, checkpoin
                                  main, request, run, select, summarize)
 from directory_release import (build_bundle, build_ledger, distance_metres, fingerprint, permanent_id,
                                read_json, read_rows, validate_release, venue_key, write_release)
+from request_pages_release import DIRECTORY_PATHS, PagesReleaseError
 from tests.test_bass_maps_cases import BOT, OWNER, ROOT, build_projection, public_at, run as legacy_intake
 from tests.test_bass_maps_owner import OwnerApi
 from venue_inbox import InboxGitHub, make_plan, rehearse
@@ -829,6 +834,64 @@ class PinReviewTests(unittest.TestCase):
         workflow = (ROOT / REVIEW).read_text(encoding='utf-8')
         self.assertIn('PIN_TRIGGER_WORKFLOW_REF: ${{ github.workflow_ref }}', workflow)
         self.assertIn(f'uses: ./{REVIEW}', (ROOT / IMPORT).read_text(encoding='utf-8'))
+
+    def test_import_handoff_uses_both_verified_hashes_and_fails_closed(self):
+        producer = (ROOT / IMPORT).read_text(encoding='utf-8')
+        consumer = (ROOT / REVIEW).read_text(encoding='utf-8')
+        artifact = 'name: bass-pin-import-${{ github.run_id }}-${{ github.run_attempt }}'
+        self.assertIn(artifact, producer)
+        self.assertIn(artifact, consumer)
+        self.assertNotIn('github-token:', consumer)
+        outputs = producer.split('    outputs:\n', 1)[1].split('    steps:\n', 1)[0]
+        self.assertIn('pin_review_required:', outputs)
+        self.assertIn("steps.pages_release.outcome == 'success'", outputs)
+        self.assertIn("steps.source_fingerprint.outputs.unchanged == 'false'", outputs)
+        self.assertIn("steps.source_fingerprint.outputs.recovered_commit != ''", outputs)
+        self.assertNotIn('sha256', outputs)
+
+        def script(workflow, step):
+            block = workflow.split(f'- name: {step}\n', 1)[1].split("python - <<'PY'\n", 1)[1]
+            return compile(dedent(block.split('\n          PY', 1)[0]), step, 'exec')
+
+        write_handoff = script(producer, 'Prepare verified pin review handoff')
+        read_handoff = script(consumer, 'Validate verified pin review handoff')
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner_env = root / 'env'
+            uploaded = root / 'bass-pin-import.sha256'
+            downloaded = root / 'bass-pin-import' / uploaded.name
+            downloaded.parent.mkdir()
+            hashes = {name: sha256(name.encode()).hexdigest() for name in DIRECTORY_PATHS}
+            pdf, release = hashes['latest-bass-directory.pdf'], hashes['directory-release.json']
+            commit = 'a' * 40
+            pages = dict(commit=commit, build_status='built', asset_sha256=hashes, directory_errors=[])
+            data = dict(pages=pages, pages_commit=commit, sha256=pdf)
+            context = root / 'bass-import-outcome.json'
+            context.write_text(json.dumps(data), encoding='utf-8')
+            with patch.dict(os.environ, RUNNER_TEMP=directory, GITHUB_ENV=str(runner_env)):
+                exec(write_handoff, {})
+                shutil.copyfile(uploaded, downloaded)
+                exec(read_handoff, {})
+                received = dict(line.split('=', 1) for line in runner_env.read_text().splitlines())
+                self.assertEqual(received, dict(PIN_IMPORT_PDF=pdf, PIN_IMPORT_RELEASE=release))
+                runner_env.unlink()
+                downloaded.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    exec(read_handoff, {})
+                for bad in (f'{pdf}\n', f'{pdf}\n{release.upper()}\n', f'{pdf}\n{release}\nextra'):
+                    downloaded.write_bytes(bad.encode('ascii'))
+                    with self.assertRaisesRegex(SystemExit, 'Invalid pin review handoff'):
+                        exec(read_handoff, {})
+                self.assertFalse(runner_env.exists())
+                uploaded.unlink()
+                context.write_text(json.dumps(dict(data, sha256='b' * 64)), encoding='utf-8')
+                with self.assertRaisesRegex(SystemExit, 'does not match the verified import'):
+                    exec(write_handoff, {})
+                context.write_text(json.dumps(dict(data, pages=dict(pages, directory_errors=['Readback failed']))),
+                                   encoding='utf-8')
+                with self.assertRaises(PagesReleaseError):
+                    exec(write_handoff, {})
+                self.assertFalse(uploaded.exists())
 
     def test_summary_logs_real_comparison_and_duplicate_without_raw_evidence(self):
         self.use_duplicate_fixture(include_newhall=True)

@@ -10,14 +10,16 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from directory_release import REDIRECTS, RELEASE_FILES, listing_fields, read_json, read_rows, validate_release
-from location_review import PDF_IDENTITY_PREFIX, PDF_POSTCODE_PREFIX, format_pdf_identity_review, notification_items
+from location_review import (PDF_DUPLICATE_PREFIX, PDF_IDENTITY_PREFIX, PDF_POSTCODE_PREFIX, duplicate_review_item,
+                             format_pdf_duplicate_review, format_pdf_identity_review, notification_items,
+                             pending_pdf_duplicates)
 from owner_location_review import listing_snapshot
 
 
 VENUE_ID = r'v-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 SHA = r'[0-9a-f]{40}'
 DIGEST = r'[0-9a-f]{64}'
-MARKER = re.compile(rf'^<!-- bass-venue-review:(coordinate|pdf-postcode|pdf-identity):({VENUE_ID}) -->$', re.M)
+MARKER = re.compile(rf'^<!-- bass-venue-review:(coordinate|pdf-postcode|pdf-identity|pdf-duplicate):({VENUE_ID}) -->$', re.M)
 WRITABLE_VENUE_KINDS = ('coordinate', 'pdf-postcode')
 BINDING = re.compile(rf'^<!-- bass-venue-evidence:v1:({SHA}):({DIGEST}) -->$', re.M)
 MANAGED_END = '\n<!-- bass-venue-review-managed-end -->'
@@ -77,6 +79,7 @@ def load_cases(root):
     rows = {row['venue_id']: row for row in read_rows(root / 'pubs.csv')}
     released = read_json(root / 'directory-release.json')['locations']
     ledger = read_json(root / 'coordinate-verification.json')['records']
+    duplicates = pending_pdf_duplicates(state)
     cases = {}
     for key, item in notification_items(report).items():
         if key.startswith('venue:'):
@@ -94,6 +97,28 @@ def load_cases(root):
             identifier = item['venue_id']
             record = {}
             kind = 'pdf-postcode'
+        elif key.startswith(PDF_DUPLICATE_PREFIX):
+            venue_key = item['venue_key']
+            if venue_key not in duplicates or duplicate_review_item(venue_key, duplicates[venue_key]) != (key, item):
+                raise ValueError('PDF duplicate case does not match the registry evidence')
+            if item['disposition'] == 'withheld':
+                continue
+            binding = state['pdf_duplicates'][venue_key]
+            identifier = binding['venue_id']
+            companions = binding.get('also_retained_venue_ids', [])
+            if (venue_key not in registry[identifier]['aliases']
+                    or any(not re.fullmatch(VENUE_ID, venue) or venue not in rows or venue not in released
+                           for venue in [identifier, *companions])
+                    or listing_fields(rows[identifier]) != item['published']):
+                raise ValueError('PDF duplicate case does not identify the retained published listing')
+            kind = 'pdf-duplicate'
+            point = {field: released[identifier].get(field) for field in ('lat', 'lng', 'precision')}
+            case = dict(kind=kind, venue_id=identifier, point=point, listing=item['published'],
+                        item_key=key, detail=item, digest=digest([item, point, companions]))
+            if (kind, identifier) in cases:
+                raise ValueError('Multiple actionable evidence sets claim one venue case')
+            cases[kind, identifier] = case
+            continue
         elif key.startswith(PDF_IDENTITY_PREFIX):
             candidates = item['candidates']
             pairs = item.get('reviewed_pairs', {})
@@ -295,9 +320,18 @@ def _case_body(case, revision, api, original=''):
     lines = [case_marker(case), f"<!-- bass-venue-evidence:v1:{revision}:{case['digest']} -->", '',
              f"## {safe_text(title)}", '']
     evidence = f"Evidence checked against [release `{revision[:12]}`](https://github.com/{api.repository}/tree/{revision})."
-    if case['kind'] == 'pdf-identity':
+    if case['kind'] in ('pdf-identity', 'pdf-duplicate'):
         lines += [evidence, '']
-        lines.extend(safe_text(line) for line in format_pdf_identity_review(case['detail']).splitlines())
+        if case['kind'] == 'pdf-duplicate':
+            lines += [f"Retained venue ID `{case['venue_id']}`."]
+            if point.get('lat') is not None and point.get('lng') is not None:
+                lat, lng = point['lat'], point['lng']
+                lines += [f"Published point [{lat}, {lng}](https://www.google.com/maps/search/?api=1&query={lat},{lng})."]
+            lines += ['', 'Record the evidence and directory decision on this issue. Check the published outcome before closing it.', '']
+            review = format_pdf_duplicate_review(case['detail'])
+        else:
+            review = format_pdf_identity_review(case['detail'])
+        lines.extend(safe_text(line) for line in review.splitlines())
         lines += ['', f'[Read the source PDF](https://github.com/{api.repository}/blob/{revision}/latest-bass-directory.pdf)']
     else:
         lines += [f"Venue ID `{case['venue_id']}` · Published postcode {safe_text(listing['postcode'])}", evidence]
@@ -359,7 +393,8 @@ def sync_cases(api, cases, commit):
         else:
             row = case['listing']
             label = {'coordinate': 'Check mapped venue', 'pdf-postcode': 'Verify held PDF postcode',
-                     'pdf-identity': 'Verify held PDF observations'}[case['kind']]
+                     'pdf-identity': 'Verify held PDF observations',
+                     'pdf-duplicate': 'Resolve conflicting PDF rows'}[case['kind']]
             saved = api.request('POST', '', {'title': f"{label}: {row['pub_name']} · {row['place_name']}", 'body': body})
             number = saved.get('number')
         if not trusted_issue(saved, api.owner, api.owner_id) or saved['number'] != number or saved.get('body') != body or saved.get('state') != 'open':
@@ -395,6 +430,8 @@ def bind_response(api, event, cases):
         raise ValueError('The original owner comment could not be verified on this ticket')
     case = cases[markers[0]]
     if case['kind'] not in WRITABLE_VENUE_KINDS:
+        if case['kind'] == 'pdf-duplicate':
+            raise ValueError('Record the evidence on the duplicate case and follow its checked input instructions')
         raise ValueError('This case asks for verification and a corrected source edition')
     bindings = BINDING.findall(body)
     event_body = issue.get('body') or ''

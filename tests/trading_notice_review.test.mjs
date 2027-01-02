@@ -14,15 +14,17 @@ const BOT = { id: 41898282, login: 'github-actions[bot]', type: 'Bot' };
 const COMMIT = 'a'.repeat(40);
 const DEC_03 = Date.parse('2026-12-03T12:00:00Z');
 
-test('evidence-only PDF identity markers cannot route actionable venue follow-up', () => {
+test('evidence-only PDF markers cannot route actionable venue follow-up', () => {
   const id = 'v-01234567-abcd-1234-abcd-0123456789ab';
-  const evidenceOnly = `<!-- bass-venue-review:pdf-identity:${id} -->`;
   const coordinate = `<!-- bass-venue-review:coordinate:${id} -->`;
   const issue = { state: 'open', user: BOT };
   const bot = user => user.id === BOT.id;
   assert.equal(venueMarker({ ...issue, body: coordinate }, OWNER, bot), coordinate);
-  assert.equal(venueMarker({ ...issue, body: evidenceOnly }, OWNER, bot), undefined);
-  assert.equal(venueMarker({ ...issue, body: `${coordinate}\n${evidenceOnly}` }, OWNER, bot), undefined);
+  for (const kind of ['pdf-identity', 'pdf-duplicate']) {
+    const evidenceOnly = `<!-- bass-venue-review:${kind}:${id} -->`;
+    assert.equal(venueMarker({ ...issue, body: evidenceOnly }, OWNER, bot), undefined);
+    assert.equal(venueMarker({ ...issue, body: `${coordinate}\n${evidenceOnly}` }, OWNER, bot), undefined);
+  }
 });
 
 function mockGitHub(issueFiveBody, repository = 'acme/BassBeerMap') {

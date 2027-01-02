@@ -12,13 +12,14 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from approve_location import handle_case_response
-from directory_release import read_json, write_json, write_release
+from directory_release import read_json, sorted_observations, venue_key, write_json, write_release
 from location_review import notification_items
 from homepage_health import MARKER
 from notify_location_review import (GitHubIssueStateStore, decode_state, issue_body, item_fingerprint,
                                     notify, notify_live_review)
 from pdf_upload_outcome import finalize, format_outcome
 from request_pages_release import DIRECTORY_PATHS, PagesReleaseError, readback_at
+from venue_inbox import claims
 from venue_review_cases import (BOT, VenueIssues, acknowledge, bind_response, case_marker,
                                 case_token, load_cases, sync_cases, verified_cases)
 
@@ -299,6 +300,93 @@ class VenueCaseTests(unittest.TestCase):
         self.assertTrue(all(self.api.url(number) in publication for number in NUMBERS.values()))
         self.assertIn('The homepage failed its separate health check', publication)
         self.assertIn(self.api.url(self.homepage_issue()['number']), alert)
+
+    def duplicate_fixture(self, guest_sighting='2026 Q4'):
+        fixture = read_json(ROOT / 'tests/fixtures/venue-review-cases.json')
+        registry = read_json(self.root / 'venue-registry.json')
+        venue = THREE_CROWNS[1]
+        retained = registry['venues'][venue]['listing']
+        withheld = dict(retained, pub_name='Unpublished Arms')
+
+        def observations(row):
+            return sorted_observations([dict(row, pg='Guest', last=guest_sighting),
+                                        dict(row, pg='Perm', last='2026 Q2')])
+
+        registry['pdf_duplicates'] = {
+            venue_key(retained): dict(disposition='retained', venue_id=venue, observations=observations(retained)),
+            venue_key(withheld): dict(disposition='withheld', observations=observations(withheld)),
+        }
+        rows = [dict(entry['listing'], venue_id=identifier) for identifier, entry in registry['venues'].items()]
+        write_release(self.root, rows, registry, {}, fixture['postcodes'])
+        self.report, self.cases = load_cases(self.root)
+        identity = ('pdf-duplicate', venue)
+        self.assertEqual(self.cases.keys(), NUMBERS.keys() | {identity})
+        return identity
+
+    def test_previously_emailed_duplicate_gets_a_trusted_case_without_resend(self):
+        self.sync()
+        identity = self.duplicate_fixture()
+        case = self.cases[identity]
+        key = case['item_key']
+        receipts = {item_key: item_key if item_key.startswith('pdf-') else item
+                    for item_key, item in notification_items(self.report).items()}
+        self.services.issues[5]['body'] = issue_body('Legacy ledger', {'items': receipts})
+        self.services.issue(99, case_marker(case), OTHER)
+        before = copy.deepcopy(self.services.issues)
+        self.services.writes.clear()
+
+        self.assertFalse(self.notify_live())
+        number = 100
+        issue = self.services.issues[number]
+        self.assertEqual([(method, path) for method, path, _ in self.services.writes],
+                         [('POST', ''), ('PATCH', '/5')])
+        self.assertTrue(all(self.services.issues[n] == prior for n, prior in before.items() if n != 5))
+        self.assertIn(self.api.url(number), self.services.issues[5]['body'])
+        for fragment in ('Bass availability', 'last sighting', '2026 Q2', '2026 Q4',
+                         'Published point', 'publish_observation', 'allow_reindex'):
+            self.assertIn(fragment, issue['body'])
+        self.assertNotIn('/verify-location', issue['body'])
+        self.assertNotIn('/review-venue', issue['body'])
+        self.assertFalse(claims(issue, []))
+        event = self.event(identity, 'hold test', number=number)
+        with self.assertRaisesRegex(ValueError, 'checked input instructions'):
+            bind_response(self.api, event, self.cases)
+        writes = list(self.services.writes)
+        self.assertFalse(self.notify_live())
+        self.smtp.assert_not_called()
+        self.assertEqual(self.services.writes, writes)
+        issue['state'] = 'closed'
+        self.assertEqual(self.sync()[key], self.api.url(number))
+        self.duplicate_fixture(guest_sighting='2027 Q1')
+        newer = self.cases[identity]
+        self.assertNotEqual(newer['item_key'], key)
+        self.assertEqual(self.sync({identity: newer})[newer['item_key']], self.api.url(number + 1))
+        self.assertIn('2027 Q1', self.services.issues[number + 1]['body'])
+        self.assertEqual(issue['state'], 'closed')
+
+    def test_duplicate_links_in_ordinary_and_upload_smtp_messages(self):
+        identity = self.duplicate_fixture()
+        self.report['case_urls'] = self.sync()
+        url = self.report['case_urls'][self.cases[identity]['item_key']]
+        self.assertTrue(notify(self.report, state_path=self.root / 'receipts.json',
+                               environ=SMTP, smtp_factory=self.smtp))
+        routed, = [body for body in self.messages() if url in body]
+        self.assertIn('Owner case: ' + url, routed)
+        withheld, = [body for body in self.messages() if 'Unpublished Arms' in body]
+        self.assertIn('keep this venue off the map', withheld)
+        self.assertNotIn('Owner case:', withheld)
+
+        outcome = {'status': 'published', 'publication': {'edition': 'January fixture', 'commit': REVISION},
+                   'event_id': 'push:124', 'pdf_revision': REVISION, 'kind': 'push'}
+        run = SimpleNamespace(data={}, env=dict(SMTP, GITHUB_REPOSITORY=REPO, GITHUB_RUN_ID='124'),
+                              outcome=lambda *, opener: dict(outcome, readback=readback_at(REVISION, opener=opener)))
+        with self.mock_git_snapshot():
+            finalize(run, self.store, opener=self.services.open, smtp_factory=self.smtp, case_api=self.api)
+        publication = self.messages()[-1]
+        self.assertIn('Held for review', publication)
+        self.assertIn('Owner case: ' + url, publication)
+        self.assertIn('Dedicated venue cases:', publication)
+        self.assertIn('Three Crowns: ' + url, publication)
 
     def test_unverified_revision_fails_before_github_writes(self):
         self.services.bad_asset = 'directory-release.json'

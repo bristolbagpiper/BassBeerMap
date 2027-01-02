@@ -30,11 +30,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 65
     outputs:
-      pin_review_pdf: >-
+      pin_review_required: >-
         ${{ steps.pages_release.outcome == 'success' &&
-            (steps.source_fingerprint.outputs.unchanged == 'false' || steps.source_fingerprint.outputs.recovered_commit != '') &&
-            steps.source_fingerprint.outputs.sha256 || '' }}
-      pin_review_release: ${{ steps.pages_release.outputs.directory_sha256 }}
+            (steps.source_fingerprint.outputs.unchanged == 'false' || steps.source_fingerprint.outputs.recovered_commit != '') }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -349,16 +347,47 @@ jobs:
           PAGES_OUTCOME: ${{ steps.pages_release.outcome }}
         run: python pdf_upload_outcome.py notify
 
+      - name: Prepare verified pin review handoff
+        id: pin_review_handoff
+        if: >-
+          !cancelled() && vars.BASS_PIN_REVIEW_ENABLED == '1' && steps.pages_release.outcome == 'success' &&
+          (steps.source_fingerprint.outputs.unchanged == 'false' || steps.source_fingerprint.outputs.recovered_commit != '')
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+          from pdf_upload_outcome import CANONICAL_PDF, ImportRun, require_directory
+
+          data = ImportRun().data
+          pages = data['pages']
+          require_directory(pages)
+          pdf = pages['asset_sha256'][CANONICAL_PDF]
+          release = pages['asset_sha256']['directory-release.json']
+          if (pages['commit'] != data['pages_commit'] or pages['build_status'] != 'built'
+                  or pdf != data['sha256'] or not all(re.fullmatch(r'[0-9a-f]{64}', value) for value in (pdf, release))):
+              raise SystemExit('Pin review handoff does not match the verified import.')
+          (Path(os.environ['RUNNER_TEMP']) / 'bass-pin-import.sha256').write_bytes(f'{pdf}\n{release}\n'.encode('ascii'))
+          PY
+
+      - name: Upload verified pin review handoff
+        if: ${{ !cancelled() && steps.pin_review_handoff.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bass-pin-import-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bass-pin-import.sha256
+          if-no-files-found: error
+          retention-days: 1
+
   pin-review:
     needs: update-csv
-    if: ${{ !cancelled() && vars.BASS_PIN_REVIEW_ENABLED == '1' && needs.update-csv.outputs.pin_review_pdf != '' }}
+    if: ${{ !cancelled() && vars.BASS_PIN_REVIEW_ENABLED == '1' && needs.update-csv.outputs.pin_review_required == 'true' }}
     permissions:
       contents: read
       issues: write
     uses: ./.github/workflows/bass-pin-review.yml
     with:
-      import_pdf: ${{ needs.update-csv.outputs.pin_review_pdf }}
-      import_release: ${{ needs.update-csv.outputs.pin_review_release }}
+      verified_import: ${{ needs.update-csv.outputs.pin_review_required == 'true' }}
     secrets:
       SMTP_HOST: ${{ secrets.SMTP_HOST }}
       SMTP_PORT: ${{ secrets.SMTP_PORT }}

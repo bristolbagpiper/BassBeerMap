@@ -23,7 +23,7 @@ from bass_maps_cases import (APP_ACTOR, APP_LOGIN, CASE_LIMIT, DISPATCH_LIMIT, I
 from bass_maps_recheck import ON_DEMAND, REQUESTS, due_requests, on_demand_queue, outcome_file, retain_results
 from bass_maps_trading_overlap import dispatch as overlap_dispatch, reconcile as settle_overlap
 from build_place_review_queue import build_queue
-from directory_release import fingerprint
+from directory_release import build_bundle, build_ledger, fingerprint, permanent_id, venue_key
 from hermes_bass_maps_cases import API, DISPATCH, RECEIPT, RUN_NAME, WORKFLOW, Actions, consume, reconcile, verify_receipt
 from hermes_google_audit import MAIN_REF, PUBLIC_RELEASE, RAW_ROOT, on_demand_audit, read_json
 from hermes_google_browser import _record
@@ -202,23 +202,39 @@ class OverlapIssues(MemoryIssues):
 class TradingOverlapTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.public = public_at()
-        identity, bundle, registry = cls.public
-        cls.head = identity['source_commit']
-        cls.venue, = [key for key, notice in bundle['trading_notices'].items()
-                      if notice['source'] == 'Operator statement' and 'review_by' not in notice]
-        location = bundle['locations'][cls.venue]
-        name = registry['venues'][cls.venue]['google_listing']['matched_name']
-        cls.cid = int(location['google_listing']['maps_url'].split('=')[1])
-        cls.lat, lng = location['lat'], location['lng']
+        cls.head = 'a' * 40
+        listing = dict(country='England', area='Example County', pub_name='Alder Bridge', place_name='West Lark',
+                       postcode='BS9 9ZZ', pg='Perm', last='2026 Q3', dispense='H', notes='')
+        key = venue_key(listing)
+        cls.venue = permanent_id(key)
+        cls.cid = 7000000123467
+        cls.lat, lng = 51.49, -2.60
+        point = dict(lat=cls.lat, lng=lng)
+        name = 'Alder Bridge Inn'
+        google = dict(pub_name=listing['pub_name'], place_name=listing['place_name'], postcode=listing['postcode'],
+                      matched_name=name, maps_url=f'https://www.google.com/maps?cid={cls.cid}')
+        pin = dict(point, source='camra-primary', evidence=[dict(
+            source='camra', url='https://camra.org.uk/pubs/99999998', checked_at='2026-11-16',
+            reference_coordinate=point, reference_postcode=listing['postcode'], reference_address='12 Alder Lane')])
+        entry = dict(listing=listing, current_key=key, aliases=[key], google_listing=google, verified_pin=pin)
+        registry = {'venues': {cls.venue: entry}}
+        rows = [dict(listing, venue_id=cls.venue)]
+        notice = dict(venue_id=cls.venue, source='Operator statement', source_url='https://example.invalid/alder-bridge',
+                      published_at='2026-11-26', text='The operator says the Alder Bridge stopped trading as a pub on '
+                                                      '20 September 2026.')
+        metadata = dict(directory_month_year='December 2026')
+        bundle = build_bundle(rows, metadata, {listing['postcode']: point}, build_ledger(rows, registry),
+                              notices=dict(schema_version=1, notices=[notice], manual_hides=[]), registry=registry)
+        identity = dict(source_commit=cls.head, release_id=bundle['release_id'],
+                        directory_edition=metadata['directory_month_year'])
+        cls.public = (identity, bundle, registry)
         cls.url = (f'https://www.google.com/maps/place/{quote_plus(name)}/@{cls.lat},{lng},20z/'
                    f'data=!1s0x123:0x{cls.cid:x}!8m2!3d{cls.lat}!4d{lng}')
         cls.payload = cls.package('CLOSED_TEMPORARILY')
         # Create the original issue and separate anchor through the real intake
         # renderer. An undated notice adds no lines to the audit issue body.
-        notices = {key: value for key, value in bundle['trading_notices'].items() if key != cls.venue}
         cls.inventory = OverlapIssues(cls.head)
-        result = run(cls.inventory, cls.payload, (identity, dict(bundle, trading_notices=notices), registry))
+        result = run(cls.inventory, cls.payload, (identity, dict(bundle, trading_notices={}), registry))
         cls.number = result['cases'][0]['issue']
         cls.inventory.writes.clear()
         cls.inventory.mutations.clear()

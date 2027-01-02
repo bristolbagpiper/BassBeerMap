@@ -1,4 +1,4 @@
-"""Offline production-entry rehearsal using the checked-in December release."""
+"""Offline production-entry rehearsals for the daily pin review."""
 
 from contextlib import redirect_stdout
 from datetime import date, timedelta
@@ -279,7 +279,32 @@ class PinReviewTests(unittest.TestCase):
         self.work.effect_on_main = lambda *_: False
         self.panel = PANEL
         self.pair = ()
+        self.ambiguous_distances = {}
         self.evidence = Evidence(primary=self.observe, opener=self.forbidden)
+
+    def use_ambiguous_fixture(self):
+        postcode = 'BS9 9ZZ'
+        rows, venues = [], {}
+        for number, name in enumerate(('Lantern House', 'Copper Finch Club', 'Orchard Tap'), 1):
+            listing = dict(country='England', area='Example County', pub_name=name, place_name='West Lark',
+                           postcode=postcode, pg='Perm', last='2026 Q4', dispense='H', notes='')
+            key = venue_key(listing)
+            venue = permanent_id(key)
+            point = dict(lat=51.49 + number / 1000, lng=-2.60)
+            pin = dict(point, source='camra-primary', evidence=[dict(
+                source='camra', url=f'https://camra.org.uk/pubs/9999998{number}', checked_at='2026-12-03',
+                reference_coordinate=point, reference_postcode=postcode, reference_address=f'{number} Lantern Lane')])
+            venues[venue] = dict(listing=listing, current_key=key, aliases=[key], verified_pin=pin)
+            rows.append(dict(listing, venue_id=venue))
+        registry = {'venues': venues}
+        metadata = dict(directory_month_year='December 2026', new_or_returning=[venue_key(row) for row in rows[:2]])
+        notices = dict(schema_version=1, notices=[], manual_hides=[])
+        bundle = build_bundle(rows, metadata, {postcode: PAIR_PANEL.point}, build_ledger(rows, registry),
+                              notices=notices, registry=registry)
+        self.use_fixture_bundle(bundle, registry)
+        first, second, _ = (row['venue_id'] for row in rows)
+        self.ambiguous_distances = {first: 25, second: 87}
+        return first, second
 
     def use_duplicate_fixture(self, *, include_newhall=False, survivor_only=False):
         street, postcode = '17 Aster Lane', 'BS9 9ZZ'
@@ -318,10 +343,15 @@ class PinReviewTests(unittest.TestCase):
             bundle['venue_id_aliases'] = {retired: self.survivor}
             del bundle['release_id']
             bundle['release_id'] = fingerprint(bundle)
-        self.public = (dict(self.public[0], release_id=bundle['release_id']), bundle, registry)
+        self.use_fixture_bundle(bundle, registry)
+
+    def use_fixture_bundle(self, bundle, registry):
+        identity = dict(self.public[0], release_id=bundle['release_id'],
+                        directory_edition=bundle['metadata']['directory_month_year'])
+        self.public = (identity, bundle, registry)
         self.work.bundle = self.bundle = bundle
         self.work.registry = self.registry = registry
-        self.ids = {row['venue_id']: row for row in rows}
+        self.ids = {row['venue_id']: row for row in bundle['rows']}
 
     def forbidden(self, *_args, **_kwargs):
         self.fail('Unexpected provider or publication request')
@@ -337,13 +367,9 @@ class PinReviewTests(unittest.TestCase):
             raise MapsHold('google-primary-ambiguous-identity-already-bound-to-another-venue',
                            observation=dict(kind='business', name=PAIR_PANEL.title, address=PAIR_PANEL.address,
                                             cid=PAIR_PANEL.cid, marker=PAIR_PANEL.point))
-        if row['pub_name'] in ('Mid Boldon Club (PMC)', 'Bridge House'):
-            # The brief supplies approximate distances and ambiguous titles.
-            # These diagnostic points exercise the policy without claiming a live marker.
-            title = 'Bridge House Hotel' if row['pub_name'] == 'Bridge House' else 'Mid Boldon Social Club'
-            delta = 25 if row['pub_name'] == 'Bridge House' else 87
+        if delta := self.ambiguous_distances.get(row['venue_id']):
             raise MapsHold('google-primary-ambiguous-venue-name-or-premises-unmatched',
-                           observation=dict(kind='business', name=title, address=row['postcode'],
+                           observation=dict(kind='business', name=f"{row['pub_name']} Annex", address=row['postcode'],
                                             marker=dict(lat=location['lat'] + delta / 111195, lng=location['lng'])))
         raise MapsHold('google-primary-technical-browser-unavailable')
 
@@ -588,15 +614,17 @@ class PinReviewTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 2)
 
     def test_unverified_results_stay_in_retrospective_coverage(self):
+        highlighted = self.use_ambiguous_fixture()
         selected, _ = select(self.bundle, empty_progress('f' * 64), 'retrospective', '', DAY)
-        self.assertEqual(len(selected), 34)
-        results, _ = self.perform(selected, mode='retrospective')
-        self.assertEqual(set(results), set(selected))
-        for row in ('Bridge House', 'Mid Boldon Club (PMC)'):
-            venue = next(i for i in selected if self.ids[i]['pub_name'] == row)
+        self.assertEqual(selected, sorted(highlighted))
+        results, pairs = self.perform(selected, mode='retrospective')
+        self.assertEqual(set(results), set(highlighted))
+        for venue, distance in zip(highlighted, (25, 87)):
             self.assertEqual(results[venue]['status'], 'ambiguous')
             self.assertIsNone(results[venue]['issue'])
             self.assertGreater(results[venue]['metres'], 10)
+            self.assertAlmostEqual(results[venue]['metres'], distance, delta=.2)
+        self.assertFalse(pairs or self.api.writes or self.sent)
 
     def test_bound_pair_gets_one_question(self):
         self.use_duplicate_fixture()
@@ -633,8 +661,7 @@ class PinReviewTests(unittest.TestCase):
         self.assertFalse(self.api.issues or self.api.writes or self.sent)
 
     def test_same_pdf_adopts_a_legacy_highlight_without_recreating_the_case(self):
-        venue = next(venue for venue, row in self.ids.items() if row['pub_name'] == 'Bridge House'
-                     and self.bundle['locations'][venue].get('new_or_returning'))
+        venue, _ = self.use_ambiguous_fixture()
         current, observations, status = build_projection(self.public, ids=[(venue, 'ambiguous')])
         payload = next(payloads(current, status, project(current, observations, status, self.public)))
         number = legacy_intake(self.api, payload, self.public)['cases'][0]['issue']
@@ -742,35 +769,39 @@ class PinReviewTests(unittest.TestCase):
         self.assertEqual(len(self.api.issues), 1)
 
     def test_catalogue_coverage_and_bounded_retry(self):
+        # Two import highlights and four daily batches of ordinary catalogue rows.
+        ids = [f'v-00000000-0000-4000-8000-{index:012x}' for index in range(66)]
+        pending, complete = ids[:2]
+        bundle = dict(rows=[dict(venue_id=venue) for venue in ids],
+                      locations={venue: dict(new_or_returning=venue in (pending, complete)) for venue in ids})
         pdf = 'f' * 64
         state = empty_progress(pdf)
-        priority, _ = select(self.bundle, state, 'import', '', DAY)
-        statuses = {venue: {'status': 'within'} for venue in priority}
-        statuses[NEWHALL] = {'status': 'unreached'}
-        checkpoint(state, self.bundle, priority, [], statuses, 'import', DAY)
-        self.assertEqual(select(self.bundle, state, 'import', '', DAY)[0], [NEWHALL])
-        seen = set(priority) - {NEWHALL}
+        priority, rotated = select(bundle, state, 'import', '', DAY)
+        self.assertEqual((priority, rotated), ([pending, complete], []))
+        statuses = {complete: {'status': 'within'}, pending: {'status': 'unreached'}}
+        checkpoint(state, bundle, priority, rotated, statuses, 'import', DAY)
+        self.assertEqual(select(bundle, state, 'import', '', DAY), ([pending], []))
+        seen = {complete}
         attempts = 0
-        for offset in range(80):
+        for offset in range(4):
             day = DAY + timedelta(days=offset)
-            selected, rotated = select(self.bundle, state, 'daily', '', day)
-            attempts += NEWHALL in selected
-            results = {venue: {'status': 'technical' if venue == NEWHALL else 'within'} for venue in selected}
+            selected, rotated = select(bundle, state, 'daily', '', day)
+            self.assertEqual(rotated, ids[2 + offset * 16:2 + (offset + 1) * 16])
+            attempts += pending in selected
+            results = {venue: {'status': 'technical' if venue == pending else 'within'} for venue in selected}
             seen.update(results)
-            checkpoint(state, self.bundle, selected, rotated, results, 'daily', day)
-            self.assertEqual(select(self.bundle, state, 'daily', '', day), ([], []))
-            if len(seen) == len(self.ids):
-                break
-        self.assertEqual(seen, set(self.ids))
+            checkpoint(state, bundle, selected, rotated, results, 'daily', day)
+            self.assertEqual(select(bundle, state, 'daily', '', day), ([], []))
+        self.assertEqual(seen, set(ids))
         self.assertEqual(attempts, 3)
-        self.assertNotIn(NEWHALL, state['retry'])
+        self.assertNotIn(pending, state['retry'])
         with TemporaryDirectory() as temp:
             progress = Path(temp) / 'progress.json'
             progress.write_text(json.dumps(state), encoding='utf-8')
-            restored = load_progress(progress, pdf, self.ids, day)
+            restored = load_progress(progress, pdf, ids, day)
             self.assertEqual(restored, state)
-            self.assertEqual(len(select(self.bundle, load_progress(progress, 'e' * 64, self.ids, day),
-                                        'import', '', day)[0]), 34)
+            self.assertEqual(select(bundle, load_progress(progress, 'e' * 64, ids, day), 'import', '', day),
+                             ([pending, complete], []))
 
     def test_trusted_owner_selectors_and_pdf_caller(self):
         repository = dict(full_name='bristolbagpiper/BassBeerMap', default_branch='main', owner=OWNER)
